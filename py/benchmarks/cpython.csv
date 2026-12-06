@@ -1,43 +1,43 @@
 mode,dataset,size_bytes,library,rows_or_bytes,median_ms,mb_per_s,peak_rss_delta_mb
-reader,diamonds.csv,2772143,supacsv,53941,21.784,127.25,30.39
-reader,diamonds.csv,2772143,stdlib csv,53941,39.589,70.02,32.52
-reader,diamonds.csv,2772143,polars,53941,33.641,82.4,43.72
-reader,diamonds.csv,2772143,pandas,53941,31.135,89.04,45.53
-reader,airports.csv,12769904,supacsv,86437,72.18,176.92,80.45
-reader,airports.csv,12769904,stdlib csv,86437,143.075,89.25,83.22
-reader,airports.csv,12769904,polars,86437,104.695,121.97,116.34
-reader,airports.csv,12769904,pandas,86437,148.905,85.76,146.3
-dict_reader,diamonds.csv,2772143,supacsv,53940,34.979,79.25,37.08
-dict_reader,diamonds.csv,2772143,stdlib csv,53940,70.844,39.13,37.06
-dict_reader,diamonds.csv,2772143,polars,53940,58.538,47.36,49.84
-dict_reader,diamonds.csv,2772143,pandas,53940,158.165,17.53,42.78
-dict_reader,customers-100000.csv,17317579,supacsv,100000,109.45,158.22,116.64
-dict_reader,customers-100000.csv,17317579,stdlib csv,100000,249.326,69.46,116.41
-dict_reader,customers-100000.csv,17317579,polars,100000,165.426,104.68,165.16
-dict_reader,customers-100000.csv,17317579,pandas,100000,766.738,22.59,154.75
-stream_reader,customers-1000000.csv,173174809,supacsv,1000001,602.498,287.43,0.02
-stream_reader,customers-1000000.csv,173174809,stdlib csv,1000001,1550.76,111.67,0.02
-stream_reader,customers-1000000.csv,173174809,pandas,1000000,223.471,774.93,206.02
-stream_dict,customers-1000000.csv,173174809,supacsv,1000000,884.025,195.89,0.03
-stream_dict,customers-1000000.csv,173174809,stdlib csv,1000000,2236.78,77.42,0.02
-stream_dict,customers-1000000.csv,173174809,pandas,1000000,7647.756,22.64,263.42
-write_rows,diamonds.csv,2772143,supacsv,2502424,3.174,873.35,6.5
-write_rows,diamonds.csv,2772143,stdlib csv,2502424,28.761,96.38,6.62
-write_rows,diamonds.csv,2772143,polars,2571905,4.361,635.69,12.81
-write_rows,diamonds.csv,2772143,pyarrow,2772143,20.249,136.9,8.06
-write_rows,diamonds.csv,2772143,pandas,2571905,107.187,25.86,10.67
-write_rows,customers-100000.csv,17317579,supacsv,17317579,11.624,1489.84,34.83
-write_rows,customers-100000.csv,17317579,stdlib csv,17317579,183.766,94.24,36.53
-write_rows,customers-100000.csv,17317579,polars,17217578,7.228,2395.96,23.84
-write_rows,customers-100000.csv,17317579,pyarrow,19151436,21.027,823.59,53.36
-write_rows,customers-100000.csv,17317579,pandas,17217578,234.692,73.79,23.83
-write_dicts,diamonds.csv,2772143,supacsv,2502424,4.682,592.06,6.48
-write_dicts,diamonds.csv,2772143,stdlib csv,2502424,73.695,37.62,6.53
-write_dicts,diamonds.csv,2772143,polars,2571905,4.31,643.16,12.44
-write_dicts,diamonds.csv,2772143,pyarrow,2772143,19.823,139.84,7.25
-write_dicts,diamonds.csv,2772143,pandas,2571905,108.315,25.59,10.64
-write_dicts,customers-100000.csv,17317579,supacsv,17317579,15.586,1111.09,36.34
-write_dicts,customers-100000.csv,17317579,stdlib csv,17317579,279.611,61.93,36.59
-write_dicts,customers-100000.csv,17317579,polars,17217578,7.156,2420.12,24.61
-write_dicts,customers-100000.csv,17317579,pyarrow,19151436,20.985,825.23,51.8
-write_dicts,customers-100000.csv,17317579,pandas,17217578,243.466,71.13,24.16
+reader,diamonds.csv,2772143,supacsv,53941,22.564,122.86,30.16
+reader,diamonds.csv,2772143,stdlib csv,53941,40.171,69.01,32.69
+reader,diamonds.csv,2772143,polars,53941,34.045,81.42,44.41
+reader,diamonds.csv,2772143,pandas,53941,30.325,91.41,45.17
+reader,airports.csv,12769904,supacsv,86437,80.028,159.57,80.48
+reader,airports.csv,12769904,stdlib csv,86437,145.489,87.77,83.28
+reader,airports.csv,12769904,polars,86437,106.387,120.03,117.28
+reader,airports.csv,12769904,pandas,86437,148.112,86.22,145.56
+dict_reader,diamonds.csv,2772143,supacsv,53940,36.367,76.23,36.94
+dict_reader,diamonds.csv,2772143,stdlib csv,53940,69.973,39.62,36.86
+dict_reader,diamonds.csv,2772143,polars,53940,57.676,48.06,50.86
+dict_reader,diamonds.csv,2772143,pandas,53940,155.534,17.82,42.33
+dict_reader,customers-100000.csv,17317579,supacsv,100000,109.197,158.59,116.39
+dict_reader,customers-100000.csv,17317579,stdlib csv,100000,247.678,69.92,116.47
+dict_reader,customers-100000.csv,17317579,polars,100000,162.776,106.39,164.88
+dict_reader,customers-100000.csv,17317579,pandas,100000,749.848,23.09,154.61
+stream_reader,customers-1000000.csv,173174809,supacsv,1000001,522.511,331.43,0.03
+stream_reader,customers-1000000.csv,173174809,stdlib csv,1000001,1528.275,113.31,0.03
+stream_reader,customers-1000000.csv,173174809,pandas,1000000,223.695,774.16,203.75
+stream_dict,customers-1000000.csv,173174809,supacsv,1000000,783.855,220.93,0.05
+stream_dict,customers-1000000.csv,173174809,stdlib csv,1000000,2124.129,81.53,0.05
+stream_dict,customers-1000000.csv,173174809,pandas,1000000,7574.641,22.86,261.2
+write_rows,diamonds.csv,2772143,supacsv,2502424,1.114,2489.49,4.94
+write_rows,diamonds.csv,2772143,stdlib csv,2502424,28.647,96.77,6.53
+write_rows,diamonds.csv,2772143,polars,2571905,4.202,659.7,12.39
+write_rows,diamonds.csv,2772143,pyarrow,2772143,19.95,138.95,7.77
+write_rows,diamonds.csv,2772143,pandas,2571905,107.491,25.79,10.61
+write_rows,customers-100000.csv,17317579,supacsv,17317579,4.058,4267.39,33.19
+write_rows,customers-100000.csv,17317579,stdlib csv,17317579,183.185,94.54,36.53
+write_rows,customers-100000.csv,17317579,polars,17217578,7.086,2443.85,26.11
+write_rows,customers-100000.csv,17317579,pyarrow,19151436,20.877,829.49,51.8
+write_rows,customers-100000.csv,17317579,pandas,17217578,237.32,72.97,25.7
+write_dicts,diamonds.csv,2772143,supacsv,2502424,1.231,2251.95,4.94
+write_dicts,diamonds.csv,2772143,stdlib csv,2502424,72.844,38.06,6.7
+write_dicts,diamonds.csv,2772143,polars,2571905,4.314,642.54,12.22
+write_dicts,diamonds.csv,2772143,pyarrow,2772143,19.688,140.81,8.27
+write_dicts,diamonds.csv,2772143,pandas,2571905,107.158,25.87,10.67
+write_dicts,customers-100000.csv,17317579,supacsv,17317579,4.582,3779.4,33.19
+write_dicts,customers-100000.csv,17317579,stdlib csv,17317579,275.719,62.81,36.53
+write_dicts,customers-100000.csv,17317579,polars,17217578,7.007,2471.48,25.31
+write_dicts,customers-100000.csv,17317579,pyarrow,19151436,20.322,852.17,51.78
+write_dicts,customers-100000.csv,17317579,pandas,17217578,238.303,72.67,24.12

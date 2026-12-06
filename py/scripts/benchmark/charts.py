@@ -1,4 +1,4 @@
-"""Generate static speed-vs-RAM SVG charts from ``py/benchmarks/python.csv``."""
+"""Generate static speed-vs-RAM SVG charts from ``py/benchmarks/cpython.csv``."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-BENCH_DIR = Path(__file__).resolve().parent
-REPO_ROOT = BENCH_DIR.parents[1]
-CSV_PATH = BENCH_DIR / "cpython.csv"
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parents[2]
+CSV_PATH = REPO_ROOT / "py" / "benchmarks" / "cpython.csv"
 ASSETS_DIR = REPO_ROOT / "assets"
 
 
@@ -181,8 +181,9 @@ def _render_panel(
                 f'stroke-dasharray="2,3" />'
             )
         out.append(
-            f'<text x="{gx:.1f}" y="{plot_y + plot_h + 14:.1f}" text-anchor="middle" '
-            f'font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" '
+            f'<text x="{gx:.1f}" y="{plot_y + plot_h + 14:.1f}" '
+            f'text-anchor="middle" font-size="10" '
+            f'font-family="ui-monospace, SFMono-Regular, Menlo, monospace" '
             f'fill="#64748B">{_fmt_tick(max_x * frac)}</text>'
         )
 
@@ -197,7 +198,8 @@ def _render_panel(
             )
         out.append(
             f'<text x="{plot_x - 7:.1f}" y="{gy + 3.5:.1f}" text-anchor="end" '
-            f'font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" '
+            f'font-size="10" '
+            f'font-family="ui-monospace, SFMono-Regular, Menlo, monospace" '
             f'fill="#64748B">{_fmt_tick(max_y * frac)}</text>'
         )
 
@@ -213,7 +215,8 @@ def _render_panel(
     )
     out.append(
         f'<text x="{plot_x + plot_w / 2:.1f}" y="{plot_y + plot_h + 31:.1f}" '
-        f'text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>'
+        f'text-anchor="middle" font-size="10" fill="#64748B">'
+        f"Speed (MB/s · faster →)</text>"
     )
     out.append(
         f'<text x="{plot_x - 44:.1f}" y="{plot_y + plot_h / 2:.1f}" '
@@ -254,7 +257,7 @@ def _render_panel(
             )
             out.append(
                 f'<polygon points="{p.px:.1f},{p.py - 5.2:.1f} '
-                f'{p.px + 5.2:.1f},{p.py:.1f} {p.px:.1f},{p.py + 5.2:.1f} '
+                f"{p.px + 5.2:.1f},{p.py:.1f} {p.px:.1f},{p.py + 5.2:.1f} "
                 f'{p.px - 5.2:.1f},{p.py:.1f}" fill="#0284C7" stroke="#FFFFFF" '
                 f'stroke-width="1.2" />'
             )
@@ -266,7 +269,7 @@ def _render_panel(
             )
             out.append(
                 f'<polygon points="{p.px:.1f},{p.py - 5.8:.1f} '
-                f'{p.px + 5.8:.1f},{p.py:.1f} {p.px:.1f},{p.py + 5.8:.1f} '
+                f"{p.px + 5.8:.1f},{p.py:.1f} {p.px:.1f},{p.py + 5.8:.1f} "
                 f'{p.px - 5.8:.1f},{p.py:.1f}" fill="#2563EB" stroke="#FFFFFF" '
                 f'stroke-width="1.2" />'
             )
@@ -307,7 +310,8 @@ def _render_svg(
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" '
         f'width="{width}" height="{height}" '
-        f'font-family="-apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Helvetica, Arial, sans-serif">',
+        f"font-family=\"-apple-system, BlinkMacSystemFont, 'Segoe UI', "
+        f'Roboto, Helvetica, Arial, sans-serif">',
         f'<rect x="0.5" y="0.5" width="{width - 1}" height="{height - 1}" '
         f'rx="10" fill="#FFFFFF" stroke="#E2E8F0" />',
         f'<text x="20" y="26" font-size="16" font-weight="700" fill="#0F172A">'
@@ -387,7 +391,7 @@ def main() -> None:
     ]
     _render_svg(
         "CSV reading: speed vs. peak RSS Δ (CPython 3.14)",
-        "Apple M3 Max (arm64) · Median throughput · Peak RSS Δ from isolated subprocesses",
+        "Apple M3 Max (arm64) · pyperf median · Peak RSS Δ from isolated subprocesses",
         parse_panels,
         cols=2,
         out_path=ASSETS_DIR / "speed-vs-ram-cpython.svg",
@@ -417,7 +421,7 @@ def main() -> None:
     ]
     _render_svg(
         "CSV writing: speed vs. peak RSS Δ (CPython 3.14)",
-        "Apple M3 Max (arm64) · Median throughput · Peak RSS Δ from isolated subprocesses",
+        "Apple M3 Max (arm64) · pyperf median · Peak RSS Δ from isolated subprocesses",
         encode_panels,
         cols=2,
         out_path=ASSETS_DIR / "encode-speed-vs-ram-cpython.svg",

@@ -1,6 +1,6 @@
 # supacsv benchmarks
 
-**`supacsv` is the fastest drop-in replacement for Python's built-in `csv` module — up to 3.1× faster reading, 2.6× faster constant-memory streaming, and 14.2× faster writing than stdlib `csv` (crossing 1.4 GB/s) with zero dependencies.**
+**`supacsv` is the fastest drop-in replacement for Python's built-in `csv` module — up to 2.9× faster reading, 2.8× faster constant-memory streaming, and 45.1× faster writing than stdlib `csv` (crossing 4.2 GB/s) with zero dependencies.**
 
 ## Summary
 
@@ -8,9 +8,9 @@ Geometric-mean speedup ranges of `supacsv` (`import supacsv as csv`) over every 
 
 | Operation | CPython `3.14.10` |
 | --- | ---: |
-| Parsing | **1.5×–3.1×** faster (79–177 MB/s) |
-| Streaming | **1.8×–2.6×** faster (196–287 MB/s, <1 MB RSS) |
-| Encoding | **0.8×–22.3×** (592–1,490 MB/s) |
+| Parsing | **1.5×–2.9×** faster (76–160 MB/s) |
+| Streaming | **2.0×–2.8×** faster (221–331 MB/s, <1 MB RSS) |
+| Encoding | **2.4×–71.1×** faster (2,252–4,267 MB/s) |
 
 ## Charts
 
@@ -20,19 +20,25 @@ Geometric-mean speedup ranges of `supacsv` (`import supacsv as csv`) over every 
 
 ## Methodology
 
-- **Throughput & memory:** Every `(mode, dataset, library)` point runs sequentially in an isolated Python subprocess after a 2-row init warmup and before full-file execution so allocator arenas cannot skew Peak RSS Δ (`ru_maxrss`). Reported speeds are warmed medians (5 samples for ≤ 20 MB datasets, 3 samples for 173 MB datasets).
+- **Throughput & memory:** Throughput is measured sequentially with [`pyperf`](https://pyperf.readthedocs.io/) across isolated worker subprocesses with automatic loop calibration and warmup discarding; Peak RSS Δ (`ru_maxrss`) is measured in separate isolated subprocesses after a 2-row init warmup and before full-file execution so allocator arenas cannot skew memory readings.
 - **Drop-in parity:** In reading and streaming modes, `supacsv` and stdlib `csv` produce identical `list[str]` / `dict[str, str]` rows while preserving exact text file cursor position and live `field_size_limit()` enforcement; `polars` and `pandas` materialize Python rows/dicts (`.rows()`, `.to_dicts()`, `.to_dict("records")`) for apples-to-apples comparison.
 - **Environment:** Apple M3 Max (`arm64`) · `CPython 3.14.10` · `supacsv 1.0.0`, Python stdlib `csv`, `polars`, `pyarrow`, and `pandas`.
 
 ## Reproducing the results
 
-Run benchmarks with `uv` (datasets live in `ts/scripts/datasets/`, populated by `just benchmark`):
+Run benchmarks with `just` or `uv` (datasets live in `ts/scripts/datasets/`, populated by `just benchmark`):
+
+```bash
+just py benchmark
+```
+
+Or run the individual scripts in `py/scripts/benchmark/`:
 
 ```bash
 cd py
 uv sync --reinstall-package supacsv
-uv run --with pandas --with polars --with pyarrow python benchmarks/run.py
-uv run python benchmarks/charts.py
+uv run --with pyperf --with pandas --with polars --with pyarrow python scripts/benchmark/export_csv.py
+uv run python scripts/benchmark/charts.py
 ```
 
 ## Raw results
