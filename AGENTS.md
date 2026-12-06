@@ -35,26 +35,29 @@ Always use the mise-managed runtimes if multiple versions exist on `PATH` (`expo
 
 ### Python (`py/`)
 
-Pure, zero-dependency Rust SIMD drop-in replacement for Python's standard library `csv` module (`import supacsv as csv` or `from supacsv import csv`, CPython 3.10–3.14, managed with `uv` and built with `maturin`).
+Zero-dependency Rust SIMD CSV/TSV engine for Python (`CPython 3.10–3.15`, including free-threaded `3.14t` and `3.15t` with `#[pymodule(gil_used = false)]`, managed with `uv` and built with `maturin`).
 
 - **Python surface (`py/src/supacsv/`)**
-  - `py/src/supacsv/__init__.py` — re-exports the full stdlib `csv` surface at top level (`reader`, `writer`, `DictReader`, `DictWriter`, `Sniffer`, `Dialect`, `excel`, `excel_tab`, `unix_dialect`, `register_dialect`, `unregister_dialect`, `get_dialect`, `list_dialects`, `field_size_limit`, `Error`, `QUOTE_*`) plus `csv` module alias.
-  - `py/src/supacsv/csv.py` — stdlib-compatible Python shims & dialect/option dispatch wired to the native `_core` extension.
+  - `py/src/supacsv/__init__.py` — opinionated, `json`-inspired top-level API (`load`, `loads`, `dump`, `dumps`, `stream`, `detect_delimiter`, `detect_newline`, `csv`). Top-level `supacsv` does not re-export stdlib `csv` names; `from supacsv import csv` is the sole stdlib drop-in replacement.
+  - `py/src/supacsv/api.py` & `py/src/supacsv/stream.py` — high-level functional & streaming API (`header=True`, `cast=True`, `layout="rows"|"columns"`, `columns`, `skip`, `limit`, auto-detect `delimiter`/`newline`). Opinionated return types: `frozendict` (native PEP 814 on 3.15+, optional `supacsv[compat]` `frozendict` on `<3.15`, fallback `dict`) for `header=True`, `tuple` for `header=False`, and packed `array.array('q'|'d')` + `tuple` for `layout="columns"`.
+  - `py/src/supacsv/csv.py` — strict stdlib `csv` drop-in (`reader`, `writer`, `DictReader`, `DictWriter`, `Sniffer`, dialects, `field_size_limit`, `Error`, `QUOTE_*`) wired to the native `_core` extension.
   - `py/src/supacsv/_core.pyi` — strict type stubs for `mypy --strict` and `pyright`.
 - **Native Rust extension (`py/rust/`)**
-  - `py/rust/lib.rs` — PyO3 module entrypoint (`supacsv._core`). Only crate dependencies: `itoa`, `memchr`, `pyo3`.
-  - `py/rust/py_csv_reader.rs` + `py/rust/py_csv_reader/` — native `CsvReader` with SIMD scanning, live `field_size_limit()` enforcement, exact text file cursor preservation, and stdlib dialect parity.
-  - `py/rust/py_csv_dict.rs` — native `DictReaderMethods` with known-hash dict insertion and exact `restkey`/`restval` semantics.
-  - `py/rust/py_writer.rs` + `py/rust/py_writer/{ascii,dict}.rs` — native `MinimalWriter` and `DictWriterDispatch` with ASCII fast paths, chunked `StringIO` batching, and exact stdlib fallback for custom dialects/callbacks.
+  - `py/rust/lib.rs` — PyO3 module entrypoint (`supacsv._core`, `#[pymodule(gil_used = false)]`). Only crate dependencies: `itoa`, `memchr`, `pyo3`.
+  - `py/rust/core/` — SIMD CSV scanner, autocaster, delimiter/newline detector, quote-aware row skipper, and encoder helpers.
+  - `py/rust/py_parse.rs` + `py/rust/py_parse/` — parallel & SIMD row/columnar parser (`parse_bytes`, `parse_str`, `parse_path`) with `frozendict`/`tuple`/packed `array.array` builders.
+  - `py/rust/py_encode.rs` & `py/rust/py_stream.rs` — native `dumps`/`dump` encoder (`stringify_py`, `bytes_py`, `encode_batch_py`) and thread-safe streaming reader (`StreamReader`, `AsyncStreamFeed`).
+  - `py/rust/py_csv_reader.rs` + `py/rust/py_csv_reader/`, `py/rust/py_csv_dict.rs`, `py/rust/py_writer.rs` + `py/rust/py_writer/` — strict stdlib `csv` drop-in reader, `DictReader`, `writer`, and `DictWriter`.
   - `py/rust/py_util.rs` — CPython compact-ASCII string construction and FFI helpers.
 
 ## Non-negotiable invariants
 
 1. **Zero runtime dependencies:** Neither `ts/src/` nor `py/src/` may import third-party runtime packages (`py/pyproject.toml` `dependencies = []`; `py/Cargo.toml` stays minimal with `itoa`, `memchr`, `pyo3`). Benchmark/test packages stay in dev/bench groups.
 2. **TypeScript v1.0 API contract:** Pure functional exports (`parse`, `stringify`, `bytes`, `stream.{parse,stringify,bytes}`) with `delimiter`/`newline` options, `header: true, cast: true` parse defaults, and `header: true` default for object/columnar stringify (`false` for arrays). All test suites in `ts/tests/` must pass.
-3. **Python stdlib `csv` drop-in parity:** `supacsv` must match CPython's `csv` module byte-for-byte across CPython 3.10–3.14 (dialect rules, quoting, `field_size_limit`, file cursor position, reentrant callbacks, error types).
-4. **Cross-engine parity (TS):** String, WASM SIMD128, JS byte fallback, sync/async `stream.parse`, and `./client` worker paths must produce byte-for-byte identical outputs (verified by seeded fuzz tests in `ts/tests/parity.test.ts` and `ts/tests/stream.test.ts`).
-5. **Never edit generated WASM artifacts by hand:** Modify `ts/scripts/gen-wasm.ts` and run `just ts run scripts/gen-wasm.ts` to regenerate `ts/src/parse/wasm-simd-bytes.ts` and `ts/src/parse/scanner.wasm`.
+3. **Python stdlib `csv` drop-in parity:** `from supacsv import csv` must match CPython's `csv` module byte-for-byte across CPython 3.10–3.15 and free-threaded `3.14t`/`3.15t` (dialect rules, quoting, `field_size_limit`, file cursor position, reentrant callbacks, error types).
+4. **Intelligent defaults & opinionated APIs:** Outside strict stdlib drop-in parity (`supacsv.csv`), pick the single fastest idiomatic return shape instead of exposing redundant container toggles. In Python, `supacsv.load`/`loads`/`stream.*` always return `frozendict` (native 3.15+ / optional `supacsv[compat]` on `<3.15` / `dict` fallback) for `header=True`, `tuple` for `header=False`, and packed `array.array` + `tuple` for `layout="columns"` — no `frozen` or `packed` knobs. In TypeScript, neither core `parse` nor `supacsv/client` / `supacsv/parallel` exposes a `packed` knob: core `layout: "columns"` returns `Float64Array` + plain arrays, and `client`/`parallel` `layout: "columns"` always returns packed `Float64Array` / `StringColumn` / `BooleanColumn`.
+5. **Cross-engine parity (TS):** String, WASM SIMD128, JS byte fallback, sync/async `stream.parse`, and `./client` worker paths must produce byte-for-byte identical outputs (verified by seeded fuzz tests in `ts/tests/parity.test.ts` and `ts/tests/stream.test.ts`).
+6. **Never edit generated WASM artifacts by hand:** Modify `ts/scripts/gen-wasm.ts` and run `just ts run scripts/gen-wasm.ts` to regenerate `ts/src/parse/wasm-simd-bytes.ts` and `ts/src/parse/scanner.wasm`.
 
 See [ADR.md](ADR.md) for architectural decisions and rejected optimizations.
 
@@ -69,7 +72,7 @@ See [ADR.md](ADR.md) for architectural decisions and rejected optimizations.
 
 - **Do not run CPU benchmarks in parallel** — run Bun, Node, Chrome, and CPython benchmarks sequentially so runs don't contend for CPU.
 - **Script & result layout (mirrored across `ts/` and `py/`):**
-  - Scripts live in `ts/scripts/benchmark/` (`speed.ts`, `ram.ts`, `browser.ts`, `export-csv.ts`, `charts.ts`, `datasets.ts`) and `py/scripts/benchmark/` (`cases.py`, `speed.py`, `ram.py`, `export_csv.py`, `charts.py`).
+  - Shared dataset generator lives at `datasets/prepare.ts` (writing `datasets/*.csv` and `datasets/*.tsv`). Benchmark scripts live in `ts/scripts/benchmark/` (`speed.ts`, `ram.ts`, `browser.ts`, `export-csv.ts`, `charts.ts`) and `py/scripts/benchmark/` (`cases.py`, `speed.py`, `ram.py`, `export_csv.py`, `charts.py`).
   - Published results and docs live in `ts/benchmarks/{bun,node,chrome}.csv`, `ts/benchmarks/README.md`, `py/benchmarks/cpython.csv`, and `py/benchmarks/README.md`.
 - **Competitor quirks in `ts/scripts/benchmark/speed.ts`:**
   - `csv-parser@3.2.1` mutates input `Buffer`s in-place when unescaping `""` — always pass `Buffer.from(input)` copies.

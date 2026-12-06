@@ -1,8 +1,8 @@
 # supacsv
 
-**`supacsv` is the fastest drop-in replacement for Python's built-in `csv` module — up to 2.9× faster reading, 2.8× faster constant-memory streaming, and 45.1× faster writing than stdlib `csv` (crossing 4.2 GB/s) with zero dependencies.**
+**Fast, zero-dependency, Rust SIMD-accelerated RFC 4180 CSV/TSV parser, encoder, and stdlib `csv` drop-in for Python — up to 2.9× faster reading, 2.8× faster constant-memory streaming, and 47.8× faster writing (crossing 4.3 GB/s).**
 
-A zero-dependency Rust SIMD extension for CPython 3.10–3.14 that matches Python's standard library `csv` module byte-for-byte — including dialects, quoting modes, `field_size_limit()`, error types, and exact text file cursor semantics.
+Built for CPython `3.10–3.15`, including free-threaded `3.14t` and `3.15t` (`gil_used = false`). Ships an opinionated, `json`-inspired top-level API (`load`, `loads`, `dump`, `dumps`, `stream`) alongside a byte-for-byte stdlib `csv` drop-in (`from supacsv import csv`).
 
 ## Benchmarks
 
@@ -11,8 +11,8 @@ A zero-dependency Rust SIMD extension for CPython 3.10–3.14 that matches Pytho
 | Operation | CPython `3.14.10` |
 | --- | ---: |
 | Parsing | **1.5×–2.9×** faster (76–160 MB/s) |
-| Streaming | **2.0×–2.8×** faster (221–331 MB/s, <1 MB RSS) |
-| Encoding | **2.4×–71.1×** faster (2,252–4,267 MB/s) |
+| Streaming | **1.9×–4.4×** faster (221–331 MB/s, <1 MB RSS) |
+| Encoding | **1.7×–65.8×** faster (2,252–4,377 MB/s) |
 
 See [benchmarks/README.md](benchmarks/README.md) for reading and writing charts, `pyperf` methodology, and raw results ([cpython.csv](benchmarks/cpython.csv)).
 
@@ -22,28 +22,64 @@ See [benchmarks/README.md](benchmarks/README.md) for reading and writing charts,
 pip install supacsv
 # or
 uv add supacsv
+
+# Optional: immutable frozendict rows on Python <3.15 (native on 3.15+)
+pip install "supacsv[compat]"
 ```
 
 ## Quickstart
 
-Swap one import line:
+### Top-level API (`supacsv`)
+
+`supacsv` defaults to `header=True` and `cast=True` with quote-aware delimiter and newline autodetection:
 
 ```python
-import supacsv as csv
-# or:
-# from supacsv import csv
+import supacsv
 
-# Read rows as list[str]
+# Parse from str, bytes, path, or file-like object
+rows = supacsv.loads("id,name,score\r\n1,Ada,98.5\r\n")
+# -> [frozendict({'id': 1, 'name': 'Ada', 'score': 98.5})]  (dict on <3.15 without [compat])
+
+rows = supacsv.load("data.csv")
+
+# Pass header=False for tuples
+matrix = supacsv.loads("1,2\n3,4\n", header=False)
+# -> [(1, 2), (3, 4)]
+
+# Columnar layout: packed array.array('q' | 'd') for numeric columns, tuples for strings
+cols = supacsv.load("data.csv", layout="columns", columns=["id", "score"])
+# -> {'id': array('q', [1, ...]), 'score': array('d', [98.5, ...])}
+
+# Constant-memory streaming parse & encode
+for row in supacsv.stream.load("large.csv"):
+    ...
+
+for row in supacsv.stream.loads(chunks):
+    ...
+
+# Serialize to str, file-like object, or path
+text = supacsv.dumps(rows)
+supacsv.dump(rows, "out.csv")
+supacsv.stream.dump(rows, "large_out.csv")
+for chunk in supacsv.stream.dumps(rows):
+    ...
+```
+
+### Stdlib `csv` drop-in (`from supacsv import csv`)
+
+For existing code that expects exact CPython `csv` behavior, import the drop-in module:
+
+```python
+from supacsv import csv
+
 with open("data.csv", encoding="utf-8", newline="") as f:
     for row in csv.reader(f):
         ...
 
-# Read rows as dict[str, str]
 with open("data.csv", encoding="utf-8", newline="") as f:
     for row in csv.DictReader(f):
         ...
 
-# Write rows or dicts
 with open("out.csv", "w", encoding="utf-8", newline="") as f:
     writer = csv.writer(f)
     writer.writerows(rows)
@@ -54,28 +90,36 @@ with open("out_dicts.csv", "w", encoding="utf-8", newline="") as f:
     writer.writerows(records)
 ```
 
-## API and stdlib parity
+## API
 
-`supacsv` exports the full stdlib `csv` surface at the top level and via `supacsv.csv`:
+### Top-level (`import supacsv`)
+
+- **Whole-input:** `load(fp_or_path, ...)`, `loads(data, ...)`, `dump(data, fp_or_path, ...)`, `dumps(data, ...)`
+- **Streaming:** `stream.load(fp_or_path, ...)`, `stream.loads(data_or_chunks, ...)`, `stream.dump(rows, fp_or_path, ...)`, `stream.dumps(rows, ...)`
+- **Detection:** `detect_delimiter(data)`, `detect_newline(data)`
+- **Options:** `header` (default `True`), `cast` (default `True` — `bool`, callable, sequence, or column mapping), `layout` (`"rows"` | `"columns"`), `columns`, `skip`, `limit`, `delimiter`, `newline`
+- **Return shapes:**
+  - `header=True`: `frozendict` (native PEP 814 on Python 3.15+, `frozendict` package via `supacsv[compat]` on `<3.15`, or `dict` fallback)
+  - `header=False`: `tuple` per row
+  - `layout="columns"`: `dict[str, array.array | tuple]` with packed `array.array('q')` / `array.array('d')` for numeric columns
+
+### Stdlib parity (`from supacsv import csv`)
+
+Matches CPython's `csv` module byte-for-byte across Python `3.10–3.15` and free-threaded `3.14t`/`3.15t`:
 
 - **Readers and writers:** `reader`, `DictReader`, `writer`, `DictWriter`
 - **Dialects:** `Dialect`, `excel`, `excel_tab`, `unix_dialect`, `register_dialect`, `unregister_dialect`, `get_dialect`, `list_dialects`, `Sniffer`
 - **Constants and controls:** `QUOTE_MINIMAL`, `QUOTE_ALL`, `QUOTE_NONNUMERIC`, `QUOTE_NONE`, `QUOTE_STRINGS`, `QUOTE_NOTNULL`, `field_size_limit`, `Error`
-
-Behavior matches CPython's `csv` module across Python 3.10–3.14:
-
-- **Exact file cursors:** Early exits and parse errors leave `TextIOWrapper` at the exact stdlib position.
-- **Live limits and callbacks:** `field_size_limit()` changes take effect immediately, and custom sinks, dialects, and reentrant callbacks follow stdlib semantics.
-- **Zero runtime dependencies:** Ships as a self-contained native extension with no Python runtime dependencies.
+- **Exact semantics:** Early exits and parse errors leave `TextIOWrapper` at the exact stdlib file cursor position; `field_size_limit()` changes take effect immediately; zero runtime dependencies.
 
 ## Development
 
 Run from the repository root with [`just`](https://github.com/casey/just):
 
 ```bash
-just py check               # rebuild extension, cargo test, clippy, ruff, mypy, pyright, pytest
+just py check               # rebuild extension, cargo test, clippy, ruff, ty, pyright, pytest
 just py build               # build wheel and sdist via uv/maturin
 just py test                # run Rust unit tests and pytest
-just py lint                # run ruff, mypy, pyright, and clippy
+just py lint                # run ruff, ty, pyright, and clippy
 just py benchmark           # run sequential pyperf + isolated RSS suite
 ```
