@@ -221,6 +221,18 @@ def test_explicit_header_across_heterogeneous_dicts() -> None:
     )
 
 
+@pytest.mark.parametrize("encode", [stringify, supacsv.bytes])
+def test_dict_encoding_reads_later_values_after_cell_conversion(encode: Any) -> None:
+    class UpdateRow:
+        def __str__(self) -> str:
+            row["value"] = 42
+            return "updated"
+
+    row = {"prefix": 1, "trigger": UpdateRow(), "value": 0}
+    result = encode([row], header=False)
+    assert result == ('1,"updated",42' if encode is stringify else b'1,"updated",42')
+
+
 def test_historical_datasets_roundtrip() -> None:
     for name in ("marriage_census", "worldbank"):
         csv_text, expected = load_historical(name)
@@ -288,3 +300,39 @@ def test_repeated_unicode_fields_and_quoted_numbers() -> None:
     raw = records.encode()
     with pytest.raises(UnicodeDecodeError):
         parse(raw + b"a\xff\xa9bcd,42\n", header=False, cast=False)
+
+
+@pytest.mark.parametrize("header", [True, False])
+def test_large_rows_with_quotes_crossing_blocks(header: bool) -> None:
+    # Put a physical newline inside a quoted field on both sides of a block cut.
+    record = b'1,2,"' + b"x" * 311 + b'""note""\nsecond",3.25,true\r\n'
+    data = b"key,key,message,n,active\r\n" + record * 6300 + b'5,6,"unfinished\n'
+    rows = parse(data, header=header)
+    assert rows == parse(bytearray(data), header=header)
+    if header:
+        assert rows[-1] == {
+            "key": 6,
+            "message": "unfinished\n",
+            "n": None,
+            "active": None,
+        }
+        assert rows[0]["message"].endswith('"note"\nsecond')
+    else:
+        assert rows[-1] == [5, 6, "unfinished\n"]
+
+
+def test_short_field_copy_handles_ascii_and_utf8_boundaries() -> None:
+    for width in (2, 3, 4, 7, 8, 15, 16, 31, 32):
+        fields = [b"a" * width, b"x" * (width - 1) + b"\x00"]
+        fields += [
+            b"x" * i + "é".encode() + b"z" * (width - 2 - i) for i in range(width - 1)
+        ]
+        row = b"\t".join(fields)
+        assert parse(row, delimiter="\t", header=False, cast=False) == [
+            [f.decode("utf-8") for f in fields]
+        ]
+        for i in range(width):
+            invalid = b"x" * i + b"\xff" + b"z" * (width - i - 1)
+            with pytest.raises(UnicodeDecodeError) as exc:
+                parse(b"ok," + invalid, header=False, cast=False)
+            assert (exc.value.object, exc.value.start) == (invalid, i)

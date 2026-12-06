@@ -12,6 +12,24 @@ pub trait RowSink {
     fn unclosed_quote(&mut self) {}
     fn prepare_chunk(&mut self, _data: &[u8]) {}
 
+    fn scan_complete(&mut self, data: &[u8], cfg: ScanConfig<'_>) -> Result<(), Self::Error>
+    where
+        Self: Sized,
+    {
+        scan_csv(data, cfg, self)
+    }
+
+    fn scan_complete_keep_empty(
+        &mut self,
+        data: &[u8],
+        cfg: ScanConfig<'_>,
+    ) -> Result<(), Self::Error>
+    where
+        Self: Sized,
+    {
+        scan_csv_keep_empty(data, cfg, self)
+    }
+
     fn need_header(&self) -> bool;
     fn keep_col(&self, col: usize) -> bool;
     fn max_keep_col(&self) -> Option<usize>;
@@ -38,6 +56,16 @@ impl<'a> ScanConfig<'a> {
             standard_newline,
         }
     }
+}
+
+pub fn embedded_lines(record: &[u8]) -> usize {
+    // CRLF is one physical break. A final terminator already counts in end_row,
+    // including the last newline of an unterminated quote accepted by csv.reader.
+    let record = record.strip_suffix(b"\n").unwrap_or(record);
+    let record = record.strip_suffix(b"\r").unwrap_or(record);
+    memchr::memchr2_iter(b'\r', b'\n', record)
+        .filter(|&i| record[i] == b'\r' || i == 0 || record[i - 1] != b'\r')
+        .count()
 }
 
 /// Scans complete CSV bytes into `sink`.
@@ -722,9 +750,9 @@ impl StreamSplitter {
         if eof {
             let cfg = self.resolved_config().unwrap();
             let res = if self.preserve_empty {
-                scan_csv_keep_empty(&self.buf, cfg, sink)
+                sink.scan_complete_keep_empty(&self.buf, cfg)
             } else {
-                scan_csv(&self.buf, cfg, sink)
+                sink.scan_complete(&self.buf, cfg)
             };
             self.buf.clear();
             self.scan_pos = 0;
@@ -735,9 +763,9 @@ impl StreamSplitter {
         if complete_end > 0 {
             let cfg = self.resolved_config().unwrap();
             if self.preserve_empty {
-                scan_csv_keep_empty(&self.buf[..complete_end], cfg, sink)?;
+                sink.scan_complete_keep_empty(&self.buf[..complete_end], cfg)?;
             } else {
-                scan_csv(&self.buf[..complete_end], cfg, sink)?;
+                sink.scan_complete(&self.buf[..complete_end], cfg)?;
             }
             self.buf.drain(..complete_end);
             self.scan_pos -= complete_end;

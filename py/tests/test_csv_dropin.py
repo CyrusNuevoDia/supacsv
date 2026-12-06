@@ -341,3 +341,58 @@ def test_reader_nul_error_and_resume_follow_physical_input_lines() -> None:
         expected = stdlib_csv.reader(io.StringIO(file_text, newline=newline))
         actual = csv.reader(io.StringIO(file_text, newline=newline))
         assert consume(actual) == consume(expected)
+
+
+def test_dict_reader_uses_current_field_objects_and_shares_raw_cursor() -> None:
+    for factory in (stdlib_csv.DictReader, csv.DictReader):
+        reader = factory(io.StringIO("a,b,c,d,e,long_name\n" + "1,2,3,4,5,6\n" * 5))
+        first = next(reader)
+        fields = reader.fieldnames
+        assert isinstance(fields, list)
+        replacement = "".join(["long", "_name"])
+        assert fields[-1] == replacement and fields[-1] is not replacement
+        fields[-1] = replacement
+        assert next(reader.reader) == ["1", "2", "3", "4", "5", "6"]
+        second = next(reader)
+        assert list(second)[-1] is replacement
+        fields[0] = replacement
+        assert next(reader) == {
+            replacement: "6",
+            "b": "2",
+            "c": "3",
+            "d": "4",
+            "e": "5",
+        }
+        assert first == {
+            "a": "1",
+            "b": "2",
+            "c": "3",
+            "d": "4",
+            "e": "5",
+            "long_name": "6",
+        }
+
+
+def test_large_reader_blocks_preserve_lines_during_reads_and_at_eof() -> None:
+    row = 'k,"' + "x" * 211 + '""quoted""\r\nnext"\r\n\r\n'
+    crossed = 'start,ok\n\n\nx,"' + "x" * 22000 + "\n" + "y" * 14000 + '"\n'
+    payload = crossed + row * 3400 + 'last,"open\r\nend\r\n'
+    delivered = 0
+    reads = 0
+
+    class Source(io.StringIO):
+        def read(self, size: int | None = -1) -> str:
+            nonlocal reads
+            reads += 1
+            assert getattr(actual, "line_num") == delivered
+            return super().read(size)
+
+    actual = csv.reader(Source(payload, newline=""))
+    reference = stdlib_csv.reader(io.StringIO(payload, newline=""))
+    for expected in reference:
+        assert next(actual) == expected
+        delivered = getattr(actual, "line_num")
+        assert delivered == reference.line_num
+    assert list(actual) == []
+    if sys.version_info >= (3, 11):
+        assert reads > 1

@@ -160,8 +160,13 @@ def test_default_file_writer_keeps_captured_write_and_dialect(
     setattr(actual, "write", io.StringIO().write)
     setattr(expected, "write", io.StringIO().write)
     stdlib_csv.register_dialect("excel", delimiter="|")
+
+    class Cell:
+        def __str__(self) -> str:
+            return "a,b|c"
+
     for w in (writer, oracle):
-        w.writerows([["a,b"], ["日本", "x"], ["z"]])
+        w.writerows([["a,b"], ["日本", "x"], [Cell()], ["z"]])
     assert actual.getvalue() == expected.getvalue()
     current_actual, current_expected = io.StringIO(), io.StringIO()
     csv.writer(current_actual, "excel").writerow(["a|b", "c"])
@@ -201,6 +206,8 @@ def test_wide_writer_keeps_latin1_surrogates_and_quoted_fields() -> None:
     rows: list[list[object]] = [
         ["ø,é", '東"京', 42, "🚀\r\n", "é", None],
         ["\ud800", 1.5, "\udfff", "end"],
+        ["界" * 16, '"' * 25, "🚀"],
+        ["東京", "🚀"],
         ["latin1 after wide", "é"],
     ]
     csv.writer(actual).writerows(rows)

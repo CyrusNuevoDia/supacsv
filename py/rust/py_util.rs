@@ -158,7 +158,48 @@ pub unsafe fn new_field_str(
 ) -> PyResult<*mut ffi::PyObject> {
     // Unescaping can only remove bytes. A whole-input ASCII proof therefore
     // also covers scratch fields built by the scanner.
-    if !source_is_ascii || bytes.len() <= 1 {
+    let len = bytes.len();
+    if len <= 1 {
+        return unsafe { new_py_str(py, bytes) };
+    }
+    // Small fixed-size loads cover the entire field. Their overlap stays
+    // within both allocations, including on unaligned field boundaries.
+    macro_rules! short_field {
+        ($word:ty) => {{
+            let width = std::mem::size_of::<$word>();
+            let (head, tail) = unsafe {
+                (
+                    bytes.as_ptr().cast::<$word>().read_unaligned(),
+                    bytes
+                        .as_ptr()
+                        .add(len - width)
+                        .cast::<$word>()
+                        .read_unaligned(),
+                )
+            };
+            if !source_is_ascii && ((head | tail) & (<$word>::MAX / 255 * 128)) != 0 {
+                return unsafe { new_py_str(py, bytes) };
+            }
+            let value = unsafe { ffi::PyUnicode_New(len as _, 127) };
+            if value.is_null() {
+                return Err(PyErr::fetch(py));
+            }
+            unsafe {
+                let dest = ffi::PyUnicode_1BYTE_DATA(value);
+                dest.cast::<$word>().write_unaligned(head);
+                dest.add(len - width).cast::<$word>().write_unaligned(tail);
+            }
+            return Ok(value);
+        }};
+    }
+    match len {
+        2..=3 => short_field!(u16),
+        4..=7 => short_field!(u32),
+        8..=15 => short_field!(u64),
+        16..=31 => short_field!(u128),
+        _ => (),
+    }
+    if !source_is_ascii {
         return unsafe { new_py_str(py, bytes) };
     }
     let value = unsafe { ffi::PyUnicode_New(bytes.len() as ffi::Py_ssize_t, 127) };

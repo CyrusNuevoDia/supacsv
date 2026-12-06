@@ -17,6 +17,7 @@ import io
 import sys
 from _csv import Dialect as _RegisteredDialect
 from _csv import get_dialect as _registered_dialect
+from _csv import writer as _builtin_writer
 from collections.abc import Iterable, Iterator, Sequence
 from csv import (
     QUOTE_ALL,
@@ -140,12 +141,7 @@ class _BoundWriterTarget:
 
 
 _EXCEL = "excel"
-_STDLIB_WRITER = _stdlib_csv.writer
 _cached_excel: Any = None
-
-
-def _fallback_writerow(write: Any, dialect: Any) -> Any:
-    return _STDLIB_WRITER(_BoundWriterTarget(write), dialect=dialect).writerow
 
 
 def writer(
@@ -159,18 +155,18 @@ def writer(
         dialect is _EXCEL
         and not fmtparams
         and (type(csvfile) is io.StringIO or type(csvfile) is io.TextIOWrapper)
-        and _stdlib_csv.writer is _STDLIB_WRITER
+        and _stdlib_csv.writer is _builtin_writer
     )
     if default_file:
         # Exact file instances can have their write method replaced. Capture
         # it before looking up the named dialect, in the order _csv uses.
         write = csvfile.write
         if not callable(write):
-            return _STDLIB_WRITER(_BoundWriterTarget(write), dialect=dialect)
+            return _builtin_writer(_BoundWriterTarget(write), dialect=dialect)
         registered = _registered_dialect(_EXCEL)
         if registered is _cached_excel:
-            return _core.MinimalWriter(write, registered, 44, _fallback_writerow)
-        fallback = _STDLIB_WRITER(_BoundWriterTarget(write), dialect=registered)
+            return _core.MinimalWriter(write, registered, 44, _builtin_writer)
+        fallback = _builtin_writer(_BoundWriterTarget(write), dialect=registered)
     else:
         # _csv looks up write before validating the dialect and accepts any callable.
         write = getattr(csvfile, "write", None)
@@ -188,7 +184,7 @@ def writer(
         if default_file and delimiter == 44 and type(resolved) is _RegisteredDialect:
             _cached_excel = resolved
         return _core.MinimalWriter(
-            write, resolved, delimiter, _fallback_writerow, fallback.writerow
+            write, resolved, delimiter, _builtin_writer, fallback.writerow
         )
     return fallback
 
@@ -246,8 +242,11 @@ class DictReader:
         fields = self.fieldnames
         if fields is None:
             return {}
-        if type(self) is DictReader and type(self.reader) is _FastReader:
-            regular = _core.regular_dict_row(fields, row)
+        if (
+            type(self) is DictReader
+            and type(current_reader := self.reader) is _FastReader
+        ):
+            regular = current_reader._regular_dict_row(fields, row)
             if regular is not None:
                 return regular
 

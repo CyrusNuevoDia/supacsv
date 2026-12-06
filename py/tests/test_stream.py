@@ -373,3 +373,19 @@ def test_stream_decodes_utf8_across_ascii_reads() -> None:
         ["4", "ASCII"],
         ["5", padding],
     ]
+
+
+def test_stream_large_read_reuses_header_keys_and_preserves_error_delivery() -> None:
+    header = b"shared key,shared key,payload\n"
+    record = b'1,2,"' + b"x" * 254 + b'""quote""\nnext"\n'
+    batch = record * 700
+    chunks = [header + record, batch, batch + b"3,4,\xff\n"]
+    reader = iter(stream.parse(iter(chunks), delimiter=",", newline="\n"))
+    first = next(reader)
+    key = next(iter(first))
+    for _ in range(700):
+        row = next(reader)
+        assert row == first
+        assert next(iter(row)) is key
+    with pytest.raises(UnicodeDecodeError):
+        next(reader)

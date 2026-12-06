@@ -1,5 +1,7 @@
 use std::thread;
 
+use super::worker_strings::{SourcePartition, WorkerStrings};
+
 use super::{ColStorage, ColumnarSink, HeaderMode, StringColumn, field_bucket};
 use crate::core::scanner::{ScanConfig, scan_csv};
 use crate::py_util::{
@@ -59,6 +61,19 @@ impl ColumnarSink {
             let columns = &self.cols;
             let cast_auto = self.cast_auto;
             let row_width: usize = columns.iter().map(ColStorage::native_width).sum();
+            let repeated: Vec<_> = columns
+                .iter()
+                .map(|col| match col {
+                    // A short prefix has fewer opportunities to see a repeated name.
+                    ColStorage::Str(strings) => repeated_cardinality(strings.values(), 16),
+                    _ => None,
+                })
+                .collect();
+            let repeated = repeated.as_slice();
+            let uses_source = columns
+                .iter()
+                .zip(repeated)
+                .any(|(col, distinct)| matches!(col, ColStorage::Str(_)) && distinct.is_none());
             let parts = thread::scope(|scope| {
                 let mut handles = Vec::with_capacity(chunks.len());
                 for (i, &bytes) in chunks.iter().enumerate() {
@@ -70,7 +85,19 @@ impl ColumnarSink {
                             .min(bytes.len().saturating_mul(2) / row_width.max(1));
                         let mut sink = ColumnarSink::new(HeaderMode::None, cast_auto, None, None);
                         sink.has_header = true;
-                        sink.cols = columns.iter().map(|c| c.empty_partition(rows)).collect();
+                        let partition = SourcePartition {
+                            // Addresses only classify scanner fields. Materialization
+                            // indexes the original, live source slice by offset.
+                            address: bytes.as_ptr() as usize,
+                            offset: bytes.as_ptr() as usize - data.as_ptr() as usize,
+                            length: bytes.len(),
+                            ascii: uses_source && bytes.is_ascii(),
+                        };
+                        sink.cols = columns
+                            .iter()
+                            .zip(repeated)
+                            .map(|(c, &distinct)| c.empty_partition(rows, distinct, partition))
+                            .collect();
                         let _ = scan_csv(bytes, cfg, &mut sink);
                         (last || !sink.open_quote_at_eof).then_some(sink.cols)
                     });
@@ -153,14 +180,20 @@ impl ColStorage {
         }
     }
 
-    fn empty_partition(&self, rows: usize) -> Self {
+    fn empty_partition(
+        &self,
+        rows: usize,
+        distinct: Option<usize>,
+        partition: SourcePartition,
+    ) -> Self {
         match self {
             Self::Int(_) => Self::Int(Vec::with_capacity(rows)),
             Self::Float(_) => Self::Float(Vec::with_capacity(rows)),
             Self::Bool(_) => Self::Bool(Vec::with_capacity(rows)),
             Self::Str(_) => Self::Str(StringColumn {
+                worker: Some(Box::new(WorkerStrings::new(rows, distinct, partition))),
                 bytes: Vec::new(),
-                ends: Vec::with_capacity(rows),
+                ends: Vec::new(),
             }),
             _ => unreachable!("only uniform columns can be partitioned"),
         }
@@ -170,6 +203,7 @@ impl ColStorage {
         self,
         py: Python<'_>,
         parts: &mut [std::vec::IntoIter<Self>],
+        source: &[u8],
     ) -> PyResult<*mut ffi::PyObject> {
         let len = self.uniform_len()
             + parts
@@ -181,26 +215,18 @@ impl ColStorage {
             Self::Float(_) => Some("d"),
             _ => None,
         };
-        let distinct = if matches!(&self, Self::Str(_)) && len >= 2048 {
-            repeated_cardinality(
-                std::iter::once(&self)
-                    .chain(parts.iter().map(|p| &p.as_slice()[0]))
-                    .flat_map(|col| col.strings().values()),
-            )
-        } else {
-            None
-        };
-        let columns = std::iter::once(self).chain(parts.iter_mut().map(|p| p.next().unwrap()));
-        if let Some(distinct) = distinct {
-            // Keep the arenas alive while the dictionary borrows its keys.
-            let parts: Vec<_> = columns.collect();
-            let values = parts.iter().flat_map(|col| col.strings().values());
+        if parts.is_empty()
+            && len >= 2048
+            && let Self::Str(strings) = &self
+            && let Some(distinct) = repeated_cardinality(strings.values(), 8)
+        {
             return if distinct <= 16 {
-                materialize_repeated::<64>(py, len, values)
+                materialize_repeated::<64>(py, len, strings.values())
             } else {
-                materialize_repeated::<0>(py, len, values)
+                materialize_repeated::<0>(py, len, strings.values())
             };
         }
+        let columns = std::iter::once(self).chain(parts.iter_mut().map(|p| p.next().unwrap()));
         if let Some(typecode) = typecode {
             let bytes = len
                 .checked_mul(8)
@@ -233,7 +259,11 @@ impl ColStorage {
                         index += 1;
                     }
                 }
-                Self::Str(strings) => {
+                Self::Str(mut strings) => {
+                    if let Some(worker) = strings.worker.take() {
+                        index = worker.fill(py, &list, index, source, &strings)?;
+                        continue;
+                    }
                     // This owned arena contains all unescaped field bytes in the partition.
                     let ascii = strings.bytes.len() >= 4096 && strings.bytes.is_ascii();
                     for value in strings.values() {
@@ -251,19 +281,15 @@ impl ColStorage {
         Ok(list.into_ptr())
     }
 
-    fn strings(&self) -> &StringColumn {
-        match self {
-            Self::Str(strings) => strings,
-            _ => unreachable!("only string columns can share decoded values"),
-        }
-    }
-
     fn uniform_len(&self) -> usize {
         match self {
             Self::Int(v) => v.len(),
             Self::Float(v) => v.len(),
             Self::Bool(v) => v.len(),
-            Self::Str(strings) => strings.ends.len(),
+            Self::Str(strings) => strings
+                .worker
+                .as_ref()
+                .map_or(strings.ends.len(), |w| w.len()),
             _ => unreachable!("only uniform columns can be partitioned"),
         }
     }
@@ -279,7 +305,10 @@ impl ColStorage {
     }
 }
 
-fn repeated_cardinality<'a>(values: impl Iterator<Item = Option<&'a [u8]>>) -> Option<usize> {
+fn repeated_cardinality<'a>(
+    values: impl Iterator<Item = Option<&'a [u8]>>,
+    inverse_hit_rate: usize,
+) -> Option<usize> {
     let mut sample = std::collections::HashSet::new();
     let mut hits = 0;
     let mut seen = 0;
@@ -293,7 +322,7 @@ fn repeated_cardinality<'a>(values: impl Iterator<Item = Option<&'a [u8]>>) -> O
             hits += 1;
         }
     }
-    (hits >= 8 && hits * 8 >= seen).then_some(sample.len())
+    (hits >= 8 && hits * inverse_hit_rate >= seen).then_some(sample.len())
 }
 
 fn materialize_repeated<'a, const SLOTS: usize>(

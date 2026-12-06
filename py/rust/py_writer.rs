@@ -12,6 +12,11 @@ use crate::core::encode::write_quoted_bytes;
 
 #[inline]
 fn append_field(record: &mut Vec<u8>, bytes: &[u8], delimiter: u8, single: bool) {
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if (8..=32).contains(&bytes.len()) {
+        append_short(record, bytes, delimiter);
+        return;
+    }
     if (single && bytes.is_empty())
         || bytes
             .iter()
@@ -23,7 +28,101 @@ fn append_field(record: &mut Vec<u8>, bytes: &[u8], delimiter: u8, single: bool)
     }
 }
 
-fn append_wide_field<T: Copy + Into<u32>>(out: &mut Vec<u32>, field: &[T], delimiter: u8) {
+// Compare and copy the same overlapping loads. ASCII delimiter, CR, LF,
+// and quote are the only bytes that require quoting in this dialect.
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn append_short(out: &mut Vec<u8>, field: &[u8], delim: u8) {
+    use std::arch::aarch64::{
+        vceqq_u8, vcombine_u8, vdupq_n_u8, vld1_u8, vld1q_u8, vmaxvq_u8, vorrq_u8, vst1_u8,
+        vst1q_u8,
+    };
+    unsafe {
+        let test = |v| {
+            vorrq_u8(
+                vorrq_u8(
+                    vceqq_u8(v, vdupq_n_u8(delim)),
+                    vceqq_u8(v, vdupq_n_u8(b'"')),
+                ),
+                vorrq_u8(
+                    vceqq_u8(v, vdupq_n_u8(b'\r')),
+                    vceqq_u8(v, vdupq_n_u8(b'\n')),
+                ),
+            )
+        };
+        let len = field.len();
+        if len >= 16 {
+            let a = vld1q_u8(field.as_ptr());
+            let b = vld1q_u8(field.as_ptr().add(len - 16));
+            if vmaxvq_u8(vorrq_u8(test(a), test(b))) == 0 {
+                out.reserve(len);
+                let pos = out.len();
+                let dst = out.as_mut_ptr().add(pos);
+                vst1q_u8(dst, a);
+                vst1q_u8(dst.add(len - 16), b);
+                out.set_len(pos + len);
+                return;
+            }
+        } else {
+            let a = vld1_u8(field.as_ptr());
+            let b = vld1_u8(field.as_ptr().add(len - 8));
+            if vmaxvq_u8(test(vcombine_u8(a, b))) == 0 {
+                out.reserve(len);
+                let pos = out.len();
+                let dst = out.as_mut_ptr().add(pos);
+                vst1_u8(dst, a);
+                vst1_u8(dst.add(len - 8), b);
+                out.set_len(pos + len);
+                return;
+            }
+        }
+    }
+    write_quoted_bytes(out, field);
+}
+
+#[derive(Default)]
+struct WideRecord {
+    inline: [u32; 16],
+    inline_len: usize,
+    heap: Vec<u32>,
+}
+
+impl WideRecord {
+    fn clear(&mut self) {
+        self.inline_len = 0;
+        self.heap.clear();
+    }
+
+    fn as_slice(&self) -> &[u32] {
+        if self.heap.capacity() == 0 {
+            &self.inline[..self.inline_len]
+        } else {
+            &self.heap
+        }
+    }
+
+    fn extend(&mut self, points: impl ExactSizeIterator<Item = u32>) {
+        if self.heap.capacity() == 0 {
+            let end = self.inline_len + points.len();
+            if end <= self.inline.len() {
+                for (slot, point) in self.inline[self.inline_len..end].iter_mut().zip(points) {
+                    *slot = point;
+                }
+                self.inline_len = end;
+                return;
+            }
+            self.heap.reserve(end);
+            self.heap.extend_from_slice(&self.inline[..self.inline_len]);
+        }
+        self.heap.extend(points);
+    }
+
+    fn push(&mut self, point: u32) {
+        self.extend(std::iter::once(point));
+    }
+}
+
+fn append_wide_field<T: Copy + Into<u32>>(out: &mut WideRecord, field: &[T], delimiter: u8) {
     let points = field.iter().copied().map(Into::<u32>::into);
     let quote = u32::from(b'"');
     if points
@@ -48,11 +147,69 @@ fn minimal_record<'py>(
     row: &Bound<'py, PyAny>,
     delimiter: u8,
     record: &mut Vec<u8>,
-    wide: &mut Vec<u32>,
+    wide: &mut WideRecord,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let is_list = row.is_exact_instance_of::<PyList>();
     if !is_list && !row.is_exact_instance_of::<PyTuple>() {
         return Ok(None);
+    }
+
+    // For text tables one UTF-8 lookup supplies both the bytes and the size.
+    // Keep the code point writer for lone surrogates and heterogeneous rows.
+    let count = unsafe {
+        if is_list {
+            ffi::PyList_GET_SIZE(row.as_ptr())
+        } else {
+            ffi::PyTuple_GET_SIZE(row.as_ptr())
+        }
+    };
+    if count >= 5 && delimiter.is_ascii() {
+        record.clear();
+        wide.clear();
+        let encoded = with_critical_section(row, || -> PyResult<bool> {
+            let len = unsafe {
+                if is_list {
+                    ffi::PyList_GET_SIZE(row.as_ptr())
+                } else {
+                    ffi::PyTuple_GET_SIZE(row.as_ptr())
+                }
+            };
+            if len < 5 {
+                return Ok(false);
+            }
+            for col in 0..len {
+                let item = unsafe {
+                    if is_list {
+                        ffi::PyList_GET_ITEM(row.as_ptr(), col)
+                    } else {
+                        ffi::PyTuple_GET_ITEM(row.as_ptr(), col)
+                    }
+                };
+                if unsafe { ffi::PyUnicode_CheckExact(item) } == 0 {
+                    return Ok(false);
+                }
+                let mut size = 0;
+                let ptr = unsafe { ffi::PyUnicode_AsUTF8AndSize(item, &mut size) };
+                if ptr.is_null() {
+                    let err = PyErr::fetch(py);
+                    if err.is_instance_of::<pyo3::exceptions::PyUnicodeEncodeError>(py) {
+                        return Ok(false);
+                    }
+                    return Err(err);
+                }
+                let field = unsafe { std::slice::from_raw_parts(ptr.cast(), size as usize) };
+                if col > 0 {
+                    record.push(delimiter);
+                }
+                append_field(record, field, delimiter, false);
+            }
+            Ok(true)
+        })?;
+        if encoded {
+            record.extend_from_slice(b"\r\n");
+            let text = unsafe { crate::py_util::new_field_str(py, record, record.is_ascii())? };
+            return Ok(Some(unsafe { Bound::from_owned_ptr(py, text) }));
+        }
     }
 
     // Hold the row across borrowing its items. No Python code runs until
@@ -147,7 +304,7 @@ fn minimal_record<'py>(
         return Ok(None);
     }
     record.extend_from_slice(b"\r\n");
-    let (kind, data, length) = if wide.is_empty() {
+    let (kind, data, length) = if wide.as_slice().is_empty() {
         (
             ffi::PyUnicode_1BYTE_KIND,
             record.as_ptr().cast(),
@@ -155,7 +312,12 @@ fn minimal_record<'py>(
         )
     } else {
         wide.extend(record.drain(..).map(u32::from));
-        (ffi::PyUnicode_4BYTE_KIND, wide.as_ptr().cast(), wide.len())
+        let points = wide.as_slice();
+        (
+            ffi::PyUnicode_4BYTE_KIND,
+            points.as_ptr().cast(),
+            points.len(),
+        )
     };
     unsafe {
         Bound::from_owned_ptr_or_err(
@@ -164,6 +326,12 @@ fn minimal_record<'py>(
         )
         .map(Some)
     }
+}
+
+#[pyclass(frozen)]
+struct WriterTarget {
+    #[pyo3(get)]
+    write: Py<PyAny>,
 }
 
 #[pyclass(frozen)]
@@ -183,13 +351,13 @@ impl MinimalWriter {
         &self,
         row: &Bound<'_, PyAny>,
         buffer: &mut Vec<u8>,
-        wide: &mut Vec<u32>,
+        wide: &mut WideRecord,
     ) -> PyResult<Py<PyAny>> {
         let py = row.py();
         if self.fallback_depth.load(Ordering::Relaxed) == 0
             && let Some(text) = minimal_record(py, row, self.delimiter, buffer, wide)?
             // Python 3.10 treats NUL as its absent escape character.
-            && !(self.legacy_nul && (memchr::memchr(0, buffer).is_some() || wide.contains(&0)))
+            && !(self.legacy_nul && (memchr::memchr(0, buffer).is_some() || wide.as_slice().contains(&0)))
         {
             return self.write.call1(py, (text,));
         }
@@ -199,9 +367,18 @@ impl MinimalWriter {
         let fallback = if let Some(writerow) = self.fallback_row.get() {
             writerow
         } else {
-            let writerow = self
+            // The stdlib only retains the target's write callable. The original
+            // file may have changed its write attribute since construction.
+            let target = Py::new(
+                py,
+                WriterTarget {
+                    write: self.write.clone_ref(py),
+                },
+            )?;
+            let writer = self
                 .fallback_factory
-                .call1(py, (self.write.bind(py), self.dialect.bind(py)))?;
+                .call1(py, (target, self.dialect.bind(py)))?;
+            let writerow = writer.getattr(py, pyo3::intern!(py, "writerow"))?;
             self.fallback_row.get_or_init(|| writerow)
         };
         self.fallback_depth.fetch_add(1, Ordering::Relaxed);
@@ -237,14 +414,18 @@ impl MinimalWriter {
 
     #[pyo3(signature = (row, /))]
     fn writerow(&self, row: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        self.write_record(row, &mut Vec::with_capacity(256), &mut Vec::new())
+        self.write_record(
+            row,
+            &mut Vec::with_capacity(256),
+            &mut WideRecord::default(),
+        )
     }
 
     #[pyo3(signature = (rows, /))]
     fn writerows(&self, rows: &Bound<'_, PyAny>) -> PyResult<()> {
         // Local storage allows write callbacks to reenter this same writer.
         let mut buffer = Vec::with_capacity(256);
-        let mut wide = Vec::new();
+        let mut wide = WideRecord::default();
         for row in rows.try_iter()? {
             let row = row?;
             let result = self.write_record(&row, &mut buffer, &mut wide);

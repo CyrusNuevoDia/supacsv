@@ -96,6 +96,58 @@ fn compile_encode_casts(cast_obj: Option<&Bound<'_, PyAny>>) -> PyResult<Option<
     ))
 }
 
+// A true return means no code on the Python side could have mutated the row.
+// On false, the normal encoder takes fresh references before running conversions.
+#[inline]
+fn write_delimiter(out: &mut Vec<u8>, delimiter: &[u8]) {
+    if let [byte] = delimiter {
+        out.push(*byte);
+    } else {
+        out.extend_from_slice(delimiter);
+    }
+}
+
+#[inline]
+unsafe fn write_builtin_cell(
+    out: &mut Vec<u8>,
+    ptr: *mut ffi::PyObject,
+    ibuf: &mut itoa::Buffer,
+    floats: &mut FloatEncoder,
+) -> bool {
+    unsafe {
+        if ptr.is_null() || ptr == ffi::Py_None() {
+            return true;
+        }
+        if ffi::PyUnicode_CheckExact(ptr) != 0 {
+            let mut len = 0;
+            let utf8 = ffi::PyUnicode_AsUTF8AndSize(ptr, &mut len);
+            if utf8.is_null() {
+                ffi::PyErr_Clear();
+                return false;
+            }
+            write_quoted_bytes(out, std::slice::from_raw_parts(utf8.cast(), len as usize));
+        } else if ffi::PyLong_CheckExact(ptr) != 0 {
+            let mut overflow = 0;
+            let n = ffi::PyLong_AsLongLongAndOverflow(ptr, &mut overflow);
+            if overflow != 0 {
+                return false;
+            }
+            write_i64(out, n, ibuf);
+        } else if ffi::PyFloat_CheckExact(ptr) != 0 {
+            floats.write(out, ffi::PyFloat_AS_DOUBLE(ptr));
+        } else if ffi::PyBool_Check(ptr) != 0 {
+            out.extend_from_slice(if ptr == ffi::Py_True() {
+                b"true"
+            } else {
+                b"false"
+            });
+        } else {
+            return false;
+        }
+        true
+    }
+}
+
 #[inline]
 unsafe fn write_py_cell_default(
     py: Python<'_>,
@@ -104,54 +156,28 @@ unsafe fn write_py_cell_default(
     ibuf: &mut itoa::Buffer,
     floats: &mut FloatEncoder,
 ) -> PyResult<()> {
+    if unsafe { write_builtin_cell(out, ptr, ibuf, floats) } {
+        return Ok(());
+    }
+    unsafe { write_other_cell(py, out, ptr, ibuf, floats) }
+}
+
+#[cold]
+unsafe fn write_other_cell(
+    py: Python<'_>,
+    out: &mut Vec<u8>,
+    ptr: *mut ffi::PyObject,
+    ibuf: &mut itoa::Buffer,
+    floats: &mut FloatEncoder,
+) -> PyResult<()> {
     unsafe {
-        if ptr.is_null() || ptr == ffi::Py_None() {
-            return Ok(());
-        }
-
-        if ffi::PyBool_Check(ptr) != 0 {
-            let is_true = ptr == ffi::Py_True();
-            out.extend_from_slice(if is_true { b"true" } else { b"false" });
-            return Ok(());
-        }
-
-        if ffi::PyUnicode_CheckExact(ptr) != 0 {
-            let mut len: ffi::Py_ssize_t = 0;
-            let utf8_ptr = ffi::PyUnicode_AsUTF8AndSize(ptr, &mut len);
-            if !utf8_ptr.is_null() {
-                let slice = std::slice::from_raw_parts(utf8_ptr as *const u8, len as usize);
-                write_quoted_bytes(out, slice);
-                return Ok(());
-            }
-            ffi::PyErr_Clear();
-            let obj = Bound::from_borrowed_ptr(py, ptr);
-            let s = obj.cast::<pyo3::types::PyString>()?;
-            let cow = py_str_as_bytes(s)?;
-            write_quoted_bytes(out, cow.as_ref());
-            return Ok(());
-        }
-
         if ffi::PyLong_CheckExact(ptr) != 0 {
-            let mut overflow: i32 = 0;
-            let val = ffi::PyLong_AsLongLongAndOverflow(ptr, &mut overflow);
-            if overflow == 0 && !(val == -1 && !ffi::PyErr_Occurred().is_null()) {
-                write_i64(out, val, ibuf);
-                return Ok(());
-            }
-            ffi::PyErr_Clear();
             let obj = Bound::from_borrowed_ptr(py, ptr);
             let s = obj.str()?;
             let cow = py_str_as_bytes(&s)?;
             out.extend_from_slice(cow.as_ref());
             return Ok(());
         }
-
-        if ffi::PyFloat_CheckExact(ptr) != 0 {
-            let val = ffi::PyFloat_AS_DOUBLE(ptr);
-            floats.write(out, val);
-            return Ok(());
-        }
-
         let obj = Bound::from_borrowed_ptr(py, ptr);
         if let Ok(s) = obj.cast::<pyo3::types::PyString>() {
             let cow = py_str_as_bytes(s)?;
@@ -485,7 +511,7 @@ pub fn encode_rows_or_columnar(
             }
             for (c, col_vec) in cols.iter().enumerate() {
                 if c > 0 {
-                    out.extend_from_slice(delim);
+                    write_delimiter(&mut out, delim);
                 }
                 let cast_spec = casts.as_ref().and_then(|cs| cs.get(c));
                 unsafe { col_vec.write_cell(py, r, &mut out, cast_spec, &mut ibuf, &mut floats)? };
@@ -594,14 +620,14 @@ pub fn encode_rows_or_columnar(
             }
         }
 
+        let mut ordered_values = Vec::with_capacity(lookup_keys.len());
         let is_list = data.is_instance_of::<pyo3::types::PyList>();
         for r in 0..total_rows {
             if r > 0 {
                 out.extend_from_slice(nl);
             }
             let row_obj = if is_list {
-                let ptr = unsafe { ffi::PyList_GET_ITEM(data.as_ptr(), r as ffi::Py_ssize_t) };
-                unsafe { Bound::from_borrowed_ptr(py, ptr) }
+                data.cast::<pyo3::types::PyList>()?.get_item(r)?
             } else {
                 seq.get_item(r)?
             };
@@ -609,9 +635,45 @@ pub fn encode_rows_or_columnar(
                 .cast::<pyo3::types::PyDict>()
                 .map_err(|_| pyo3::exceptions::PyTypeError::new_err("Incompatible format!"))?;
 
-            for (c, k_obj) in lookup_keys.iter().enumerate() {
+            let mut written = 0;
+            if casts.is_none() {
+                pyo3::sync::critical_section::with_critical_section(row_dict, || {
+                    if row_dict.len() != lookup_keys.len() {
+                        return;
+                    }
+                    ordered_values.clear();
+                    let mut pos = 0;
+                    for expected in &lookup_keys {
+                        let mut key = ptr::null_mut();
+                        let mut value = ptr::null_mut();
+                        if unsafe {
+                            ffi::PyDict_Next(row_dict.as_ptr(), &mut pos, &mut key, &mut value)
+                        } == 0
+                            || key != expected.as_ptr()
+                        {
+                            return;
+                        }
+                        ordered_values.push(value);
+                    }
+                    // All keys are identical to the exact lookup strings. A reordered,
+                    // missing, or callback-capable key must use normal dict lookup.
+                    for &value in &ordered_values {
+                        let before = out.len();
+                        if written > 0 {
+                            write_delimiter(&mut out, delim);
+                        }
+                        if !unsafe { write_builtin_cell(&mut out, value, &mut ibuf, &mut floats) } {
+                            // The fallback can replace later values, so resume by key.
+                            out.truncate(before);
+                            return;
+                        }
+                        written += 1;
+                    }
+                });
+            }
+            for (c, k_obj) in lookup_keys.iter().enumerate().skip(written) {
                 if c > 0 {
-                    out.extend_from_slice(delim);
+                    write_delimiter(&mut out, delim);
                 }
                 let val_ptr =
                     unsafe { ffi::PyDict_GetItemWithError(row_dict.as_ptr(), k_obj.as_ptr()) };
@@ -640,20 +702,42 @@ pub fn encode_rows_or_columnar(
             out.extend_from_slice(nl);
         }
         let row_obj = if is_outer_list {
-            let ptr = unsafe { ffi::PyList_GET_ITEM(data.as_ptr(), r as ffi::Py_ssize_t) };
-            unsafe { Bound::from_borrowed_ptr(py, ptr) }
+            data.cast::<pyo3::types::PyList>()?.get_item(r)?
         } else {
             seq.get_item(r)?
         };
 
         if let Ok(inner_list) = row_obj.cast::<pyo3::types::PyList>() {
-            let n = inner_list.len();
-            for c in 0..n {
+            let (n, written) =
+                pyo3::sync::critical_section::with_critical_section(inner_list, || {
+                    let n = inner_list.len();
+                    let mut written = 0;
+                    if casts.is_none() {
+                        while written < n {
+                            let value =
+                                unsafe { ffi::PyList_GET_ITEM(inner_list.as_ptr(), written as _) };
+                            let before = out.len();
+                            if written > 0 {
+                                write_delimiter(&mut out, delim);
+                            }
+                            if !unsafe {
+                                write_builtin_cell(&mut out, value, &mut ibuf, &mut floats)
+                            } {
+                                out.truncate(before);
+                                break;
+                            }
+                            written += 1;
+                        }
+                    }
+                    (n, written)
+                });
+            // A user conversion can modify later cells. Resume with owned, checked references.
+            for c in written..n {
                 if c > 0 {
-                    out.extend_from_slice(delim);
+                    write_delimiter(&mut out, delim);
                 }
-                let ptr =
-                    unsafe { ffi::PyList_GET_ITEM(inner_list.as_ptr(), c as ffi::Py_ssize_t) };
+                let item = inner_list.get_item(c)?;
+                let ptr = item.as_ptr();
                 let cast_spec = casts.as_ref().and_then(|cs| cs.get(c));
                 match cast_spec {
                     None => unsafe {
@@ -668,7 +752,7 @@ pub fn encode_rows_or_columnar(
             let n = inner_tuple.len();
             for c in 0..n {
                 if c > 0 {
-                    out.extend_from_slice(delim);
+                    write_delimiter(&mut out, delim);
                 }
                 let ptr =
                     unsafe { ffi::PyTuple_GET_ITEM(inner_tuple.as_ptr(), c as ffi::Py_ssize_t) };
@@ -693,7 +777,7 @@ pub fn encode_rows_or_columnar(
             let n = inner_seq.len()?;
             for c in 0..n {
                 if c > 0 {
-                    out.extend_from_slice(delim);
+                    write_delimiter(&mut out, delim);
                 }
                 let item = inner_seq.get_item(c)?;
                 let ptr = item.as_ptr();

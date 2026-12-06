@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{BufReader, Read};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pyo3::ffi;
@@ -139,6 +140,54 @@ impl<'a, 'py> StreamBatchSink<'a, 'py> {
         }
     }
 
+    fn scan_buffer<const LINES: bool>(
+        &mut self,
+        data: &[u8],
+        cfg: crate::core::scanner::ScanConfig<'_>,
+    ) -> PyResult<()> {
+        if data.len() < 128 * 1024
+            || self.state.need_header
+            || self.state.compiled_casts.is_some()
+            || self.state.projection.is_some()
+            || self.state.limit.is_some()
+            || self.state.physical_lines.is_some() != LINES
+            || (LINES && self.state.has_header)
+            || !cfg.standard_newline
+            || cfg.delim.len() != 1
+            || matches!(cfg.delim[0], b'"' | b'\r' | b'\n')
+        {
+            return if LINES {
+                crate::core::scanner::scan_csv_keep_empty(data, cfg, self)
+            } else {
+                crate::core::scanner::scan_csv(data, cfg, self)
+            };
+        }
+        let lines = self
+            .state
+            .physical_lines
+            .as_mut()
+            .map(|n| (&mut n.total, &mut n.batch));
+        let (consumed, mut rows) = crate::py_parse::row_blocks::stream_batch(
+            self.py,
+            data,
+            cfg,
+            self.state.cast_auto,
+            &self.state.header_keys,
+            self.state.dict_template.as_ref(),
+            lines,
+        )?;
+        self.state.emitted += rows.items.len();
+        self.rows.items.append(&mut rows.items);
+        if consumed == data.len() {
+            return Ok(());
+        }
+        if LINES {
+            crate::core::scanner::scan_csv_keep_empty(&data[consumed..], cfg, self)
+        } else {
+            crate::core::scanner::scan_csv(&data[consumed..], cfg, self)
+        }
+    }
+
     fn take_rows(&mut self) -> PyResult<Py<PyAny>> {
         unsafe { self.rows.drain_to_py_list(self.py) }
     }
@@ -155,6 +204,21 @@ impl Drop for StreamBatchSink<'_, '_> {
 
 impl RowSink for StreamBatchSink<'_, '_> {
     type Error = PyErr;
+
+    fn scan_complete(
+        &mut self,
+        data: &[u8],
+        cfg: crate::core::scanner::ScanConfig<'_>,
+    ) -> PyResult<()> {
+        self.scan_buffer::<false>(data, cfg)
+    }
+    fn scan_complete_keep_empty(
+        &mut self,
+        data: &[u8],
+        cfg: crate::core::scanner::ScanConfig<'_>,
+    ) -> PyResult<()> {
+        self.scan_buffer::<true>(data, cfg)
+    }
 
     fn prepare_chunk(&mut self, data: &[u8]) {
         // StreamSplitter scans its own stable buffer, including any partial
@@ -249,13 +313,7 @@ impl RowSink for StreamBatchSink<'_, '_> {
 
     fn count_embedded_lines(&mut self, record: &[u8]) {
         if let Some(lines) = &mut self.state.physical_lines {
-            // CRLF is one physical break. A final terminator already counts in end_row,
-            // including the last newline of an unterminated quote accepted by csv.reader.
-            let record = record.strip_suffix(b"\n").unwrap_or(record);
-            let record = record.strip_suffix(b"\r").unwrap_or(record);
-            lines.total += memchr::memchr2_iter(b'\r', b'\n', record)
-                .filter(|&i| record[i] == b'\r' || i == 0 || record[i - 1] != b'\r')
-                .count();
+            lines.total += crate::core::scanner::embedded_lines(record);
         }
     }
 
@@ -382,9 +440,15 @@ enum CsvRows {
     Legacy(Py<pyo3::types::PyIterator>),
 }
 
+struct DictHeader {
+    keys: Vec<Py<PyAny>>,
+    template: Py<PyAny>,
+}
+
 #[pyclass(frozen, name = "CSVReader")]
 pub struct CsvReader {
     rows: CsvRows,
+    dict_header: OnceLock<DictHeader>,
     #[pyo3(get)]
     dialect: Py<PyAny>,
     // read() callbacks can inspect line_num while StreamReader is mutably borrowed.
@@ -401,6 +465,7 @@ impl CsvReader {
         };
         Ok(Self {
             rows,
+            dict_header: OnceLock::new(),
             dialect,
             delivered_line: AtomicUsize::new(0),
         })
@@ -426,6 +491,85 @@ impl CsvReader {
                 .transpose()
                 .map(|item| item.map(Bound::unbind)),
         }
+    }
+
+    fn _regular_dict_row<'py>(
+        &self,
+        py: Python<'py>,
+        fields: &Bound<'py, PyAny>,
+        row: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+        let (Ok(fields), Ok(row)) = (
+            fields.cast_exact::<pyo3::types::PyList>(),
+            row.cast_exact::<pyo3::types::PyList>(),
+        ) else {
+            return Ok(None);
+        };
+        if fields.len() != row.len() {
+            return Ok(None);
+        }
+        if self.dict_header.get().is_none() && fields.len() > 5 {
+            // Keep only the first ordinary header. Later mutations can use the
+            // uncached mapper without accumulating stale schemas.
+            let template = pyo3::types::PyDict::new(py);
+            let keys = pyo3::sync::critical_section::with_critical_section(fields, || {
+                let mut keys = Vec::with_capacity(fields.len());
+                for i in 0..fields.len() {
+                    let key = unsafe { ffi::PyList_GET_ITEM(fields.as_ptr(), i as _) };
+                    if unsafe { ffi::PyUnicode_CheckExact(key) } == 0 {
+                        return Ok::<_, PyErr>(None);
+                    }
+                    if unsafe { ffi::PyDict_SetItem(template.as_ptr(), key, ffi::Py_None()) } < 0 {
+                        return Err(PyErr::fetch(py));
+                    }
+                    keys.push(unsafe { py_from_borrowed_ptr(py, key) });
+                }
+                Ok(Some(keys))
+            })?;
+            if let Some(keys) = keys {
+                let _ = self.dict_header.set(DictHeader {
+                    keys,
+                    template: template.into_any().unbind(),
+                });
+            }
+        }
+        if let Some(header) = self.dict_header.get() {
+            let mapped = pyo3::sync::critical_section::with_critical_section2(fields, row, || {
+                let n = header.keys.len();
+                // A replacement header can be much narrower. Check its
+                // shape and key identities before allocating the copy.
+                if fields.len() != n
+                    || row.len() != n
+                    || header.keys.iter().enumerate().any(|(i, key)| {
+                        (unsafe { ffi::PyList_GET_ITEM(fields.as_ptr(), i as _) }) != key.as_ptr()
+                    })
+                {
+                    return Ok::<_, PyErr>(None);
+                }
+                let copy = unsafe { ffi::PyDict_Copy(header.template.as_ptr()) };
+                let dict = unsafe { Bound::<PyAny>::from_owned_ptr_or_err(py, copy)? }
+                    .cast_into::<pyo3::types::PyDict>()?;
+                // Allocation can run GC callbacks. Recheck the live lists
+                // before borrowing items, even with the critical section held.
+                if fields.len() != n || row.len() != n {
+                    return Ok(None);
+                }
+                for (i, key) in header.keys.iter().enumerate() {
+                    if unsafe { ffi::PyList_GET_ITEM(fields.as_ptr(), i as _) } != key.as_ptr() {
+                        return Ok(None);
+                    }
+                    let value = unsafe { ffi::PyList_GET_ITEM(row.as_ptr(), i as _) };
+                    if unsafe { ffi::PyDict_SetItem(dict.as_ptr(), key.as_ptr(), value) } < 0 {
+                        return Err(PyErr::fetch(py));
+                    }
+                }
+                Ok(Some(dict))
+            })?;
+            if mapped.is_some() {
+                return Ok(mapped);
+            }
+        }
+        regular_dict_row(py, fields, row)
     }
 
     #[getter]

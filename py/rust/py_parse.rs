@@ -18,6 +18,8 @@ use crate::py_util::{
 
 mod columnar_chunks;
 mod field_strings;
+pub(crate) mod row_blocks;
+mod worker_strings;
 
 use field_strings::{StringColumnCache, field_bucket, sample_has_repeated_fields};
 
@@ -488,6 +490,8 @@ enum ColVal {
 
 #[derive(Default)]
 struct StringColumn {
+    // A worker keeps owned bytes only for fields its encoding cannot represent.
+    worker: Option<Box<worker_strings::WorkerStrings>>,
     bytes: Vec<u8>,
     // Each start is the previous nonmissing end. A missing cell stores usize::MAX;
     // a present empty string repeats the previous end.
@@ -497,8 +501,21 @@ struct StringColumn {
 impl StringColumn {
     #[inline]
     fn push(&mut self, bytes: &[u8]) {
+        if let Some(worker) = &mut self.worker
+            && worker.push(bytes)
+        {
+            return;
+        }
         self.bytes.extend_from_slice(bytes);
         self.ends.push(self.bytes.len());
+    }
+
+    fn push_none(&mut self) {
+        if let Some(worker) = &mut self.worker {
+            worker.push_none();
+        } else {
+            self.ends.push(usize::MAX);
+        }
     }
 
     fn values(&self) -> impl Iterator<Item = Option<&[u8]>> {
@@ -646,7 +663,7 @@ impl ColStorage {
         match self {
             ColStorage::Unset => *self = ColStorage::AllNone(1),
             ColStorage::AllNone(n) => *n += 1,
-            ColStorage::Str(strings) => strings.ends.push(usize::MAX),
+            ColStorage::Str(strings) => strings.push_none(),
             ColStorage::Mixed { items, .. } => items.push(ColVal::None),
             ColStorage::Int(_) | ColStorage::Float(_) | ColStorage::Bool(_) => {
                 self.promote_to_mixed();
@@ -662,6 +679,7 @@ impl ColStorage {
         match self {
             ColStorage::Unset => {
                 let mut strings = StringColumn {
+                    worker: None,
                     bytes: Vec::with_capacity(bytes.len().max(64)),
                     ends: Vec::with_capacity(64),
                 };
@@ -869,6 +887,7 @@ impl ColStorage {
         self,
         py: Python<'_>,
         parts: &mut [std::vec::IntoIter<Self>],
+        source: &[u8],
     ) -> PyResult<*mut ffi::PyObject> {
         match self {
             ColStorage::Unset => Ok(unsafe { ffi::PyList_New(0) }),
@@ -885,7 +904,7 @@ impl ColStorage {
             ColStorage::Int(_)
             | ColStorage::Float(_)
             | ColStorage::Bool(_)
-            | ColStorage::Str(_) => self.finish_uniform(py, parts),
+            | ColStorage::Str(_) => self.finish_uniform(py, parts, source),
             ColStorage::Mixed { items, .. } => {
                 let list = unsafe { ffi::PyList_New(items.len() as ffi::Py_ssize_t) };
                 if list.is_null() {
@@ -979,14 +998,14 @@ impl ColumnarSink {
         self.need_header = false;
     }
 
-    pub fn finish(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    pub fn finish(self, py: Python<'_>, source: &[u8]) -> PyResult<Py<PyAny>> {
         if !self.has_header {
             let list = unsafe { ffi::PyList_New(self.cols.len() as ffi::Py_ssize_t) };
             if list.is_null() {
                 return Err(PyErr::fetch(py));
             }
             for (i, col) in self.cols.into_iter().enumerate() {
-                let obj = match col.into_py_object(py, &mut []) {
+                let obj = match col.into_py_object(py, &mut [], source) {
                     Ok(o) => o,
                     Err(e) => {
                         unsafe { ffi::Py_DECREF(list) };
@@ -1011,7 +1030,7 @@ impl ColumnarSink {
                     return Err(e);
                 }
             };
-            let v = match col.into_py_object(py, &mut parts) {
+            let v = match col.into_py_object(py, &mut parts, source) {
                 Ok(v) => v,
                 Err(e) => {
                     unsafe {
@@ -1262,10 +1281,10 @@ pub fn parse_raw_slice(
             };
             let cfg = crate::core::scanner::ScanConfig::new(delim, nl);
             py.detach(|| col_sink.scan_immutable(data, cfg));
-        } else {
-            let _ = parse_whole_bytes(data, 0, delim_bytes, nl_bytes, &mut col_sink);
+            return col_sink.finish(py, data);
         }
-        return col_sink.finish(py);
+        let _ = parse_whole_bytes(data, 0, delim_bytes, nl_bytes, &mut col_sink);
+        return col_sink.finish(py, &[]);
     }
 
     if layout_columns {
@@ -1352,6 +1371,23 @@ pub fn parse_raw_slice(
         && compiled_casts.is_none()
         && data.len() >= 4096
         && data.is_ascii();
+    if immutable_for_detach
+        && data.len() >= 2 * 1024 * 1024
+        && compiled_casts.is_none()
+        && requested_columns.is_none()
+        && limit.is_none()
+        && cfg.standard_newline
+        && delim.len() == 1
+        && !matches!(delim[0], b'"' | b'\n' | b'\r')
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+    {
+        let parse = if cached {
+            row_blocks::parse::<true>
+        } else {
+            row_blocks::parse::<false>
+        };
+        return parse(py, data, cfg, header_mode, cast_auto, source_is_ascii);
+    }
     if !cached && matches!(header_mode, HeaderMode::None) && !cast_auto && compiled_casts.is_none()
     {
         let mut sink = RawRows {
