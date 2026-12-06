@@ -19,8 +19,8 @@ def stringify(
     """Serialize rows (list of dicts/lists) or columnar dicts into a CSV/TSV str."""
     return _core.stringify_py(
         data,
-        delimiter=delimiter,
-        newline=newline,
-        header=header,
-        cast=cast,
+        delimiter,
+        newline,
+        header,
+        cast,
     )

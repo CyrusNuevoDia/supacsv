@@ -61,6 +61,48 @@ def test_reader_fast_path_exact_stdlib_parity(payload: str) -> None:
     assert sup_r.dialect.delimiter == std_r.dialect.delimiter
 
 
+def test_reader_line_num_advances_as_records_are_yielded() -> None:
+    # Split a quoted CRLF at the underlying stream reader's 256 KiB boundary.
+    prefix = "x" * (262_144 - 5)
+    text = 'a\n"' + prefix + 'x\r\ny",z\r\n\n"q\rr\ns",t\n"open\n'
+    expected = stdlib_csv.reader(io.StringIO(text, newline=""))
+    actual = csv.reader(io.StringIO(text, newline=""))
+    assert isinstance(actual, _FastReader)
+    assert actual.line_num == 0
+    previous = csv.field_size_limit(2 * len(prefix))
+    try:
+        for expected_row in expected:
+            assert next(actual) == expected_row
+            assert actual.line_num == expected.line_num
+        with pytest.raises(StopIteration):
+            next(actual)
+        assert actual.line_num == expected.line_num
+    finally:
+        csv.field_size_limit(previous)
+
+
+def test_reader_metadata_available_during_read_callback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: list[tuple[int, str]] = []
+
+    class Source(io.StringIO):
+        owner: _FastReader
+
+        def read(self, size: int | None = -1) -> str:
+            observed.append((self.owner.line_num, self.owner.dialect.delimiter))
+            return super().read(size)
+
+    source = Source("one,two\n")
+    monkeypatch.setattr(source, "readline", source.read)
+    reader = csv.reader(source)
+    assert isinstance(reader, _FastReader)
+    source.owner = reader
+    assert iter(reader) is reader
+    assert list(reader) == [["one", "two"]]
+    assert observed == [(0, ","), (1, ",")]
+
+
 def test_reader_fast_path_delimiters_and_file(tmp_path: Path) -> None:
     tsv_path = tmp_path / "sample.tsv"
     tsv_path.write_text("col1\tcol2\nalpha\tbeta\n\ngamma\tdelta\n", encoding="utf-8")
@@ -172,6 +214,60 @@ def test_dict_reader_parity() -> None:
     )
 
 
+def test_dict_reader_looks_up_fieldnames_after_reading_the_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Source(io.StringIO):
+        owner: Any
+
+        def update(self) -> None:
+            self.owner.fieldnames = ["live"]
+            self.owner.restkey = "extra"
+
+        def read(self, size: int | None = -1) -> str:
+            self.update()
+            return super().read(size)
+
+        def read_next_line(self, size: int = -1) -> str:
+            self.update()
+            return super().readline(size)
+
+    for factory in (stdlib_csv.DictReader, csv.DictReader):
+        source = Source("one,two\n")
+        monkeypatch.setattr(source, "readline", source.read_next_line)
+        source.owner = factory(source, fieldnames=["old"], restkey="stale")
+        assert next(source.owner) == {"live": "one", "extra": ["two"]}
+
+
+def test_dict_reader_hash_callbacks_and_trailing_blank_lines() -> None:
+    class Key:
+        owner: Any
+
+        def __hash__(self) -> int:
+            assert self.owner.line_num == 2
+            self.owner.fieldnames = ["new"]
+            self.owner.restkey = "extra"
+            return 41
+
+    for factory in (stdlib_csv.DictReader, csv.DictReader):
+        key = Key()
+        reader = factory(io.StringIO("\na,b,c\n\n\n"), fieldnames=[key, "other"])
+        key.owner = reader
+        assert list(next(reader).values()) == ["a", "b", ["b", "c"]]
+        with pytest.raises(StopIteration):
+            next(reader)
+        assert reader.line_num == 3
+
+
+def test_dict_reader_respects_fieldnames_property_on_a_subclass() -> None:
+    class Renamed(csv.DictReader):
+        def __getattribute__(self, name: str) -> Any:
+            value = super().__getattribute__(name)
+            return ["renamed"] if name == "fieldnames" else value
+
+    assert list(Renamed(io.StringIO("header\nvalue\n"))) == [{"renamed": "value"}]
+
+
 def test_writer_and_dict_writer_parity() -> None:
     rows: list[list[Any]] = [
         [],
@@ -224,3 +320,24 @@ def test_dialect_registry_and_sniffer() -> None:
     dialect = csv.Sniffer().sniff(sample)
     assert dialect.delimiter == ";"
     assert csv.Sniffer().has_header(sample) is True
+
+
+def test_reader_nul_error_and_resume_follow_physical_input_lines() -> None:
+    text = 'first,row\n"opened\nN\x00x\nend",y\nafter,z\n'
+
+    def consume(reader: Any) -> list[tuple[object, int]]:
+        seen: list[tuple[object, int]] = []
+        while True:
+            try:
+                result = next(reader)
+            except stdlib_csv.Error as exc:
+                result = str(exc)
+            except StopIteration:
+                return seen
+            seen.append((result, reader.line_num))
+
+    for newline in ("", "\n") if sys.version_info < (3, 11) else ("",):
+        file_text = text if not newline else text.replace("\n", "\r")
+        expected = stdlib_csv.reader(io.StringIO(file_text, newline=newline))
+        actual = csv.reader(io.StringIO(file_text, newline=newline))
+        assert consume(actual) == consume(expected)

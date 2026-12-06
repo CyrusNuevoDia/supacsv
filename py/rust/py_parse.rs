@@ -10,11 +10,16 @@ use crate::core::encode::write_f64;
 use crate::core::scanner::{Control, RowSink, parse_whole_bytes};
 use crate::core::skip::skip_rows;
 use crate::py_util::{
-    CompiledCast, OwnedPyVec, apply_compiled_cast, cast_cell_to_py, compile_parse_casts,
-    extract_buffer_bytes, new_dict_presized, new_py_array_from_raw, new_py_bigint, new_py_bool,
-    new_py_f64, new_py_i64, new_py_none, new_py_str, new_py_str_hashed, py_from_owned_ptr,
+    CompiledCast, OwnedPyVec, apply_compiled_cast, cast_cell_with, compile_parse_casts,
+    extract_buffer_bytes, new_field_str, new_py_bigint, new_py_bool, new_py_f64, new_py_i64,
+    new_py_none, new_py_str, new_py_str_hashed, new_row_template, py_from_owned_ptr,
     py_str_as_bytes, set_list_item_unchecked,
 };
+
+mod columnar_chunks;
+mod field_strings;
+
+use field_strings::{StringColumnCache, field_bucket, sample_has_repeated_fields};
 
 pub enum HeaderMode {
     None,
@@ -115,12 +120,58 @@ pub fn parse_columns_opt(columns_obj: Option<&Bound<'_, PyAny>>) -> PyResult<Opt
     }
 }
 
-/// Fast row-oriented `RowSink` building raw `*mut PyObject` dicts or lists directly via CPython C-API.
-pub struct PyRowSink<'py> {
+/// Headerless text rows need no projection, casting, or dictionary construction.
+struct RawRows<'py> {
+    source_is_ascii: bool,
     py: Python<'py>,
+    row: OwnedPyVec,
+    rows: OwnedPyVec,
+    limit: Option<usize>,
+}
+
+impl RowSink for RawRows<'_> {
+    type Error = PyErr;
+
+    fn need_header(&self) -> bool {
+        false
+    }
+    fn keep_col(&self, _col: usize) -> bool {
+        true
+    }
+    fn max_keep_col(&self) -> Option<usize> {
+        None
+    }
+    fn begin_row(&mut self) -> PyResult<()> {
+        Ok(())
+    }
+
+    #[inline]
+    fn cell(&mut self, _col: usize, bytes: &[u8], _quoted: bool) -> PyResult<()> {
+        self.row
+            .push(unsafe { new_field_str(self.py, bytes, self.source_is_ascii)? });
+        Ok(())
+    }
+
+    #[inline]
+    fn end_row(&mut self, _cols_seen: usize) -> PyResult<Control> {
+        self.rows
+            .push(unsafe { self.row.drain_to_py_list(self.py)? }.into_ptr());
+        Ok(if self.limit == Some(self.rows.items.len()) {
+            Control::Stop
+        } else {
+            Control::Continue
+        })
+    }
+}
+
+/// Fast row-oriented `RowSink` building raw `*mut PyObject` dicts or lists directly via CPython C-API.
+pub struct PyRowSink<'py, const CACHE: bool> {
+    py: Python<'py>,
+    string_columns: Vec<StringColumnCache>,
     has_header: bool,
     need_header: bool,
     cast_auto: bool,
+    source_is_ascii: bool,
     compiled_casts: Option<Vec<CompiledCast>>,
     requested_columns: Option<Vec<Vec<u8>>>,
     limit: Option<usize>,
@@ -134,13 +185,14 @@ pub struct PyRowSink<'py> {
     cur_cells: OwnedPyVec,
     // For direct unprojected dict mode:
     cur_dict: *mut ffi::PyObject,
-    use_direct_dict: bool,
+    use_template: bool,
+    dict_template: Option<Py<PyAny>>,
 
     pub rows: OwnedPyVec,
     emitted: usize,
 }
 
-impl<'py> PyRowSink<'py> {
+impl<'py, const CACHE: bool> PyRowSink<'py, CACHE> {
     pub fn new(
         py: Python<'py>,
         header_mode: HeaderMode,
@@ -154,9 +206,11 @@ impl<'py> PyRowSink<'py> {
         let req_cols = if has_header { requested_columns } else { None };
         let mut sink = Self {
             py,
+            string_columns: Vec::new(),
             has_header,
             need_header: matches!(header_mode, HeaderMode::Auto),
             cast_auto,
+            source_is_ascii: false,
             compiled_casts,
             requested_columns: req_cols,
             limit,
@@ -166,7 +220,8 @@ impl<'py> PyRowSink<'py> {
             proj_keys: OwnedPyVec::with_capacity(0),
             cur_cells: OwnedPyVec::with_capacity(16),
             cur_dict: std::ptr::null_mut(),
-            use_direct_dict: false,
+            use_template: est_rows > 16 && limit != Some(1),
+            dict_template: None,
             rows: OwnedPyVec::with_capacity(est_rows),
             emitted: 0,
         };
@@ -188,14 +243,16 @@ impl<'py> PyRowSink<'py> {
             }
             self.proj_keys = pkeys;
             self.projection = Some(proj);
-            self.use_direct_dict = false;
         } else {
             let mut hkeys = OwnedPyVec::with_capacity(self.headers.len());
             for name in &self.headers {
                 hkeys.push(unsafe { new_py_str_hashed(py, name)? });
             }
+            if self.use_template {
+                self.dict_template =
+                    Some(unsafe { new_row_template(py, hkeys.items.iter().copied())? });
+            }
             self.header_keys = hkeys;
-            self.use_direct_dict = true;
         }
         self.need_header = false;
         Ok(())
@@ -211,18 +268,31 @@ impl<'py> PyRowSink<'py> {
     }
 
     #[inline]
-    fn cast_cell(&self, col: usize, bytes: &[u8], quoted: bool) -> PyResult<*mut ffi::PyObject> {
+    fn cast_cell(
+        &mut self,
+        col: usize,
+        bytes: &[u8],
+        quoted: bool,
+    ) -> PyResult<*mut ffi::PyObject> {
         if let Some(ref casts) = self.compiled_casts {
             if let Some(c) = casts.get(col) {
                 return unsafe { apply_compiled_cast(self.py, c, bytes) };
             }
             return unsafe { new_py_str(self.py, bytes) };
         }
-        unsafe { cast_cell_to_py(self.py, bytes, quoted, self.cast_auto) }
+        let py = self.py;
+        unsafe {
+            cast_cell_with(py, bytes, quoted, self.cast_auto, |value| {
+                if CACHE && let Some(cache) = self.string_columns.get_mut(col) {
+                    return cache.decode(py, value, self.source_is_ascii);
+                }
+                new_field_str(py, value, self.source_is_ascii)
+            })
+        }
     }
 }
 
-impl Drop for PyRowSink<'_> {
+impl<const CACHE: bool> Drop for PyRowSink<'_, CACHE> {
     fn drop(&mut self) {
         if !self.cur_dict.is_null() {
             unsafe { ffi::Py_DECREF(self.cur_dict) };
@@ -231,7 +301,7 @@ impl Drop for PyRowSink<'_> {
     }
 }
 
-impl<'py> RowSink for PyRowSink<'py> {
+impl<'py, const CACHE: bool> RowSink for PyRowSink<'py, CACHE> {
     type Error = PyErr;
 
     #[inline(always)]
@@ -277,8 +347,11 @@ impl<'py> RowSink for PyRowSink<'py> {
             self.headers.clear();
             return Ok(());
         }
-        if self.use_direct_dict {
-            let d = unsafe { new_dict_presized(self.header_keys.items.len()) };
+        if self.has_header && self.projection.is_none() {
+            let d = match &self.dict_template {
+                Some(template) => unsafe { ffi::PyDict_Copy(template.as_ptr()) },
+                None => unsafe { ffi::PyDict_New() },
+            };
             if d.is_null() {
                 return Err(PyErr::fetch(self.py));
             }
@@ -303,7 +376,7 @@ impl<'py> RowSink for PyRowSink<'py> {
             return Ok(());
         }
         let val = self.cast_cell(col, bytes, quoted)?;
-        if self.use_direct_dict {
+        if !self.cur_dict.is_null() {
             let key = self.header_keys.items[col];
             let rc = unsafe { ffi::PyDict_SetItem(self.cur_dict, key, val) };
             unsafe { ffi::Py_DECREF(val) };
@@ -326,7 +399,7 @@ impl<'py> RowSink for PyRowSink<'py> {
             return Ok(Control::Continue);
         }
 
-        if self.use_direct_dict {
+        if !self.cur_dict.is_null() {
             let ncols = self.header_keys.items.len();
             if cols_seen < ncols {
                 let none = self.py.None();
@@ -343,7 +416,7 @@ impl<'py> RowSink for PyRowSink<'py> {
             self.cur_dict = std::ptr::null_mut();
             self.rows.push(d);
         } else if let Some(ref proj) = self.projection {
-            let d = unsafe { new_dict_presized(proj.names.len()) };
+            let d = unsafe { ffi::PyDict_New() };
             if d.is_null() {
                 return Err(PyErr::fetch(self.py));
             }
@@ -385,6 +458,10 @@ impl<'py> RowSink for PyRowSink<'py> {
             self.rows.push(list);
         }
 
+        if CACHE && self.emitted == 0 {
+            self.string_columns
+                .resize_with(cols_seen.min(128), StringColumnCache::probing);
+        }
         self.emitted += 1;
         if let Some(lim) = self.limit
             && self.emitted >= lim
@@ -409,16 +486,42 @@ enum ColVal {
     Str(Vec<u8>),
 }
 
+#[derive(Default)]
+struct StringColumn {
+    bytes: Vec<u8>,
+    // Each start is the previous nonmissing end. A missing cell stores usize::MAX;
+    // a present empty string repeats the previous end.
+    ends: Vec<usize>,
+}
+
+impl StringColumn {
+    #[inline]
+    fn push(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+        self.ends.push(self.bytes.len());
+    }
+
+    fn values(&self) -> impl Iterator<Item = Option<&[u8]>> {
+        let mut start = 0;
+        self.ends.iter().map(move |&end| {
+            if end == usize::MAX {
+                None
+            } else {
+                let bytes = &self.bytes[start..end];
+                start = end;
+                Some(bytes)
+            }
+        })
+    }
+}
+
 enum ColStorage {
     Unset,
     AllNone(usize),
     Int(Vec<i64>),
     Float(Vec<f64>),
     Bool(Vec<u8>),
-    Str {
-        arena: Vec<u8>,
-        spans: Vec<(usize, usize)>, // usize::MAX length == None
-    },
+    Str(StringColumn),
     Mixed {
         items: Vec<ColVal>,
         has_str_or_bool: bool,
@@ -432,75 +535,65 @@ impl ColStorage {
         Self::Unset
     }
 
-    #[inline]
-    fn push_str_bytes(arena: &mut Vec<u8>, spans: &mut Vec<(usize, usize)>, bytes: &[u8]) {
-        let start = arena.len();
-        arena.extend_from_slice(bytes);
-        spans.push((start, bytes.len()));
-    }
-
     fn promote_to_str(&mut self) {
         let old = std::mem::replace(self, Self::Unset);
-        let mut arena = Vec::new();
-        let mut spans = Vec::new();
+        let mut strings = StringColumn::default();
         let mut ibuf = itoa::Buffer::new();
         let mut rbuf = ryu::Buffer::new();
 
         match old {
             ColStorage::Unset => {}
             ColStorage::AllNone(n) => {
-                spans.resize(n, (0, usize::MAX));
+                strings.ends.resize(n, usize::MAX);
             }
             ColStorage::Int(v) => {
-                spans.reserve(v.len() + 16);
+                strings.ends.reserve(v.len() + 16);
                 for x in v {
                     let s = ibuf.format(x).as_bytes();
-                    Self::push_str_bytes(&mut arena, &mut spans, s);
+                    strings.push(s);
                 }
             }
             ColStorage::Float(v) => {
-                spans.reserve(v.len() + 16);
+                strings.ends.reserve(v.len() + 16);
                 for x in v {
                     let mut tmp = Vec::with_capacity(24);
                     write_f64(&mut tmp, x, &mut rbuf);
-                    Self::push_str_bytes(&mut arena, &mut spans, &tmp);
+                    strings.push(&tmp);
                 }
             }
             ColStorage::Bool(v) => {
-                spans.reserve(v.len() + 16);
+                strings.ends.reserve(v.len() + 16);
                 for b in v {
                     let s: &[u8] = if b != 0 { b"true" } else { b"false" };
-                    Self::push_str_bytes(&mut arena, &mut spans, s);
+                    strings.push(s);
                 }
             }
-            ColStorage::Str { arena: a, spans: s } => {
-                *self = ColStorage::Str { arena: a, spans: s };
+            ColStorage::Str(existing) => {
+                *self = ColStorage::Str(existing);
                 return;
             }
             ColStorage::Mixed { items, .. } => {
-                spans.reserve(items.len() + 16);
+                strings.ends.reserve(items.len() + 16);
                 for item in items {
                     match item {
-                        ColVal::None => spans.push((0, usize::MAX)),
-                        ColVal::Int(x) => {
-                            Self::push_str_bytes(&mut arena, &mut spans, ibuf.format(x).as_bytes())
-                        }
-                        ColVal::BigInt(b) => Self::push_str_bytes(&mut arena, &mut spans, &b),
+                        ColVal::None => strings.ends.push(usize::MAX),
+                        ColVal::Int(x) => strings.push(ibuf.format(x).as_bytes()),
+                        ColVal::BigInt(b) => strings.push(&b),
                         ColVal::Float(x) => {
                             let mut tmp = Vec::with_capacity(24);
                             write_f64(&mut tmp, x, &mut rbuf);
-                            Self::push_str_bytes(&mut arena, &mut spans, &tmp);
+                            strings.push(&tmp);
                         }
                         ColVal::Bool(b) => {
                             let s: &[u8] = if b { b"true" } else { b"false" };
-                            Self::push_str_bytes(&mut arena, &mut spans, s);
+                            strings.push(s);
                         }
-                        ColVal::Str(b) => Self::push_str_bytes(&mut arena, &mut spans, &b),
+                        ColVal::Str(b) => strings.push(&b),
                     }
                 }
             }
         }
-        *self = ColStorage::Str { arena, spans };
+        *self = ColStorage::Str(strings);
     }
 
     fn promote_to_mixed(&mut self) {
@@ -521,15 +614,12 @@ impl ColStorage {
                 false,
                 true,
             ),
-            ColStorage::Str { arena, spans } => (
-                spans
-                    .into_iter()
-                    .map(|(st, ln)| {
-                        if ln == usize::MAX {
-                            ColVal::None
-                        } else {
-                            ColVal::Str(arena[st..st + ln].to_vec())
-                        }
+            ColStorage::Str(strings) => (
+                strings
+                    .values()
+                    .map(|value| match value {
+                        Some(bytes) => ColVal::Str(bytes.to_vec()),
+                        None => ColVal::None,
                     })
                     .collect(),
                 true,
@@ -556,7 +646,7 @@ impl ColStorage {
         match self {
             ColStorage::Unset => *self = ColStorage::AllNone(1),
             ColStorage::AllNone(n) => *n += 1,
-            ColStorage::Str { spans, .. } => spans.push((0, usize::MAX)),
+            ColStorage::Str(strings) => strings.ends.push(usize::MAX),
             ColStorage::Mixed { items, .. } => items.push(ColVal::None),
             ColStorage::Int(_) | ColStorage::Float(_) | ColStorage::Bool(_) => {
                 self.promote_to_mixed();
@@ -571,13 +661,15 @@ impl ColStorage {
     fn push_raw_str(&mut self, bytes: &[u8]) {
         match self {
             ColStorage::Unset => {
-                let mut arena = Vec::with_capacity(bytes.len().max(64));
-                let mut spans = Vec::with_capacity(64);
-                Self::push_str_bytes(&mut arena, &mut spans, bytes);
-                *self = ColStorage::Str { arena, spans };
+                let mut strings = StringColumn {
+                    bytes: Vec::with_capacity(bytes.len().max(64)),
+                    ends: Vec::with_capacity(64),
+                };
+                strings.push(bytes);
+                *self = ColStorage::Str(strings);
             }
-            ColStorage::Str { arena, spans } => {
-                Self::push_str_bytes(arena, spans, bytes);
+            ColStorage::Str(strings) => {
+                strings.push(bytes);
             }
             ColStorage::AllNone(_)
             | ColStorage::Int(_)
@@ -585,8 +677,8 @@ impl ColStorage {
             | ColStorage::Bool(_)
             | ColStorage::Mixed { .. } => {
                 self.promote_to_str();
-                if let ColStorage::Str { arena, spans } = self {
-                    Self::push_str_bytes(arena, spans, bytes);
+                if let ColStorage::Str(strings) = self {
+                    strings.push(bytes);
                 }
             }
         }
@@ -594,6 +686,11 @@ impl ColStorage {
 
     #[inline]
     fn push_auto(&mut self, bytes: &[u8], quoted: bool) {
+        // A string column keeps the original spelling of every subsequent field.
+        if let ColStorage::Str(strings) = self {
+            strings.push(bytes);
+            return;
+        }
         if quoted {
             self.push_raw_str(bytes);
             return;
@@ -609,7 +706,7 @@ impl ColStorage {
                 }
                 ColStorage::Int(vec) => vec.push(v),
                 ColStorage::Float(vec) => {
-                    if v.abs() <= 9_007_199_254_740_991 {
+                    if v.unsigned_abs() <= 9_007_199_254_740_991 {
                         vec.push(v as f64);
                     } else {
                         self.promote_to_mixed();
@@ -626,7 +723,7 @@ impl ColStorage {
                         items.push(ColVal::Int(v));
                     }
                 }
-                ColStorage::Bool(_) | ColStorage::Str { .. } => {
+                ColStorage::Bool(_) | ColStorage::Str(_) => {
                     self.promote_to_str();
                     self.push_raw_str(bytes);
                 }
@@ -656,7 +753,7 @@ impl ColStorage {
                         items.push(ColVal::BigInt(b.to_vec()));
                     }
                 }
-                ColStorage::Bool(_) | ColStorage::Str { .. } => {
+                ColStorage::Bool(_) | ColStorage::Str(_) => {
                     self.promote_to_str();
                     self.push_raw_str(b);
                 }
@@ -683,7 +780,9 @@ impl ColStorage {
                 }
                 ColStorage::Float(vec) => vec.push(v),
                 ColStorage::Int(vec) => {
-                    let all_safe = vec.iter().all(|&x| x.abs() <= 9_007_199_254_740_991);
+                    let all_safe = vec
+                        .iter()
+                        .all(|&x| x.unsigned_abs() <= 9_007_199_254_740_991);
                     if all_safe {
                         let mut fvec: Vec<f64> = vec.iter().map(|&x| x as f64).collect();
                         fvec.push(v);
@@ -703,7 +802,7 @@ impl ColStorage {
                         items.push(ColVal::Float(v));
                     }
                 }
-                ColStorage::Bool(_) | ColStorage::Str { .. } => {
+                ColStorage::Bool(_) | ColStorage::Str(_) => {
                     self.promote_to_str();
                     self.push_raw_str(bytes);
                 }
@@ -743,7 +842,7 @@ impl ColStorage {
                         items.push(ColVal::Bool(b));
                     }
                 }
-                ColStorage::Int(_) | ColStorage::Float(_) | ColStorage::Str { .. } => {
+                ColStorage::Int(_) | ColStorage::Float(_) | ColStorage::Str(_) => {
                     self.promote_to_str();
                     self.push_raw_str(bytes);
                 }
@@ -766,7 +865,11 @@ impl ColStorage {
         }
     }
 
-    fn into_py_object(self, py: Python<'_>) -> PyResult<*mut ffi::PyObject> {
+    fn into_py_object(
+        self,
+        py: Python<'_>,
+        parts: &mut [std::vec::IntoIter<Self>],
+    ) -> PyResult<*mut ffi::PyObject> {
         match self {
             ColStorage::Unset => Ok(unsafe { ffi::PyList_New(0) }),
             ColStorage::AllNone(n) => {
@@ -779,55 +882,10 @@ impl ColStorage {
                 }
                 Ok(list)
             }
-            ColStorage::Int(vec) => {
-                let raw = unsafe {
-                    std::slice::from_raw_parts(
-                        vec.as_ptr() as *const u8,
-                        vec.len() * std::mem::size_of::<i64>(),
-                    )
-                };
-                unsafe { new_py_array_from_raw(py, "q", raw) }
-            }
-            ColStorage::Float(vec) => {
-                let raw = unsafe {
-                    std::slice::from_raw_parts(
-                        vec.as_ptr() as *const u8,
-                        vec.len() * std::mem::size_of::<f64>(),
-                    )
-                };
-                unsafe { new_py_array_from_raw(py, "d", raw) }
-            }
-            ColStorage::Bool(vec) => {
-                let list = unsafe { ffi::PyList_New(vec.len() as ffi::Py_ssize_t) };
-                if list.is_null() {
-                    return Err(PyErr::fetch(py));
-                }
-                for (i, b) in vec.into_iter().enumerate() {
-                    unsafe { set_list_item_unchecked(list, i, new_py_bool(b != 0)) };
-                }
-                Ok(list)
-            }
-            ColStorage::Str { arena, spans } => {
-                let list = unsafe { ffi::PyList_New(spans.len() as ffi::Py_ssize_t) };
-                if list.is_null() {
-                    return Err(PyErr::fetch(py));
-                }
-                for (i, (st, ln)) in spans.into_iter().enumerate() {
-                    let obj = if ln == usize::MAX {
-                        new_py_none(py)
-                    } else {
-                        match unsafe { new_py_str(py, &arena[st..st + ln]) } {
-                            Ok(o) => o,
-                            Err(e) => {
-                                unsafe { ffi::Py_DECREF(list) };
-                                return Err(e);
-                            }
-                        }
-                    };
-                    unsafe { set_list_item_unchecked(list, i, obj) };
-                }
-                Ok(list)
-            }
+            ColStorage::Int(_)
+            | ColStorage::Float(_)
+            | ColStorage::Bool(_)
+            | ColStorage::Str(_) => self.finish_uniform(py, parts),
             ColStorage::Mixed { items, .. } => {
                 let list = unsafe { ffi::PyList_New(items.len() as ffi::Py_ssize_t) };
                 if list.is_null() {
@@ -869,6 +927,8 @@ pub struct ColumnarSink {
     cols: Vec<ColStorage>,
     row_count: usize,
     row_scratch: Vec<Option<(Vec<u8>, bool)>>,
+    parts: Vec<Vec<ColStorage>>,
+    open_quote_at_eof: bool,
 }
 
 impl ColumnarSink {
@@ -892,6 +952,8 @@ impl ColumnarSink {
             cols: Vec::new(),
             row_count: 0,
             row_scratch: Vec::new(),
+            parts: Vec::new(),
+            open_quote_at_eof: false,
         };
         if let HeaderMode::Explicit(hdrs) = header_mode {
             s.init_headers(hdrs);
@@ -924,7 +986,7 @@ impl ColumnarSink {
                 return Err(PyErr::fetch(py));
             }
             for (i, col) in self.cols.into_iter().enumerate() {
-                let obj = match col.into_py_object(py) {
+                let obj = match col.into_py_object(py, &mut []) {
                     Ok(o) => o,
                     Err(e) => {
                         unsafe { ffi::Py_DECREF(list) };
@@ -936,10 +998,11 @@ impl ColumnarSink {
             return Ok(unsafe { py_from_owned_ptr(py, list) });
         }
 
-        let dict = unsafe { new_dict_presized(self.names.len()) };
+        let dict = unsafe { ffi::PyDict_New() };
         if dict.is_null() {
             return Err(PyErr::fetch(py));
         }
+        let mut parts: Vec<_> = self.parts.into_iter().map(Vec::into_iter).collect();
         for (name, col) in self.names.into_iter().zip(self.cols) {
             let k = match unsafe { new_py_str(py, &name) } {
                 Ok(k) => k,
@@ -948,7 +1011,7 @@ impl ColumnarSink {
                     return Err(e);
                 }
             };
-            let v = match col.into_py_object(py) {
+            let v = match col.into_py_object(py, &mut parts) {
                 Ok(v) => v,
                 Err(e) => {
                     unsafe {
@@ -974,6 +1037,10 @@ impl ColumnarSink {
 
 impl RowSink for ColumnarSink {
     type Error = ();
+
+    fn unclosed_quote(&mut self) {
+        self.open_quote_at_eof = true;
+    }
 
     #[inline(always)]
     fn need_header(&self) -> bool {
@@ -1110,7 +1177,7 @@ fn empty_result(
             } else {
                 hdrs.clone()
             };
-            let dict = unsafe { new_dict_presized(names.len()) };
+            let dict = unsafe { ffi::PyDict_New() };
             if dict.is_null() {
                 return Err(PyErr::fetch(py));
             }
@@ -1194,9 +1261,7 @@ pub fn parse_raw_slice(
                 None => detect_delimiter(data).as_bytes(),
             };
             let cfg = crate::core::scanner::ScanConfig::new(delim, nl);
-            py.detach(|| {
-                let _ = crate::core::scanner::scan_csv(data, cfg, &mut col_sink);
-            });
+            py.detach(|| col_sink.scan_immutable(data, cfg));
         } else {
             let _ = parse_whole_bytes(data, 0, delim_bytes, nl_bytes, &mut col_sink);
         }
@@ -1206,7 +1271,7 @@ pub fn parse_raw_slice(
     if layout_columns {
         let has_hdr = header_mode.has_header();
         let req_cols_clone = requested_columns.clone();
-        let mut row_sink = PyRowSink::new(
+        let mut row_sink = PyRowSink::<false>::new(
             py,
             header_mode,
             cast_auto,
@@ -1272,35 +1337,79 @@ pub fn parse_raw_slice(
         return Ok(dict.into_any().unbind());
     }
 
-    let est_rows = (data.len() / 64).clamp(16, 262_144);
-    let mut row_sink = PyRowSink::new(
+    let nl = nl_bytes.unwrap_or_else(|| detect_newline(data).as_bytes());
+    let delim = delim_bytes.unwrap_or_else(|| detect_delimiter(data).as_bytes());
+    let cfg = crate::core::scanner::ScanConfig::new(delim, nl);
+    let cached = data.len() >= 65_536
+        && limit.is_none_or(|n| n >= 128)
+        && compiled_casts.is_none()
+        && requested_columns.is_none()
+        && delim.len() == 1
+        && cfg.standard_newline
+        && sample_has_repeated_fields(data, delim[0]);
+    let source_is_ascii = immutable_for_detach
+        && limit.is_none()
+        && compiled_casts.is_none()
+        && data.len() >= 4096
+        && data.is_ascii();
+    if !cached && matches!(header_mode, HeaderMode::None) && !cast_auto && compiled_casts.is_none()
+    {
+        let mut sink = RawRows {
+            py,
+            source_is_ascii,
+            row: OwnedPyVec::with_capacity(16),
+            rows: OwnedPyVec::with_capacity((data.len() / 64).clamp(16, 262_144)),
+            limit,
+        };
+        crate::core::scanner::scan_csv(data, cfg, &mut sink)?;
+        return unsafe { sink.rows.drain_to_py_list(py) };
+    }
+    let parse_rows = if cached {
+        parse_rows::<true>
+    } else {
+        parse_rows::<false>
+    };
+    parse_rows(
+        py,
+        data,
+        source_is_ascii,
+        cfg,
+        header_mode,
+        cast_auto,
+        compiled_casts,
+        requested_columns,
+        limit,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_rows<const CACHE: bool>(
+    py: Python<'_>,
+    data: &[u8],
+    source_is_ascii: bool,
+    cfg: crate::core::scanner::ScanConfig<'_>,
+    header_mode: HeaderMode,
+    cast_auto: bool,
+    compiled_casts: Option<Vec<CompiledCast>>,
+    requested_columns: Option<Vec<Vec<u8>>>,
+    limit: Option<usize>,
+) -> PyResult<Py<PyAny>> {
+    let mut row_sink = PyRowSink::<CACHE>::new(
         py,
         header_mode,
         cast_auto,
         compiled_casts,
         requested_columns,
         limit,
-        est_rows,
+        (data.len() / 64).clamp(16, 262_144),
     )?;
-
-    let nl = match nl_bytes {
-        Some(n) => n,
-        None => detect_newline(data).as_bytes(),
-    };
-    let delim = match delim_bytes {
-        Some(d) => d,
-        None => detect_delimiter(data).as_bytes(),
-    };
-    crate::core::scanner::scan_csv(
-        data,
-        crate::core::scanner::ScanConfig::new(delim, nl),
-        &mut row_sink,
-    )?;
+    row_sink.source_is_ascii = source_is_ascii;
+    crate::core::scanner::scan_csv(data, cfg, &mut row_sink)?;
     row_sink.take_all()
 }
 
 #[pyfunction]
-#[pyo3(signature = (source, *, delimiter=None, newline=None, header=None, cast=None, columns=None, layout="rows", skip=0, limit=None))]
+#[pyo3(signature = (source, delimiter=None, newline=None, header=None, cast=None, columns=None, layout="rows", skip=0, limit=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn parse_bytes(
     py: Python<'_>,
@@ -1332,7 +1441,18 @@ pub fn parse_bytes(
     let skip_n = usize::try_from(skip.max(0)).unwrap_or(0);
     let limit_n = limit.map(|l| usize::try_from(l.max(0)).unwrap_or(0));
 
-    let buf = extract_buffer_bytes(source)?;
+    let mut buf = extract_buffer_bytes(source)?;
+    if let Some(casts) = &compiled_casts
+        && !buf.is_immutable()
+        && limit_n != Some(0)
+        && casts
+            .iter()
+            .any(|c| !matches!(c, CompiledCast::Str | CompiledCast::Bool))
+    {
+        // Numeric cast names can call a Python builtin, and custom casts call user code.
+        // Even a read-only view may expose storage writable through its exporter.
+        buf = crate::py_util::VecOrBorrowed::Owned(buf.as_slice().to_vec());
+    }
     let immutable = buf.is_immutable();
     parse_raw_slice(
         py,
@@ -1351,7 +1471,7 @@ pub fn parse_bytes(
 }
 
 #[pyfunction]
-#[pyo3(signature = (source, *, delimiter=None, newline=None, header=None, cast=None, columns=None, layout="rows", skip=0, limit=None))]
+#[pyo3(signature = (source, delimiter=None, newline=None, header=None, cast=None, columns=None, layout="rows", skip=0, limit=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn parse_str(
     py: Python<'_>,
@@ -1402,7 +1522,7 @@ pub fn parse_str(
 }
 
 #[pyfunction]
-#[pyo3(signature = (path, *, delimiter=None, newline=None, header=None, cast=None, columns=None, layout="rows", skip=0, limit=None))]
+#[pyo3(signature = (path, delimiter=None, newline=None, header=None, cast=None, columns=None, layout="rows", skip=0, limit=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn parse_path(
     py: Python<'_>,

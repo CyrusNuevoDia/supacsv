@@ -155,14 +155,14 @@ def parse_str(
         raise TypeError("Incompatible format!")
     return _core.parse_str(
         data,
-        delimiter=delimiter,
-        newline=newline,
-        header=header,
-        cast=cast,
-        columns=columns,
-        layout=layout,
-        skip=skip,
-        limit=limit,
+        delimiter,
+        newline,
+        header,
+        cast,
+        columns,
+        layout,
+        skip,
+        limit,
     )
 
 
@@ -258,14 +258,14 @@ def parse_bytes(
         raise TypeError("Incompatible format!")
     return _core.parse_bytes(
         data,
-        delimiter=delimiter,
-        newline=newline,
-        header=header,
-        cast=cast,
-        columns=columns,
-        layout=layout,
-        skip=skip,
-        limit=limit,
+        delimiter,
+        newline,
+        header,
+        cast,
+        columns,
+        layout,
+        skip,
+        limit,
     )
 
 
@@ -360,39 +360,39 @@ def parse(
     if isinstance(source, str):
         return _core.parse_str(
             source,
-            delimiter=delimiter,
-            newline=newline,
-            header=header,
-            cast=cast,
-            columns=columns,
-            layout=layout,
-            skip=skip,
-            limit=limit,
+            delimiter,
+            newline,
+            header,
+            cast,
+            columns,
+            layout,
+            skip,
+            limit,
         )
     if isinstance(source, (_builtins.bytes, bytearray, memoryview)):
         return _core.parse_bytes(
             source,
-            delimiter=delimiter,
-            newline=newline,
-            header=header,
-            cast=cast,
-            columns=columns,
-            layout=layout,
-            skip=skip,
-            limit=limit,
+            delimiter,
+            newline,
+            header,
+            cast,
+            columns,
+            layout,
+            skip,
+            limit,
         )
     if isinstance(source, os.PathLike):
         path = os.fsdecode(os.fspath(source))
         return _core.parse_path(
             path,
-            delimiter=delimiter,
-            newline=newline,
-            header=header,
-            cast=cast,
-            columns=columns,
-            layout=layout,
-            skip=skip,
-            limit=limit,
+            delimiter,
+            newline,
+            header,
+            cast,
+            columns,
+            layout,
+            skip,
+            limit,
         )
     read_fn = getattr(source, "read", None)
     if callable(read_fn):
@@ -400,26 +400,26 @@ def parse(
         if isinstance(data, str):
             return _core.parse_str(
                 data,
-                delimiter=delimiter,
-                newline=newline,
-                header=header,
-                cast=cast,
-                columns=columns,
-                layout=layout,
-                skip=skip,
-                limit=limit,
+                delimiter,
+                newline,
+                header,
+                cast,
+                columns,
+                layout,
+                skip,
+                limit,
             )
         if isinstance(data, (_builtins.bytes, bytearray, memoryview)):
             return _core.parse_bytes(
                 data,
-                delimiter=delimiter,
-                newline=newline,
-                header=header,
-                cast=cast,
-                columns=columns,
-                layout=layout,
-                skip=skip,
-                limit=limit,
+                delimiter,
+                newline,
+                header,
+                cast,
+                columns,
+                layout,
+                skip,
+                limit,
             )
         raise TypeError("Incompatible format!")
 
@@ -429,12 +429,12 @@ def parse(
         raise TypeError("Incompatible format!") from exc
     return _core.parse_bytes(
         mv,
-        delimiter=delimiter,
-        newline=newline,
-        header=header,
-        cast=cast,
-        columns=columns,
-        layout=layout,
-        skip=skip,
-        limit=limit,
+        delimiter,
+        newline,
+        header,
+        cast,
+        columns,
+        layout,
+        skip,
+        limit,
     )

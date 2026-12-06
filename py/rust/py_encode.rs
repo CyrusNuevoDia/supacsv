@@ -4,7 +4,7 @@ use std::ptr;
 use pyo3::ffi;
 use pyo3::prelude::*;
 
-use crate::core::encode::{write_f64, write_header_row, write_i64, write_quoted_bytes};
+use crate::core::encode::{FloatEncoder, write_header_row, write_i64, write_quoted_bytes};
 use crate::py_util::{new_py_str, new_py_str_hashed, py_from_owned_ptr, py_str_as_bytes};
 
 enum EncodeCast {
@@ -102,7 +102,7 @@ unsafe fn write_py_cell_default(
     out: &mut Vec<u8>,
     ptr: *mut ffi::PyObject,
     ibuf: &mut itoa::Buffer,
-    rbuf: &mut ryu::Buffer,
+    floats: &mut FloatEncoder,
 ) -> PyResult<()> {
     unsafe {
         if ptr.is_null() || ptr == ffi::Py_None() {
@@ -148,7 +148,7 @@ unsafe fn write_py_cell_default(
 
         if ffi::PyFloat_CheckExact(ptr) != 0 {
             let val = ffi::PyFloat_AS_DOUBLE(ptr);
-            write_f64(out, val, rbuf);
+            floats.write(out, val);
             return Ok(());
         }
 
@@ -159,7 +159,7 @@ unsafe fn write_py_cell_default(
         } else if let Ok(v) = obj.extract::<i64>() {
             write_i64(out, v, ibuf);
         } else if let Ok(v) = obj.extract::<f64>() {
-            write_f64(out, v, rbuf);
+            floats.write(out, v);
         } else {
             let s = obj.str()?;
             let cow = py_str_as_bytes(&s)?;
@@ -175,11 +175,11 @@ unsafe fn write_py_cell_cast(
     ptr: *mut ffi::PyObject,
     cast: &EncodeCast,
     ibuf: &mut itoa::Buffer,
-    rbuf: &mut ryu::Buffer,
+    floats: &mut FloatEncoder,
 ) -> PyResult<()> {
     unsafe {
         match cast {
-            EncodeCast::Default => write_py_cell_default(py, out, ptr, ibuf, rbuf),
+            EncodeCast::Default => write_py_cell_default(py, out, ptr, ibuf, floats),
             EncodeCast::Null => Ok(()),
             EncodeCast::Str => {
                 if ptr.is_null() || ptr == ffi::Py_None() {
@@ -310,13 +310,13 @@ impl<'py> ColumnVector<'py> {
         out: &mut Vec<u8>,
         cast: Option<&EncodeCast>,
         ibuf: &mut itoa::Buffer,
-        rbuf: &mut ryu::Buffer,
+        floats: &mut FloatEncoder,
     ) -> PyResult<()> {
         unsafe {
             match self {
                 ColumnVector::Empty => {
                     if let Some(c) = cast {
-                        write_py_cell_cast(py, out, ffi::Py_None(), c, ibuf, rbuf)?;
+                        write_py_cell_cast(py, out, ffi::Py_None(), c, ibuf, floats)?;
                     }
                     Ok(())
                 }
@@ -334,7 +334,7 @@ impl<'py> ColumnVector<'py> {
                             if ptr.is_null() {
                                 return Err(PyErr::fetch(py));
                             }
-                            let res = write_py_cell_cast(py, out, ptr, c, ibuf, rbuf);
+                            let res = write_py_cell_cast(py, out, ptr, c, ibuf, floats);
                             ffi::Py_DECREF(ptr);
                             res
                         }
@@ -346,7 +346,7 @@ impl<'py> ColumnVector<'py> {
                     }
                     match cast {
                         None | Some(EncodeCast::Default) | Some(EncodeCast::Primitive) => {
-                            write_f64(out, v[row], rbuf);
+                            floats.write(out, v[row]);
                             Ok(())
                         }
                         Some(c) => {
@@ -354,7 +354,7 @@ impl<'py> ColumnVector<'py> {
                             if ptr.is_null() {
                                 return Err(PyErr::fetch(py));
                             }
-                            let res = write_py_cell_cast(py, out, ptr, c, ibuf, rbuf);
+                            let res = write_py_cell_cast(py, out, ptr, c, ibuf, floats);
                             ffi::Py_DECREF(ptr);
                             res
                         }
@@ -363,29 +363,29 @@ impl<'py> ColumnVector<'py> {
                 ColumnVector::PyList(list) => {
                     if row >= list.len() {
                         if let Some(c) = cast {
-                            write_py_cell_cast(py, out, ffi::Py_None(), c, ibuf, rbuf)?;
+                            write_py_cell_cast(py, out, ffi::Py_None(), c, ibuf, floats)?;
                         }
                         return Ok(());
                     }
                     let ptr = ffi::PyList_GET_ITEM(list.as_ptr(), row as ffi::Py_ssize_t);
                     match cast {
-                        None => write_py_cell_default(py, out, ptr, ibuf, rbuf),
-                        Some(c) => write_py_cell_cast(py, out, ptr, c, ibuf, rbuf),
+                        None => write_py_cell_default(py, out, ptr, ibuf, floats),
+                        Some(c) => write_py_cell_cast(py, out, ptr, c, ibuf, floats),
                     }
                 }
                 ColumnVector::PySeq(seq) => {
                     let len = seq.len()?;
                     if row >= len {
                         if let Some(c) = cast {
-                            write_py_cell_cast(py, out, ffi::Py_None(), c, ibuf, rbuf)?;
+                            write_py_cell_cast(py, out, ffi::Py_None(), c, ibuf, floats)?;
                         }
                         return Ok(());
                     }
                     let item = seq.get_item(row)?;
                     let ptr = item.as_ptr();
                     match cast {
-                        None => write_py_cell_default(py, out, ptr, ibuf, rbuf),
-                        Some(c) => write_py_cell_cast(py, out, ptr, c, ibuf, rbuf),
+                        None => write_py_cell_default(py, out, ptr, ibuf, floats),
+                        Some(c) => write_py_cell_cast(py, out, ptr, c, ibuf, floats),
                     }
                 }
             }
@@ -409,7 +409,6 @@ pub fn encode_rows_or_columnar(
     let header_mode = parse_encode_header(header_opt)?;
     let casts = compile_encode_casts(cast_opt)?;
     let mut ibuf = itoa::Buffer::new();
-    let mut rbuf = ryu::Buffer::new();
 
     if let Ok(dict) = data.cast::<pyo3::types::PyDict>() {
         if dict.is_empty() {
@@ -470,6 +469,7 @@ pub fn encode_rows_or_columnar(
             },
         };
 
+        let mut floats = FloatEncoder::new(row_count);
         let mut out = Vec::with_capacity(row_count * (keys.len().max(1) * 12));
         if should_emit_header
             && (!keys.is_empty() || matches!(header_mode, EncodeHeader::Explicit(_)))
@@ -488,7 +488,7 @@ pub fn encode_rows_or_columnar(
                     out.extend_from_slice(delim);
                 }
                 let cast_spec = casts.as_ref().and_then(|cs| cs.get(c));
-                unsafe { col_vec.write_cell(py, r, &mut out, cast_spec, &mut ibuf, &mut rbuf)? };
+                unsafe { col_vec.write_cell(py, r, &mut out, cast_spec, &mut ibuf, &mut floats)? };
             }
         }
         return Ok((out, Some(keys), row_count));
@@ -523,6 +523,7 @@ pub fn encode_rows_or_columnar(
         ));
     }
 
+    let mut lookup_keys = Vec::new();
     let resolved_keys: Option<Vec<String>> = if is_dict_mode {
         if let Some(ek) = explicit_keys {
             Some(ek.to_vec())
@@ -536,8 +537,18 @@ pub fn encode_rows_or_columnar(
         } else {
             let d0 = first_row.cast::<pyo3::types::PyDict>()?;
             let mut ks = Vec::with_capacity(d0.len());
-            for (k, _) in d0.iter() {
-                ks.push(k.str()?.extract::<String>()?);
+            lookup_keys.reserve(d0.len());
+            for (key, _) in d0.iter() {
+                let name = key.str()?.extract::<String>()?;
+                // Rows produced by parse() share these exact key objects. Reusing them
+                // lets CPython finish dictionary lookup with an identity comparison.
+                lookup_keys.push(if key.is_exact_instance_of::<pyo3::types::PyString>() {
+                    key.unbind()
+                } else {
+                    let ptr = unsafe { new_py_str_hashed(py, name.as_bytes())? };
+                    unsafe { py_from_owned_ptr(py, ptr) }
+                });
+                ks.push(name);
             }
             Some(ks)
         }
@@ -561,6 +572,7 @@ pub fn encode_rows_or_columnar(
         },
     };
 
+    let mut floats = FloatEncoder::new(total_rows);
     let mut out = Vec::with_capacity(total_rows * 48);
 
     if should_emit_header
@@ -574,10 +586,12 @@ pub fn encode_rows_or_columnar(
 
     if is_dict_mode {
         let ks = resolved_keys.as_ref().unwrap();
-        let mut key_ptrs: Vec<Py<PyAny>> = Vec::with_capacity(ks.len());
-        for k in ks {
-            let ptr = unsafe { new_py_str_hashed(py, k.as_bytes())? };
-            key_ptrs.push(unsafe { py_from_owned_ptr(py, ptr) });
+        if lookup_keys.is_empty() {
+            lookup_keys.reserve(ks.len());
+            for k in ks {
+                let ptr = unsafe { new_py_str_hashed(py, k.as_bytes())? };
+                lookup_keys.push(unsafe { py_from_owned_ptr(py, ptr) });
+            }
         }
 
         let is_list = data.is_instance_of::<pyo3::types::PyList>();
@@ -595,7 +609,7 @@ pub fn encode_rows_or_columnar(
                 .cast::<pyo3::types::PyDict>()
                 .map_err(|_| pyo3::exceptions::PyTypeError::new_err("Incompatible format!"))?;
 
-            for (c, k_obj) in key_ptrs.iter().enumerate() {
+            for (c, k_obj) in lookup_keys.iter().enumerate() {
                 if c > 0 {
                     out.extend_from_slice(delim);
                 }
@@ -609,10 +623,10 @@ pub fn encode_rows_or_columnar(
                 let cast_spec = casts.as_ref().and_then(|cs| cs.get(c));
                 match cast_spec {
                     None => unsafe {
-                        write_py_cell_default(py, &mut out, val_ptr, &mut ibuf, &mut rbuf)?
+                        write_py_cell_default(py, &mut out, val_ptr, &mut ibuf, &mut floats)?
                     },
                     Some(cs) => unsafe {
-                        write_py_cell_cast(py, &mut out, val_ptr, cs, &mut ibuf, &mut rbuf)?
+                        write_py_cell_cast(py, &mut out, val_ptr, cs, &mut ibuf, &mut floats)?
                     },
                 }
             }
@@ -643,10 +657,10 @@ pub fn encode_rows_or_columnar(
                 let cast_spec = casts.as_ref().and_then(|cs| cs.get(c));
                 match cast_spec {
                     None => unsafe {
-                        write_py_cell_default(py, &mut out, ptr, &mut ibuf, &mut rbuf)?
+                        write_py_cell_default(py, &mut out, ptr, &mut ibuf, &mut floats)?
                     },
                     Some(cs) => unsafe {
-                        write_py_cell_cast(py, &mut out, ptr, cs, &mut ibuf, &mut rbuf)?
+                        write_py_cell_cast(py, &mut out, ptr, cs, &mut ibuf, &mut floats)?
                     },
                 }
             }
@@ -661,10 +675,10 @@ pub fn encode_rows_or_columnar(
                 let cast_spec = casts.as_ref().and_then(|cs| cs.get(c));
                 match cast_spec {
                     None => unsafe {
-                        write_py_cell_default(py, &mut out, ptr, &mut ibuf, &mut rbuf)?
+                        write_py_cell_default(py, &mut out, ptr, &mut ibuf, &mut floats)?
                     },
                     Some(cs) => unsafe {
-                        write_py_cell_cast(py, &mut out, ptr, cs, &mut ibuf, &mut rbuf)?
+                        write_py_cell_cast(py, &mut out, ptr, cs, &mut ibuf, &mut floats)?
                     },
                 }
             }
@@ -686,10 +700,10 @@ pub fn encode_rows_or_columnar(
                 let cast_spec = casts.as_ref().and_then(|cs| cs.get(c));
                 match cast_spec {
                     None => unsafe {
-                        write_py_cell_default(py, &mut out, ptr, &mut ibuf, &mut rbuf)?
+                        write_py_cell_default(py, &mut out, ptr, &mut ibuf, &mut floats)?
                     },
                     Some(cs) => unsafe {
-                        write_py_cell_cast(py, &mut out, ptr, cs, &mut ibuf, &mut rbuf)?
+                        write_py_cell_cast(py, &mut out, ptr, cs, &mut ibuf, &mut floats)?
                     },
                 }
             }
@@ -704,7 +718,7 @@ pub fn encode_rows_or_columnar(
 }
 
 #[pyfunction]
-#[pyo3(signature = (data, *, delimiter=",", newline="\r\n", header=None, cast=None))]
+#[pyo3(signature = (data, delimiter=",", newline="\r\n", header=None, cast=None))]
 pub fn stringify_py(
     py: Python<'_>,
     data: &Bound<'_, PyAny>,
@@ -720,7 +734,7 @@ pub fn stringify_py(
 }
 
 #[pyfunction]
-#[pyo3(signature = (data, *, delimiter=",", newline="\r\n", header=None, cast=None))]
+#[pyo3(signature = (data, delimiter=",", newline="\r\n", header=None, cast=None))]
 pub fn bytes_py(
     py: Python<'_>,
     data: &Bound<'_, PyAny>,

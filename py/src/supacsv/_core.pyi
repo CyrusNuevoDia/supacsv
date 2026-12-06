@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import builtins as _builtins
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 class StreamReader:
+    @property
+    def line_num(self) -> int: ...
     def __iter__(self) -> StreamReader: ...
     def __next__(self) -> Any: ...
     def close(self) -> None: ...
@@ -16,6 +18,15 @@ class StreamReader:
         exc_tb: Any = None,
     ) -> None: ...
 
+class CSVReader:
+    def __init__(self, stream: Iterator[list[str]], dialect: Any) -> None: ...
+    @property
+    def line_num(self) -> int: ...
+    @property
+    def dialect(self) -> Any: ...
+    def __iter__(self) -> CSVReader: ...
+    def __next__(self) -> list[str]: ...
+
 class AsyncStreamFeed:
     def feed(
         self, chunk: str | _builtins.bytes | bytearray | memoryview
@@ -24,9 +35,9 @@ class AsyncStreamFeed:
     @property
     def limit_reached(self) -> bool: ...
 
+def regular_dict_row(fields: list[Any], row: list[str]) -> dict[Any, Any] | None: ...
 def parse_bytes(
     source: _builtins.bytes | bytearray | memoryview,
-    *,
     delimiter: str | None = None,
     newline: str | None = None,
     header: bool | Sequence[str] | None = None,
@@ -38,7 +49,6 @@ def parse_bytes(
 ) -> Any: ...
 def parse_str(
     source: str,
-    *,
     delimiter: str | None = None,
     newline: str | None = None,
     header: bool | Sequence[str] | None = None,
@@ -50,7 +60,6 @@ def parse_str(
 ) -> Any: ...
 def parse_path(
     path: str,
-    *,
     delimiter: str | None = None,
     newline: str | None = None,
     header: bool | Sequence[str] | None = None,
@@ -68,7 +77,6 @@ def detect_newline_py(
 ) -> str: ...
 def stringify_py(
     data: Any,
-    *,
     delimiter: str = ",",
     newline: str = "\r\n",
     header: bool | Sequence[str] | None = None,
@@ -76,7 +84,6 @@ def stringify_py(
 ) -> str: ...
 def bytes_py(
     data: Any,
-    *,
     delimiter: str = ",",
     newline: str = "\r\n",
     header: bool | Sequence[str] | None = None,
@@ -118,3 +125,17 @@ def create_async_stream_feed(
     skip: int = 0,
     limit: int | None = None,
 ) -> AsyncStreamFeed: ...
+
+class MinimalWriter:
+    def __init__(
+        self,
+        write: Any,
+        dialect: Any,
+        delimiter: int,
+        fallback_factory: Any,
+        fallback_row: Any = None,
+    ) -> None: ...
+    @property
+    def dialect(self) -> Any: ...
+    def writerow(self, row: Any, /) -> Any: ...
+    def writerows(self, rows: Any, /) -> None: ...

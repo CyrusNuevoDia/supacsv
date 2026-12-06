@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import io
 import json
 from collections.abc import AsyncIterator, Iterator
@@ -341,3 +342,34 @@ async def test_stream_stringify_and_bytes_batches() -> None:
     # Final empty array row after batch boundary (2000 + [])
     arr_rows: list[list[Any]] = [["a"] for _ in range(2000)] + [[]]
     assert "".join(stream.stringify(iter(arr_rows))) == stringify(arr_rows)
+
+
+def test_stream_record_boundaries_with_quotes_and_split_crlf() -> None:
+    padding = b"x" * 5000
+    chunks = [
+        padding + b',alpha\r\nbare"quote,tail\r',
+        b'\nsecond,"first ' + padding + b' ""note""\r\nnext',
+        b' page"\r\nthird,"trailing ' + padding + b'"',
+        b'" quote"\r\nlast,end',
+    ]
+    expected = list(csv.reader(io.StringIO(b"".join(chunks).decode(), newline="")))
+    assert list(stream.parse(chunks, header=False, cast=False)) == expected
+
+
+def test_stream_decodes_utf8_across_ascii_reads() -> None:
+    padding = "x" * 5000
+    raw = padding.encode()
+    chunks = [
+        b"0," + raw + b'\n1,"start \xe2',
+        b'\x98\x83 end"\n2,' + raw + b'\n3,"' + "東京".encode(),
+        b"!" + raw + b'"\n4,ASCII\n',
+        b"5," + raw + b"\n",
+    ]
+    assert list(stream.parse(chunks, header=False, cast=False)) == [
+        ["0", padding],
+        ["1", "start ☃ end"],
+        ["2", padding],
+        ["3", "東京!" + padding],
+        ["4", "ASCII"],
+        ["5", padding],
+    ]

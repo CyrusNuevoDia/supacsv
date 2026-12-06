@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io::{BufReader, Read};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -7,12 +8,19 @@ use pyo3::prelude::*;
 use crate::core::scanner::{Control, RowSink, StreamSplitter};
 use crate::py_parse::{ColumnProjection, HeaderMode, parse_columns_opt, parse_header_mode};
 use crate::py_util::{
-    CompiledCast, OwnedPyVec, apply_compiled_cast, cast_cell_to_py, compile_parse_casts,
-    extract_buffer_bytes, new_dict_presized, new_py_str, new_py_str_hashed, py_from_borrowed_ptr,
-    py_from_owned_ptr, py_str_as_bytes, set_list_item_unchecked,
+    CompiledCast, OwnedPyVec, apply_compiled_cast, cast_cell_with, compile_parse_casts,
+    extract_buffer_bytes, new_field_str, new_py_str, new_py_str_hashed, new_row_template,
+    py_from_borrowed_ptr, py_from_owned_ptr, py_str_as_bytes, set_list_item_unchecked,
 };
 
 const STREAM_CHUNK_SIZE: usize = 262_144;
+
+#[derive(Default)]
+struct PhysicalLines {
+    total: usize,
+    // The scanner reads ahead, but line_num must advance only as rows are yielded.
+    batch: Vec<usize>,
+}
 
 struct StreamParseState {
     has_header: bool,
@@ -22,8 +30,10 @@ struct StreamParseState {
     requested_columns: Option<Vec<Vec<u8>>>,
     limit: Option<usize>,
     emitted: usize,
+    physical_lines: Option<PhysicalLines>,
     headers: Vec<Vec<u8>>,
     header_keys: Vec<Py<PyAny>>,
+    dict_template: Option<Py<PyAny>>,
     projection: Option<ColumnProjection>,
     proj_keys: Vec<Py<PyAny>>,
 }
@@ -47,8 +57,10 @@ impl StreamParseState {
             requested_columns: req_cols,
             limit,
             emitted: 0,
+            physical_lines: None,
             headers: Vec::new(),
             header_keys: Vec::new(),
+            dict_template: None,
             projection: None,
             proj_keys: Vec::new(),
         };
@@ -75,6 +87,8 @@ impl StreamParseState {
                 let ptr = unsafe { new_py_str_hashed(py, name)? };
                 hkeys.push(unsafe { py_from_owned_ptr(py, ptr) });
             }
+            self.dict_template =
+                Some(unsafe { new_row_template(py, hkeys.iter().map(Py::as_ptr))? });
             self.header_keys = hkeys;
         }
         self.need_header = false;
@@ -88,6 +102,7 @@ impl StreamParseState {
 }
 
 struct StreamBatchSink<'a, 'py> {
+    source_is_ascii: bool,
     py: Python<'py>,
     state: &'a mut StreamParseState,
     header_buf: Vec<Vec<u8>>,
@@ -101,6 +116,7 @@ impl<'a, 'py> StreamBatchSink<'a, 'py> {
         Self {
             py,
             state,
+            source_is_ascii: false,
             header_buf: Vec::new(),
             cur_cells: OwnedPyVec::with_capacity(16),
             cur_dict: std::ptr::null_mut(),
@@ -116,7 +132,11 @@ impl<'a, 'py> StreamBatchSink<'a, 'py> {
             }
             return unsafe { new_py_str(self.py, bytes) };
         }
-        unsafe { cast_cell_to_py(self.py, bytes, quoted, self.state.cast_auto) }
+        unsafe {
+            cast_cell_with(self.py, bytes, quoted, self.state.cast_auto, |s| {
+                new_field_str(self.py, s, self.source_is_ascii)
+            })
+        }
     }
 
     fn take_rows(&mut self) -> PyResult<Py<PyAny>> {
@@ -135,6 +155,15 @@ impl Drop for StreamBatchSink<'_, '_> {
 
 impl RowSink for StreamBatchSink<'_, '_> {
     type Error = PyErr;
+
+    fn prepare_chunk(&mut self, data: &[u8]) {
+        // StreamSplitter scans its own stable buffer, including any partial
+        // record carried over from the previous read.
+        self.source_is_ascii = data.len() >= 4096
+            && self.state.compiled_casts.is_none()
+            && self.state.limit.is_none()
+            && data.is_ascii();
+    }
 
     #[inline(always)]
     fn need_header(&self) -> bool {
@@ -179,8 +208,8 @@ impl RowSink for StreamBatchSink<'_, '_> {
             self.header_buf.clear();
             return Ok(());
         }
-        if self.state.has_header && self.state.projection.is_none() {
-            let d = unsafe { new_dict_presized(self.state.header_keys.len()) };
+        if let Some(template) = &self.state.dict_template {
+            let d = unsafe { ffi::PyDict_Copy(template.as_ptr()) };
             if d.is_null() {
                 return Err(PyErr::fetch(self.py));
             }
@@ -203,7 +232,7 @@ impl RowSink for StreamBatchSink<'_, '_> {
             return Ok(());
         }
         let val = self.cast_cell(col, bytes, quoted)?;
-        if self.state.has_header && self.state.projection.is_none() {
+        if self.state.dict_template.is_some() {
             let key = self.state.header_keys[col].as_ptr();
             let rc = unsafe { ffi::PyDict_SetItem(self.cur_dict, key, val) };
             unsafe { ffi::Py_DECREF(val) };
@@ -218,6 +247,18 @@ impl RowSink for StreamBatchSink<'_, '_> {
         Ok(())
     }
 
+    fn count_embedded_lines(&mut self, record: &[u8]) {
+        if let Some(lines) = &mut self.state.physical_lines {
+            // CRLF is one physical break. A final terminator already counts in end_row,
+            // including the last newline of an unterminated quote accepted by csv.reader.
+            let record = record.strip_suffix(b"\n").unwrap_or(record);
+            let record = record.strip_suffix(b"\r").unwrap_or(record);
+            lines.total += memchr::memchr2_iter(b'\r', b'\n', record)
+                .filter(|&i| record[i] == b'\r' || i == 0 || record[i - 1] != b'\r')
+                .count();
+        }
+    }
+
     #[inline(always)]
     fn end_row(&mut self, cols_seen: usize) -> PyResult<Control> {
         if self.state.need_header {
@@ -227,7 +268,7 @@ impl RowSink for StreamBatchSink<'_, '_> {
         }
 
         if let Some(ref proj) = self.state.projection {
-            let d = unsafe { new_dict_presized(proj.names.len()) };
+            let d = unsafe { ffi::PyDict_New() };
             if d.is_null() {
                 return Err(PyErr::fetch(self.py));
             }
@@ -284,6 +325,10 @@ impl RowSink for StreamBatchSink<'_, '_> {
             self.rows.push(list);
         }
 
+        if let Some(lines) = &mut self.state.physical_lines {
+            lines.total += 1;
+            lines.batch.push(lines.total);
+        }
         self.state.emitted += 1;
         if let Some(lim) = self.state.limit
             && self.state.emitted >= lim
@@ -327,12 +372,77 @@ pub struct StreamReader {
     batch: Py<PyAny>,
     batch_len: usize,
     cursor: usize,
+    #[pyo3(get)]
+    line_num: usize,
     finished: bool,
+}
+
+enum CsvRows {
+    Native(Py<StreamReader>),
+    Legacy(Py<pyo3::types::PyIterator>),
+}
+
+#[pyclass(frozen, name = "CSVReader")]
+pub struct CsvReader {
+    rows: CsvRows,
+    #[pyo3(get)]
+    dialect: Py<PyAny>,
+    // read() callbacks can inspect line_num while StreamReader is mutably borrowed.
+    delivered_line: AtomicUsize,
+}
+
+#[pymethods]
+impl CsvReader {
+    #[new]
+    fn new(stream: &Bound<'_, PyAny>, dialect: Py<PyAny>) -> PyResult<Self> {
+        let rows = match stream.cast::<StreamReader>() {
+            Ok(reader) => CsvRows::Native(reader.clone().unbind()),
+            Err(_) => CsvRows::Legacy(stream.cast::<pyo3::types::PyIterator>()?.clone().unbind()),
+        };
+        Ok(Self {
+            rows,
+            dialect,
+            delivered_line: AtomicUsize::new(0),
+        })
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        match &self.rows {
+            CsvRows::Native(stream) => {
+                let mut reader = stream.try_borrow_mut(py)?;
+                let row = reader.__next__(py)?;
+                self.delivered_line
+                    .store(reader.line_num, Ordering::Relaxed);
+                Ok(row)
+            }
+            CsvRows::Legacy(reader) => reader
+                .bind(py)
+                .into_iter()
+                .next()
+                .transpose()
+                .map(|item| item.map(Bound::unbind)),
+        }
+    }
+
+    #[getter]
+    fn line_num(&self, py: Python<'_>) -> PyResult<usize> {
+        match &self.rows {
+            CsvRows::Native(_) => Ok(self.delivered_line.load(Ordering::Relaxed)),
+            CsvRows::Legacy(reader) => reader.getattr(py, "line_num")?.extract(py),
+        }
+    }
 }
 
 impl StreamReader {
     fn pull_next_batch(&mut self, py: Python<'_>) -> PyResult<bool> {
         while !self.finished && !self.state.limit_reached() {
+            if let Some(lines) = &mut self.state.physical_lines {
+                lines.batch.clear();
+            }
             let mut sink = StreamBatchSink::new(py, &mut self.state);
             let eof = match &mut self.source {
                 SyncSource::Done => true,
@@ -460,27 +570,19 @@ impl StreamReader {
     }
 
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
-        if self.cursor < self.batch_len {
-            let list = self.batch.bind(py);
-            let ptr = unsafe { ffi::PyList_GetItem(list.as_ptr(), self.cursor as ffi::Py_ssize_t) };
-            self.cursor += 1;
-            if ptr.is_null() {
-                return Err(PyErr::fetch(py));
-            }
-            let obj = unsafe { py_from_borrowed_ptr(py, ptr) };
-            return Ok(Some(obj));
+        if self.cursor >= self.batch_len && !self.pull_next_batch(py)? {
+            return Ok(None);
         }
-
-        if self.pull_next_batch(py)? {
-            let list = self.batch.bind(py);
-            let ptr = unsafe { ffi::PyList_GetItem(list.as_ptr(), 0) };
-            self.cursor = 1;
-            if ptr.is_null() {
-                return Err(PyErr::fetch(py));
-            }
-            return Ok(Some(unsafe { py_from_borrowed_ptr(py, ptr) }));
+        let list = self.batch.bind(py);
+        let ptr = unsafe { ffi::PyList_GetItem(list.as_ptr(), self.cursor as ffi::Py_ssize_t) };
+        if ptr.is_null() {
+            return Err(PyErr::fetch(py));
         }
-        Ok(None)
+        if let Some(lines) = &self.state.physical_lines {
+            self.line_num = lines.batch[self.cursor];
+        }
+        self.cursor += 1;
+        Ok(Some(unsafe { py_from_borrowed_ptr(py, ptr) }))
     }
 
     fn close(&mut self) {
@@ -503,6 +605,39 @@ impl StreamReader {
     ) {
         self.close();
     }
+}
+
+/// The ordinary DictReader case has a list of string names and a matching list of values.
+/// Arbitrary keys can call Python during hashing and mutate the reader's fields or options;
+/// leave them and ragged records to the stdlib-compatible Python path.
+#[pyfunction]
+pub fn regular_dict_row<'py>(
+    py: Python<'py>,
+    fields: &Bound<'py, pyo3::types::PyList>,
+    row: &Bound<'py, pyo3::types::PyList>,
+) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+    let dict = pyo3::types::PyDict::new(py);
+    pyo3::sync::critical_section::with_critical_section2(fields, row, || {
+        let n = fields.len();
+        if n != row.len() {
+            return Ok(None);
+        }
+        for i in 0..n {
+            // Both lists are held here. Exact strings cannot invoke a key callback
+            // during hashing or equality, and the new dict owns each inserted item.
+            unsafe {
+                let key = ffi::PyList_GET_ITEM(fields.as_ptr(), i as _);
+                if ffi::PyUnicode_CheckExact(key) == 0 {
+                    return Ok(None);
+                }
+                let value = ffi::PyList_GET_ITEM(row.as_ptr(), i as _);
+                if ffi::PyDict_SetItem(dict.as_ptr(), key, value) < 0 {
+                    return Err(PyErr::fetch(py));
+                }
+            }
+        }
+        Ok(Some(dict))
+    })
 }
 
 #[pyclass]
@@ -599,8 +734,11 @@ pub fn create_stream_reader(
     preserve_empty: bool,
     strip_bom: bool,
 ) -> PyResult<StreamReader> {
-    let (splitter, state) =
+    let (splitter, mut state) =
         build_stream_components(py, delimiter, newline, header, cast, columns, skip, limit)?;
+    if preserve_empty {
+        state.physical_lines = Some(PhysicalLines::default());
+    }
     let splitter = splitter.with_stdlib_compat(preserve_empty, strip_bom);
 
     let sync_source = match mode {
@@ -669,6 +807,7 @@ pub fn create_stream_reader(
         batch: pyo3::types::PyList::empty(py).into_any().unbind(),
         batch_len: 0,
         cursor: 0,
+        line_num: 0,
         finished,
     })
 }

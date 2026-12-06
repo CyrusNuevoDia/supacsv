@@ -73,9 +73,18 @@ pub unsafe fn set_list_item_unchecked(
     }
 }
 
-#[inline(always)]
-pub unsafe fn new_dict_presized(_ncols: usize) -> *mut ffi::PyObject {
-    unsafe { ffi::PyDict_New() }
+/// Build the header table once so each row can copy its finalized dict layout.
+pub unsafe fn new_row_template(
+    py: Python<'_>,
+    keys: impl Iterator<Item = *mut ffi::PyObject>,
+) -> PyResult<Py<PyAny>> {
+    let template = pyo3::types::PyDict::new(py);
+    for key in keys {
+        if unsafe { ffi::PyDict_SetItem(template.as_ptr(), key, ffi::Py_None()) } != 0 {
+            return Err(PyErr::fetch(py));
+        }
+    }
+    Ok(template.into_any().unbind())
 }
 
 #[inline(always)]
@@ -142,14 +151,40 @@ pub unsafe fn new_py_f64(py: Python<'_>, val: f64) -> PyResult<*mut ffi::PyObjec
 }
 
 #[inline(always)]
-pub unsafe fn cast_cell_to_py(
+pub unsafe fn new_field_str(
+    py: Python<'_>,
+    bytes: &[u8],
+    source_is_ascii: bool,
+) -> PyResult<*mut ffi::PyObject> {
+    // Unescaping can only remove bytes. A whole-input ASCII proof therefore
+    // also covers scratch fields built by the scanner.
+    if !source_is_ascii || bytes.len() <= 1 {
+        return unsafe { new_py_str(py, bytes) };
+    }
+    let value = unsafe { ffi::PyUnicode_New(bytes.len() as ffi::Py_ssize_t, 127) };
+    if value.is_null() {
+        return Err(PyErr::fetch(py));
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(
+            bytes.as_ptr(),
+            ffi::PyUnicode_1BYTE_DATA(value),
+            bytes.len(),
+        );
+    }
+    Ok(value)
+}
+
+#[inline(always)]
+pub unsafe fn cast_cell_with(
     py: Python<'_>,
     bytes: &[u8],
     quoted: bool,
     cast_auto: bool,
+    string: impl FnOnce(&[u8]) -> PyResult<*mut ffi::PyObject>,
 ) -> PyResult<*mut ffi::PyObject> {
     if !cast_auto || quoted {
-        return unsafe { new_py_str(py, bytes) };
+        return string(bytes);
     }
     match autocast_unquoted(bytes) {
         AutoCast::Empty => unsafe { new_py_str(py, b"") },
@@ -157,7 +192,7 @@ pub unsafe fn cast_cell_to_py(
         AutoCast::BigInt(b) => unsafe { new_py_bigint(py, b) },
         AutoCast::Float(v) => unsafe { new_py_f64(py, v) },
         AutoCast::Bool(v) => Ok(unsafe { new_py_bool(v) }),
-        AutoCast::Str(b) => unsafe { new_py_str(py, b) },
+        AutoCast::Str(b) => string(b),
     }
 }
 
@@ -285,32 +320,6 @@ pub unsafe fn apply_compiled_cast(
             Ok(res.into_ptr())
         }
     }
-}
-
-/// Build an `array.array(typecode)` directly from a raw byte slice in a single `memcpy`.
-pub unsafe fn new_py_array_from_raw(
-    py: Python<'_>,
-    typecode: &str,
-    raw: &[u8],
-) -> PyResult<*mut ffi::PyObject> {
-    let array_mod = py.import("array")?;
-    let array_cls = array_mod.getattr("array")?;
-    let arr = array_cls.call1((typecode,))?;
-    if !raw.is_empty() {
-        let mv_ptr = unsafe {
-            ffi::PyMemoryView_FromMemory(
-                raw.as_ptr() as *mut c_char,
-                raw.len() as ffi::Py_ssize_t,
-                ffi::PyBUF_READ,
-            )
-        };
-        if mv_ptr.is_null() {
-            return Err(PyErr::fetch(py));
-        }
-        let mv = unsafe { Bound::from_owned_ptr(py, mv_ptr) };
-        arr.call_method1("frombytes", (&mv,))?;
-    }
-    Ok(arr.into_ptr())
 }
 
 /// Extract UTF-8 `&[u8]` from a Python `str` zero-copy when valid UTF-8, or return `Cow::Owned` if lone surrogates exist.

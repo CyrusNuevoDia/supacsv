@@ -21,8 +21,8 @@ def bytes(
     """Serialize rows (list of dicts/lists) or columnar dicts into UTF-8 bytes."""
     return _core.bytes_py(
         data,
-        delimiter=delimiter,
-        newline=newline,
-        header=header,
-        cast=cast,
+        delimiter,
+        newline,
+        header,
+        cast,
     )

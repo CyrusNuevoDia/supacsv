@@ -143,6 +143,26 @@ def test_empty_and_whitespace_inputs() -> None:
     assert parse(b"") == []
 
 
+@pytest.mark.parametrize("kind", ["bytearray", "view", "readonly"])
+def test_custom_cast_snapshots_mutable_input(kind: str) -> None:
+    backing = bytearray('a,b\r\nfirst,"café, x"\r\n'.encode())
+    offset = backing.index(b"x")
+    source: bytearray | memoryview = backing
+    if kind == "view":
+        source = memoryview(backing)
+    elif kind == "readonly":
+        source = memoryview(backing).toreadonly()
+
+    def update_later_field(value: str) -> str:
+        backing[offset] = ord("y")
+        return value
+
+    assert parse(source, cast=[update_later_field, str]) == [
+        {"a": "first", "b": "café, x"}
+    ]
+    assert backing[offset] == ord("y")
+
+
 def test_custom_cast_options_without_mutation() -> None:
     cast_opts = ["String", "Number", "String"]
     cast_copy = list(cast_opts)
@@ -242,3 +262,29 @@ def test_skip_and_limit_parity(tmp_path: Path) -> None:
     assert cols["name"] == ["alice", "bob"]
 
     assert not math.isnan(parse("x\n1.5\n")[0]["x"])
+
+
+def test_eager_field_decoding_preserves_projection_and_limits() -> None:
+    prefix = b"first,second\n" + b'"A""B\0C",ASCII text\n' * 1024
+    assert parse(prefix, header=False, cast=False)[-1] == ['A"B\0C', "ASCII text"]
+    mixed = prefix + "end,東京\n".encode()
+    assert parse(mixed)[-1] == {"first": "end", "second": "東京"}
+
+    invalid = prefix + b"end,\xff\n"
+    for source in (invalid, memoryview(invalid), bytearray(invalid)):
+        assert parse(source, columns=["first"])[-1] == {"first": "end"}
+        assert len(parse(source, limit=1024)) == 1024
+        with pytest.raises(UnicodeDecodeError):
+            parse(source)
+
+
+def test_repeated_unicode_fields_and_quoted_numbers() -> None:
+    records = 'aébcd,"42"\naêbcd,42\n' * 4096
+    rows = parse("label,value\n" + records)
+    assert (
+        rows
+        == [{"label": "aébcd", "value": "42"}, {"label": "aêbcd", "value": 42}] * 4096
+    )
+    raw = records.encode()
+    with pytest.raises(UnicodeDecodeError):
+        parse(raw + b"a\xff\xa9bcd,42\n", header=False, cast=False)

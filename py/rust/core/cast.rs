@@ -24,93 +24,71 @@ const CAST_LEAD: [u8; 256] = {
     table
 };
 
-/// Strict finite number validator matching `^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$`.
-/// Returns `Some((is_integer, neg))` when syntax is valid, or `None` for non-numeric text.
-#[inline(always)]
-fn classify_number(bytes: &[u8]) -> Option<(bool, bool)> {
-    let len = bytes.len();
-    if len == 0 {
-        return None;
-    }
-    let mut i = 0usize;
-    let mut neg = false;
-    let b0 = bytes[0];
-    if b0 == b'-' || b0 == b'+' {
-        if len == 1 {
-            return None;
-        }
-        neg = b0 == b'-';
-        i = 1;
-    }
+const POW10: [f64; 16] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+];
 
-    let mut has_digits = false;
-    while i < len && bytes[i].is_ascii_digit() {
-        has_digits = true;
-        i += 1;
+#[inline]
+fn cast_number(bytes: &[u8]) -> AutoCast<'_> {
+    let negative = bytes[0] == b'-';
+    let signed = negative || bytes[0] == b'+';
+    let digits = &bytes[usize::from(signed)..];
+    let mut n = 0usize;
+    let mut value = 0i64;
+    while n < digits.len() {
+        let d = digits[n].wrapping_sub(b'0');
+        if d > 9 {
+            break;
+        }
+        value = value.wrapping_mul(10).wrapping_add(i64::from(d));
+        n += 1;
     }
-    if i == len {
-        return Some((true, neg));
+    if n == digits.len() {
+        if n == 0 {
+            return AutoCast::Str(bytes);
+        }
+        if n <= 18 {
+            return AutoCast::Int(if negative { -value } else { value });
+        }
+        // Only a sign and decimal digits were consumed, including leading zeros.
+        let text = std::str::from_utf8(bytes).expect("validated ASCII integer");
+        return match text.parse::<i64>() {
+            Ok(i) => AutoCast::Int(i),
+            Err(_) => AutoCast::BigInt(bytes),
+        };
     }
-
-    if bytes[i] == b'.' {
-        i += 1;
-        while i < len && bytes[i].is_ascii_digit() {
-            has_digits = true;
-            i += 1;
-        }
-        if !has_digits {
-            return None;
-        }
-        if i == len {
-            return Some((false, neg));
-        }
-    } else if !has_digits {
-        return None;
-    }
-
-    if bytes[i] == b'e' || bytes[i] == b'E' {
-        i += 1;
-        if i < len && (bytes[i] == b'+' || bytes[i] == b'-') {
-            i += 1;
-        }
-        if i >= len {
-            return None;
-        }
-        while i < len {
-            if !bytes[i].is_ascii_digit() {
-                return None;
+    match digits[n] {
+        b'.' if digits.len() <= 16 => {
+            let fraction_start = n + 1;
+            n = fraction_start;
+            while n < digits.len() {
+                let d = digits[n].wrapping_sub(b'0');
+                if d > 9 {
+                    break;
+                }
+                value = value * 10 + i64::from(d);
+                n += 1;
             }
-            i += 1;
+            if n == digits.len() {
+                if digits.len() == 1 {
+                    return AutoCast::Str(bytes);
+                }
+                // At most 15 digits, so both operands are exactly representable.
+                // IEEE division rounds the decimal to the same f64 as the full parser.
+                let f = value as f64 / POW10[n - fraction_start];
+                return AutoCast::Float(if negative && value != 0 { -f } else { f });
+            }
+            if !matches!(digits[n], b'e' | b'E') {
+                return AutoCast::Str(bytes);
+            }
         }
-        return Some((false, neg));
+        b'.' | b'e' | b'E' => {}
+        _ => return AutoCast::Str(bytes),
     }
-
-    None
-}
-
-#[inline(always)]
-fn parse_int_fast(bytes: &[u8], neg: bool) -> Option<i64> {
-    let start = usize::from(bytes[0] == b'-' || bytes[0] == b'+');
-    let digits = &bytes[start..];
-    if digits.len() <= 18 {
-        let mut acc: i64 = 0;
-        for &d in digits {
-            acc = acc * 10 + i64::from(d - b'0');
-        }
-        return Some(if neg && acc != 0 { -acc } else { acc });
+    match fast_float2::parse::<f64, _>(bytes) {
+        Ok(f) if f.is_finite() => AutoCast::Float(if f == 0.0 { 0.0 } else { f }),
+        _ => AutoCast::Str(bytes),
     }
-    // Check exact i64 fit for 19-digit numbers.
-    let mut acc: i64 = 0;
-    if neg {
-        for &d in digits {
-            acc = acc.checked_mul(10)?.checked_sub(i64::from(d - b'0'))?;
-        }
-    } else {
-        for &d in digits {
-            acc = acc.checked_mul(10)?.checked_add(i64::from(d - b'0'))?;
-        }
-    }
-    Some(acc)
 }
 
 #[inline(always)]
@@ -119,22 +97,7 @@ pub fn autocast_unquoted(bytes: &[u8]) -> AutoCast<'_> {
         return AutoCast::Empty;
     }
     match CAST_LEAD[bytes[0] as usize] {
-        1 => {
-            if let Some((is_int, neg)) = classify_number(bytes) {
-                if is_int {
-                    if let Some(v) = parse_int_fast(bytes, neg) {
-                        return AutoCast::Int(v);
-                    }
-                    return AutoCast::BigInt(bytes);
-                }
-                if let Ok(v) = fast_float2::parse::<f64, _>(bytes)
-                    && v.is_finite()
-                {
-                    return AutoCast::Float(if v == 0.0 { 0.0 } else { v });
-                }
-            }
-            AutoCast::Str(bytes)
-        }
+        1 => cast_number(bytes),
         2 => {
             if bytes == b"true" {
                 AutoCast::Bool(true)
@@ -166,6 +129,45 @@ mod tests {
             autocast_unquoted(b"99999999999999999999"),
             AutoCast::BigInt(b"99999999999999999999")
         );
+        assert_eq!(
+            autocast_unquoted(b"-9223372036854775808"),
+            AutoCast::Int(i64::MIN)
+        );
+        assert_eq!(
+            autocast_unquoted(b"+9223372036854775807"),
+            AutoCast::Int(i64::MAX)
+        );
+        assert_eq!(
+            autocast_unquoted(b"00000000000000000000007"),
+            AutoCast::Int(7)
+        );
+        for text in [
+            "999999999999999.",
+            "-.000000000000001",
+            "1234567890.12345",
+            "0.",
+            "00.00000",
+        ] {
+            assert_eq!(
+                autocast_unquoted(text.as_bytes()),
+                AutoCast::Float(text.parse::<f64>().unwrap())
+            );
+        }
+        for text in [
+            "+",
+            ".",
+            "-.",
+            "2026-01-31",
+            "1.0.3",
+            "1e+",
+            "+inf",
+            "0x1p2",
+        ] {
+            assert_eq!(
+                autocast_unquoted(text.as_bytes()),
+                AutoCast::Str(text.as_bytes())
+            );
+        }
         assert_eq!(autocast_unquoted(b"3.14"), AutoCast::Float(3.14));
         assert_eq!(autocast_unquoted(b".25"), AutoCast::Float(0.25));
         assert_eq!(autocast_unquoted(b"-.5"), AutoCast::Float(-0.5));

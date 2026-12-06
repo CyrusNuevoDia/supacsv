@@ -5,6 +5,8 @@ from __future__ import annotations
 import array
 import builtins as _builtins
 import os
+import sys
+from abc import abstractmethod
 from collections.abc import (
     AsyncIterable,
     AsyncIterator,
@@ -15,7 +17,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from typing import Any, Literal, Protocol, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, Union
 
 _T_co = TypeVar("_T_co", covariant=True)
 
@@ -33,8 +35,14 @@ class RowStream(Iterator[_T_co], Protocol):
     ) -> None: ...
 
 
-class AsyncRowStream(AsyncIterator[_T_co], Protocol):
+class AsyncRowStream(Protocol[_T_co]):
     """Asynchronous streaming row iterator supporting ``await stream.aclose()``."""
+
+    def __aiter__(self) -> AsyncIterator[_T_co]:
+        return self
+
+    @abstractmethod
+    def __anext__(self) -> Awaitable[_T_co]: ...
 
     def aclose(self) -> Awaitable[None]: ...
 
@@ -77,11 +85,17 @@ EncodeCastOption = Union[bool, Sequence[EncodeCastSpec]]
 HeaderOption = Union[bool, Sequence[str]]
 LayoutOption = Literal["rows", "columns"]
 
-ColumnVector = Union[array.array[Any], list[Any]]
+# array.array became subscriptable at runtime in Python 3.12.
+if TYPE_CHECKING or sys.version_info >= (3, 12):
+    _Array = array.array[Any]
+else:
+    _Array = array.array
+
+ColumnVector = Union[_Array, list[Any]]
 ColumnarResult = dict[str, ColumnVector]
 
 EncodeRow = Union[Mapping[str, Any], Sequence[Any]]
-ColumnarInput = Mapping[str, Union[Sequence[Any], array.array[Any], memoryview]]
+ColumnarInput = Mapping[str, Union[Sequence[Any], _Array, memoryview]]
 EncodeInput = Union[Sequence[EncodeRow], ColumnarInput]
 SyncStreamEncodeInput = Union[EncodeInput, Iterable[EncodeRow]]
 AsyncStreamEncodeInput = AsyncIterable[EncodeRow]

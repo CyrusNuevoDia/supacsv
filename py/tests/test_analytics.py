@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import array
 
+import pytest
+
 from supacsv import parse, stream, stringify
 
 
@@ -78,6 +80,14 @@ def test_columnar_layout_types_and_mixed_normalization() -> None:
         assert stringify(cols, newline="\n").startswith(expected_prefix)
 
 
+def test_columnar_float_promotion_keeps_minimum_int64_integer() -> None:
+    for source in ("x\n-9223372036854775808\n1.5", "x\n1.5\n-9223372036854775808"):
+        values = parse(source, layout="columns")["x"]
+        assert isinstance(values, list)
+        minimum = next(value for value in values if value == -(2**63))
+        assert type(minimum) is int
+
+
 def test_columnar_layout_projection_ragged_and_custom_casts() -> None:
     rows = ["id,cut,price,x,y,z"]
     for i in range(1200):
@@ -115,3 +125,71 @@ def test_columnar_layout_projection_ragged_and_custom_casts() -> None:
     # Custom cast list with columnar layout
     custom = parse("a,b\n1,2\n3,4\n", layout="columns", cast=["String", "Number"])
     assert custom == {"a": ["1", "3"], "b": [2, 4]}
+
+
+def test_large_columnar_input_preserves_order_and_promotions() -> None:
+    # Long fields reach the parallel threshold with a small number of Python rows.
+    padding = b"z" * 16_384
+    rows = [
+        b"%d,%s%d,%d.25,%s\r\n" % (i, padding, i, i, b"true" if i % 2 else b"false")
+        for i in range(200)
+    ]
+    data = b"id,label,reading,active\r\n" + b"".join(rows)
+    promoted = data + b"pending,last,003.25,true\r\n0007,tail,1,false"
+    for source in (data, promoted):
+        assert parse(source, layout="columns") == parse(
+            bytearray(source), layout="columns"
+        )
+
+
+def test_large_columnar_input_with_multiline_field_crossing_partitions() -> None:
+    prefix = b"id,text\r\n" + (b"1," + b"x" * 16_384 + b"\r\n") * 8
+    field = b'fragment ""in quotes""\r\n' * 110_000
+    data = prefix + b'2,"' + field + b'"\r\n3,tail'
+    assert parse(data, layout="columns") == parse(bytearray(data), layout="columns")
+
+
+def test_columnar_repeated_strings_with_missing_and_distinct_values() -> None:
+    labels: list[str | None] = [
+        "café",
+        None,
+        "東京",
+        "",
+        "+001",
+        "SI1",
+        "VVS1",
+        "x" * 300,
+    ] * 128
+    labels.extend(f"unique-{i}" for i in range(2200))
+    labels.extend(["東京", "café", "+001", None])
+    prefixes: tuple[list[str], list[str]] = (
+        [],
+        [f"group-{i % 32}" for i in range(512)],
+    )
+    for prefix in prefixes:
+        expected = [*prefix, *labels]
+        data = "\n".join(
+            ["id,label"]
+            + [
+                str(i) if label is None else f"{i},{label}"
+                for i, label in enumerate(expected)
+            ]
+        )
+        assert parse(data, layout="columns")["label"] == expected
+
+
+def test_columnar_skips_multiline_extra_field_and_pads_duplicate_header() -> None:
+    prefix = b"id,tag,tag\r\n1,shadow,first," + b"p" * 48_000 + b"\r\n"
+    ignored = (b"x" * 2048 + b'\xff, ""esc""\r\n') * 1100
+    source = (
+        prefix
+        + b'2,shadow,second,"'
+        + ignored
+        + b'"\r\n3,shadow\r\n4,shadow,\r\n5,shadow,last'
+    )
+    assert parse(source, layout="columns", cast=False) == {
+        "id": ["1", "2", "3", "4", "5"],
+        "tag": ["first", "second", None, "", "last"],
+    }
+    with pytest.raises(UnicodeDecodeError):
+        parse(source + b"\r\n6,shadow,bad\xff", layout="columns", cast=False)

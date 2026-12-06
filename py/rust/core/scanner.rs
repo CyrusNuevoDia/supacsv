@@ -9,12 +9,16 @@ pub enum Control {
 
 pub trait RowSink {
     type Error;
+    fn unclosed_quote(&mut self) {}
+    fn prepare_chunk(&mut self, _data: &[u8]) {}
 
     fn need_header(&self) -> bool;
     fn keep_col(&self, col: usize) -> bool;
     fn max_keep_col(&self) -> Option<usize>;
     fn begin_row(&mut self) -> Result<(), Self::Error>;
     fn cell(&mut self, col: usize, bytes: &[u8], quoted: bool) -> Result<(), Self::Error>;
+    // Only the stdlib reader needs physical lines inside a logical record.
+    fn count_embedded_lines(&mut self, _record: &[u8]) {}
     fn end_row(&mut self, cols_seen: usize) -> Result<Control, Self::Error>;
 }
 
@@ -64,6 +68,7 @@ fn scan_csv_opts<S: RowSink, const KEEP_EMPTY: bool>(
         return Ok(());
     }
 
+    sink.prepare_chunk(data);
     let delim = cfg.delim;
     let nl = cfg.newline;
     let delim_len = delim.len();
@@ -334,6 +339,7 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
             continue;
         }
 
+        let row_start = pos;
         sink.begin_row()?;
         let need_hdr = sink.need_header();
         let mut col = 0usize;
@@ -376,6 +382,7 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
                             }
                         }
                         None => {
+                            sink.unclosed_quote();
                             content_end = len;
                             if has_escaped && keep {
                                 scratch.extend_from_slice(&data[seg_start..len]);
@@ -450,6 +457,9 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
             }
         }
 
+        if KEEP_EMPTY {
+            sink.count_embedded_lines(&data[row_start..pos]);
+        }
         if sink.end_row(col)? == Control::Stop {
             break;
         }
@@ -735,6 +745,34 @@ impl StreamSplitter {
         Ok(())
     }
 
+    /// Try the last physical newline first. Only quoted fields can make it
+    /// part of a record, so the usual path needn't visit every delimiter.
+    fn last_standard_record(&self, delim: u8) -> Option<usize> {
+        let buf = &self.buf;
+        if self.scan_pos != 0 || self.in_quote || !self.at_field_start || buf.len() < 4096 {
+            return None;
+        }
+        // A final CR might be the first byte of a CRLF split between chunks.
+        let complete = buf.strip_suffix(b"\r").unwrap_or(buf);
+        let end = memchr::memrchr2(b'\r', b'\n', complete)? + 1;
+        let mut in_quote = false;
+        let mut escaped = None;
+        for q in memchr::memchr_iter(b'"', &buf[..end]) {
+            if escaped == Some(q) {
+                escaped = None;
+            } else if in_quote {
+                if buf[q + 1] == b'"' {
+                    escaped = Some(q + 1);
+                } else {
+                    in_quote = false;
+                }
+            } else if q == 0 || matches!(buf[q - 1], b'\n' | b'\r') || buf[q - 1] == delim {
+                in_quote = true;
+            }
+        }
+        (!in_quote).then_some(end)
+    }
+
     fn find_complete_end(&mut self) -> usize {
         let buf = &self.buf;
         let len = buf.len();
@@ -747,6 +785,13 @@ impl StreamSplitter {
         let std_nl = self.standard_newline;
         let std_single_delim =
             std_nl && delim_len == 1 && delim0 != b'"' && delim0 != b'\n' && delim0 != b'\r';
+
+        if std_single_delim && let Some(end) = self.last_standard_record(delim0) {
+            self.scan_pos = end;
+            self.in_quote = false;
+            self.at_field_start = true;
+            return end;
+        }
 
         let mut i = self.scan_pos;
         let mut end = 0usize;

@@ -15,6 +15,8 @@ from __future__ import annotations
 import csv as _stdlib_csv
 import io
 import sys
+from _csv import Dialect as _RegisteredDialect
+from _csv import get_dialect as _registered_dialect
 from collections.abc import Iterable, Iterator, Sequence
 from csv import (
     QUOTE_ALL,
@@ -92,40 +94,7 @@ def _is_rfc4180_fast_dialect(resolved: Any) -> bool:
     )
 
 
-def _count_embedded_newlines(row: list[str]) -> int:
-    extra = 0
-    for cell in row:
-        if "\n" in cell or "\r" in cell:
-            extra += cell.count("\n") + cell.count("\r") - cell.count("\r\n")
-    return extra
-
-
-class _FastReader:
-    """Stdlib-compatible CSV reader backed by supacsv's Rust SIMD stream core."""
-
-    __slots__ = ("_stream", "dialect", "line_num")
-
-    def __init__(self, csvfile: io.TextIOBase, resolved_dialect: Any) -> None:
-        self.dialect: Any = resolved_dialect
-        self.line_num: int = 0
-        self._stream: _core.StreamReader = _core.create_stream_reader(
-            csvfile,
-            mode="read",
-            delimiter=resolved_dialect.delimiter,
-            newline="\n",
-            header=False,
-            cast=False,
-            preserve_empty=True,
-            strip_bom=False,
-        )
-
-    def __iter__(self) -> _FastReader:
-        return self
-
-    def __next__(self) -> list[str]:
-        row: list[str] = next(self._stream)
-        self.line_num += 1 + _count_embedded_newlines(row)
-        return row
+_FastReader = _core.CSVReader
 
 
 def reader(
@@ -145,17 +114,83 @@ def reader(
         and _is_rfc4180_fast_dialect(resolved)
         and field_size_limit() >= _DEFAULT_FIELD_SIZE_LIMIT
     ):
-        return _FastReader(csvfile, resolved)
+        if sys.version_info < (3, 11):
+            # A NUL on 3.10 discards the open record and consumes exactly one
+            # source iterator item. Text chunks cannot reconstruct that boundary.
+            return _FastReader(_stdlib_csv.reader(csvfile, dialect=resolved), resolved)
+        stream = _core.create_stream_reader(
+            csvfile,
+            mode="read",
+            delimiter=resolved.delimiter,
+            newline="\n",
+            header=False,
+            cast=False,
+            preserve_empty=True,
+            strip_bom=False,
+        )
+        return _FastReader(stream, resolved)
     return _stdlib_csv.reader(csvfile, dialect=dialect, **fmtparams)
+
+
+class _BoundWriterTarget:
+    __slots__ = ("write",)
+
+    def __init__(self, write: Any) -> None:
+        self.write = write
+
+
+_EXCEL = "excel"
+_STDLIB_WRITER = _stdlib_csv.writer
+_cached_excel: Any = None
+
+
+def _fallback_writerow(write: Any, dialect: Any) -> Any:
+    return _STDLIB_WRITER(_BoundWriterTarget(write), dialect=dialect).writerow
 
 
 def writer(
     csvfile: Any,
-    dialect: str | type[Dialect] | Dialect = "excel",
+    dialect: str | type[Dialect] | Dialect = _EXCEL,
     **fmtparams: Any,
 ) -> Any:
     """Return a writer object responsible for converting data into delimited strings."""
-    return _stdlib_csv.writer(csvfile, dialect=dialect, **fmtparams)
+    global _cached_excel
+    default_file = (
+        dialect is _EXCEL
+        and not fmtparams
+        and (type(csvfile) is io.StringIO or type(csvfile) is io.TextIOWrapper)
+        and _stdlib_csv.writer is _STDLIB_WRITER
+    )
+    if default_file:
+        # Exact file instances can have their write method replaced. Capture
+        # it before looking up the named dialect, in the order _csv uses.
+        write = csvfile.write
+        if not callable(write):
+            return _STDLIB_WRITER(_BoundWriterTarget(write), dialect=dialect)
+        registered = _registered_dialect(_EXCEL)
+        if registered is _cached_excel:
+            return _core.MinimalWriter(write, registered, 44, _fallback_writerow)
+        fallback = _STDLIB_WRITER(_BoundWriterTarget(write), dialect=registered)
+    else:
+        # _csv looks up write before validating the dialect and accepts any callable.
+        write = getattr(csvfile, "write", None)
+        fallback = _stdlib_csv.writer(
+            _BoundWriterTarget(write), dialect=dialect, **fmtparams
+        )
+    resolved = fallback.dialect
+    terminator = resolved.lineterminator
+    if (
+        type(terminator) is str
+        and terminator == "\r\n"
+        and _is_rfc4180_fast_dialect(resolved)
+    ):
+        delimiter = ord(resolved.delimiter)
+        if default_file and delimiter == 44 and type(resolved) is _RegisteredDialect:
+            _cached_excel = resolved
+        return _core.MinimalWriter(
+            write, resolved, delimiter, _fallback_writerow, fallback.writerow
+        )
+    return fallback
 
 
 class DictReader:
@@ -207,18 +242,27 @@ class DictReader:
         # Match stdlib DictReader: skip completely empty rows.
         while row == []:
             row = next(self.reader)
-            self.line_num = self.reader.line_num
 
-        fields = self._fieldnames
+        fields = self.fieldnames
         if fields is None:
             return {}
+        if type(self) is DictReader and type(self.reader) is _FastReader:
+            regular = _core.regular_dict_row(fields, row)
+            if regular is not None:
+                return regular
 
+        d: dict[Any, Any] = dict(zip(fields, row))
+        # A key's __hash__ can replace fieldnames, restkey, or restval.
+        fields = self.fieldnames
+        if fields is None:
+            return d
         lf = len(fields)
         lr = len(row)
-        d: dict[Any, Any] = dict(zip(fields, row))
         if lf < lr:
             d[self.restkey] = row[lf:]
         elif lf > lr:
-            for key in fields[lr:]:
-                d[key] = self.restval
+            fields = self.fieldnames
+            if fields is not None:
+                for key in fields[lr:]:
+                    d[key] = self.restval
         return d
