@@ -1,40 +1,40 @@
 mode,dataset,size_bytes,library,rows_or_bytes,median_ms,mb_per_s,peak_rss_delta_mb
-objects,diamonds.csv,2772143,supacsv,53940,15.07,183.95,22.73
-objects,diamonds.csv,2772143,supacsv.csv,53940,37.442,74.04,37.09
-objects,diamonds.csv,2772143,stdlib csv,53940,70.527,39.31,37.06
-objects,diamonds.csv,2772143,polars,53940,57.728,48.02,49.5
-objects,diamonds.csv,2772143,pandas,53940,157.97,17.55,42.83
-reader,airports.csv,12769904,supacsv,86437,52.439,243.52,80.95
-reader,airports.csv,12769904,supacsv.csv,86437,51.741,246.8,0.14
-reader,airports.csv,12769904,stdlib csv,86437,124.602,102.49,0.02
-reader,airports.csv,12769904,polars,86437,106.965,119.38,116.02
-reader,airports.csv,12769904,pandas,86437,148.965,85.72,144.3
-objects,customers-100000.csv,17317579,supacsv,100000,77.308,224.01,132.41
-objects,customers-100000.csv,17317579,supacsv.csv,100000,113.181,153.01,116.61
-objects,customers-100000.csv,17317579,stdlib csv,100000,255.622,67.75,116.58
-objects,customers-100000.csv,17317579,polars,100000,166.035,104.3,164.94
-objects,customers-100000.csv,17317579,pandas,100000,759.516,22.8,154.66
-stream,customers-1000000.csv,173174809,supacsv,1000000,448.77,385.89,5.27
-stream,customers-1000000.csv,173174809,supacsv.csv,1000001,649.104,266.79,0.02
-stream,customers-1000000.csv,173174809,stdlib csv,1000001,1535.847,112.76,0.02
-stream,customers-1000000.csv,173174809,pandas,1000000,223.318,775.46,205.94
-columns,iot-numeric-dense.csv,19367847,supacsv,200000,10.122,1913.39,61.61
-columns,iot-numeric-dense.csv,19367847,polars,200000,10.052,1926.77,48.53
-columns,iot-numeric-dense.csv,19367847,pyarrow,200000,9.237,2096.67,75.64
-columns,iot-numeric-dense.csv,19367847,pandas,200000,13.564,1427.88,93.67
-columns,customers-1000000.csv,173174809,supacsv,1000000,240.035,721.46,750.7
-columns,customers-1000000.csv,173174809,polars,1000000,29.248,5921.0,414.36
-columns,customers-1000000.csv,173174809,pyarrow,1000000,35.133,4929.16,455.3
-columns,customers-1000000.csv,173174809,pandas,1000000,40.682,4256.77,467.53
-encode,diamonds.csv,2772143,supacsv,2826082,7.741,358.09,2.77
-encode,diamonds.csv,2772143,supacsv.csv,2502424,7.709,359.59,6.64
-encode,diamonds.csv,2772143,stdlib csv,2502424,28.49,97.3,6.69
-encode,diamonds.csv,2772143,polars,2571905,4.275,648.43,12.86
-encode,diamonds.csv,2772143,pyarrow,2772143,19.683,140.84,8.16
-encode,diamonds.csv,2772143,pandas,2571905,108.208,25.62,11.25
-encode,customers-100000.csv,17317579,supacsv,19417882,18.141,954.63,37.11
-encode,customers-100000.csv,17317579,supacsv.csv,17317579,18.478,937.21,36.66
-encode,customers-100000.csv,17317579,stdlib csv,17317579,183.569,94.34,36.53
-encode,customers-100000.csv,17317579,polars,17217578,7.118,2432.96,29.88
-encode,customers-100000.csv,17317579,pyarrow,19151436,20.323,852.13,51.98
-encode,customers-100000.csv,17317579,pandas,17217578,239.736,72.24,24.64
+objects,diamonds.csv,2772143,supacsv,53940,17.696,156.65,22.67
+objects,diamonds.csv,2772143,supacsv.csv,53940,34.314,80.79,36.75
+objects,diamonds.csv,2772143,stdlib csv,53940,81.906,33.85,36.73
+objects,diamonds.csv,2772143,polars,53940,67.408,41.12,50.11
+objects,diamonds.csv,2772143,pandas,53940,158.183,17.52,42.61
+reader,airports.csv,12769904,supacsv,86437,52.192,244.67,82.94
+reader,airports.csv,12769904,supacsv.csv,86437,49.223,259.43,0.06
+reader,airports.csv,12769904,stdlib csv,86437,124.96,102.19,0.02
+reader,airports.csv,12769904,polars,86437,108.194,118.03,116.52
+reader,airports.csv,12769904,pandas,86437,152.12,83.95,151.86
+objects,customers-100000.csv,17317579,supacsv,100000,74.74,231.71,132.02
+objects,customers-100000.csv,17317579,supacsv.csv,100000,112.499,153.94,116.36
+objects,customers-100000.csv,17317579,stdlib csv,100000,252.733,68.52,116.39
+objects,customers-100000.csv,17317579,polars,100000,171.258,101.12,165.8
+objects,customers-100000.csv,17317579,pandas,100000,776.421,22.3,155.09
+stream,customers-1000000.csv,173174809,supacsv,1000000,451.476,383.57,4.92
+stream,customers-1000000.csv,173174809,supacsv.csv,1000001,670.427,258.31,0.0
+stream,customers-1000000.csv,173174809,stdlib csv,1000001,1569.811,110.32,0.02
+stream,customers-1000000.csv,173174809,pandas,1000000,233.385,742.01,231.88
+columns,iot-numeric-dense.csv,19367847,supacsv,200000,9.785,1979.25,59.75
+columns,iot-numeric-dense.csv,19367847,polars,200000,10.013,1934.32,48.75
+columns,iot-numeric-dense.csv,19367847,pyarrow,200000,9.518,2034.9,75.72
+columns,iot-numeric-dense.csv,19367847,pandas,200000,17.084,1133.68,94.33
+columns,customers-1000000.csv,173174809,supacsv,1000000,241.143,718.14,751.25
+columns,customers-1000000.csv,173174809,polars,1000000,31.463,5504.0,400.7
+columns,customers-1000000.csv,173174809,pyarrow,1000000,36.178,4786.74,453.8
+columns,customers-1000000.csv,173174809,pandas,1000000,45.887,3773.91,467.06
+encode,diamonds.csv,2772143,supacsv,2826082,7.95,348.68,2.78
+encode,diamonds.csv,2772143,supacsv.csv,2502424,8.408,329.69,6.62
+encode,diamonds.csv,2772143,stdlib csv,2502424,44.418,62.41,6.58
+encode,diamonds.csv,2772143,polars,2571905,4.343,638.26,13.09
+encode,diamonds.csv,2772143,pyarrow,2772143,19.955,138.92,9.09
+encode,diamonds.csv,2772143,pandas,2571905,107.538,25.78,10.67
+encode,customers-100000.csv,17317579,supacsv,19417882,18.754,923.39,37.11
+encode,customers-100000.csv,17317579,supacsv.csv,17317579,10.657,1625.03,34.86
+encode,customers-100000.csv,17317579,stdlib csv,17317579,183.707,94.27,36.59
+encode,customers-100000.csv,17317579,polars,17217578,7.553,2292.81,26.94
+encode,customers-100000.csv,17317579,pyarrow,19151436,20.962,826.16,53.67
+encode,customers-100000.csv,17317579,pandas,17217578,238.35,72.66,23.91
