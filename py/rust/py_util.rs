@@ -170,7 +170,7 @@ unsafe fn new_field_str_impl<const COMPACT_ASCII: bool>(
 fn type_tag(ty: *mut ffi::PyTypeObject, minor: u8) -> u32 {
     // Only classic CPython has a two-word base object header on these minors.
     // This also keeps the private constructor from enabling free-threaded builds.
-    if !(12..=14).contains(&minor)
+    if !(12..=15).contains(&minor)
         || std::mem::size_of::<ffi::PyObject>() != 2 * std::mem::size_of::<usize>()
         || (minor == 12
             && unsafe { ffi::PyType_GetFlags(ty) } & ffi::Py_TPFLAGS_VALID_VERSION_TAG == 0)

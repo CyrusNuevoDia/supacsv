@@ -198,7 +198,7 @@ def _configured_writer(
 
 
 _stdlib_dict_to_list: Any = vars(_stdlib_csv.DictWriter).get("_dict_to_list")
-_stdlib_dict_writerow = vars(_stdlib_csv.DictWriter).get("writerow")
+_stdlib_dict_writerow: Any = vars(_stdlib_csv.DictWriter).get("writerow")
 if (
     type(_stdlib_dict_to_list) is not FunctionType
     or type(_stdlib_dict_writerow) is not FunctionType
@@ -247,7 +247,13 @@ class DictWriter(_stdlib_csv.DictWriter):  # type: ignore[type-arg]
             self.writer = _configured_writer(f, (dialect,), kwds, dict_rows=True)
         else:
             super().__init__(
-                f, fieldnames, restval, cast(Any, extrasaction), dialect, *args, **kwds
+                f,
+                fieldnames,
+                restval,
+                extrasaction,  # pyright: ignore[reportArgumentType]
+                dialect,
+                *args,
+                **kwds,
             )
 
     def writerow(self, rowdict: Any) -> Any:
@@ -333,16 +339,16 @@ def _finish_dict_row(owner: DictReader, row: Any) -> dict[Any, Any]:
     # On trailing blanks stdlib leaves line_num at the first blank.
     while row == []:
         row = next(owner.reader)
-    fields: Any = owner.fieldnames
+    fields = cast(Any, owner.fieldnames)
     result = dict(zip(fields, row))
     # A key callback can replace any of these attributes while building result.
-    fields = owner.fieldnames
+    fields = cast(Any, owner.fieldnames)
     lf = len(fields)
     lr = len(row)
     if lf < lr:
         result[owner.restkey] = row[lf:]
     elif lf > lr:
-        fields = owner.fieldnames
+        fields = cast(Any, owner.fieldnames)
         for key in fields[lr:]:
             result[key] = owner.restval
     return result
@@ -362,7 +368,7 @@ _dict_reader_next = _core.DictReaderMethods(
     vars(_stdlib_csv.DictReader)["fieldnames"],
     sys.version_info.minor
     if sys.implementation.name == "cpython"
-    and (3, 12) <= sys.version_info[:2] <= (3, 14)
+    and (3, 12) <= sys.version_info[:2] <= (3, 15)
     and "t" not in getattr(sys, "abiflags", "")
     else 0,
 ).next

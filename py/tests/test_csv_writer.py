@@ -183,7 +183,7 @@ def test_writer_quotes_special_bytes_at_word_boundaries(delimiter: str) -> None:
     for size in (1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65):
         for at in {0, size // 2, size - 1}:
             for mark in (delimiter, '"', "\r", "\n"):
-                row = ["z" * rng.randrange(1, 33) for _ in range(6)]
+                row: list[str] = ["z" * rng.randrange(1, 33) for _ in range(6)]
                 row[rng.randrange(len(row))] = "z" * at + mark + "z" * (size - at - 1)
                 rows.append(row)
     csv.writer(actual, delimiter=delimiter).writerows(rows)
@@ -494,7 +494,7 @@ def test_dict_writer_uses_mapping_callbacks_in_order(action: str) -> None:
                 events.append("keys")
                 return super().keys()
 
-            def get(self, key: str, default: Any = None) -> Any:
+            def get(self, key: Any, default: Any = None) -> Any:
                 events.append(("get", key, default))
                 if key == "first":
                     writer.restval = "after"

@@ -21,11 +21,15 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Programming Language :: Rust",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: Text Processing",
 ]
 dependencies = []
+
+[project.optional-dependencies]
+compat = ["frozendict>=2.4; python_version < '3.15'"]
 
 [project.urls]
 Homepage = "https://github.com/knrz/CSV.js"
@@ -35,11 +39,12 @@ Issues = "https://github.com/knrz/CSV.js/issues"
 [dependency-groups]
 dev = [
     "maturin>=1.7,<2.0",
-    "mypy>=1.14",
     "pyright>=1.1.390",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
+    "pytest-xdist",
     "ruff>=0.12",
+    "ty",
 ]
 
 [tool.maturin]
@@ -75,11 +80,6 @@ indent-style = "space"
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-
-[tool.mypy]
-python_version = "3.10"
-strict = true
-files = ["src", "tests"]
 
 [tool.pyright]
 pythonVersion = "3.10"

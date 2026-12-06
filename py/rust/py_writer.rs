@@ -734,7 +734,7 @@ impl MinimalWriter {
         let minor = *MINOR.get_or_init(|| write.py().version_info().minor);
         Self {
             legacy_nul: minor < 11,
-            ascii_flags: (10..=14).contains(&minor)
+            ascii_flags: (10..=15).contains(&minor)
                 && cfg!(all(
                     target_endian = "little",
                     any(target_arch = "x86_64", target_arch = "aarch64")

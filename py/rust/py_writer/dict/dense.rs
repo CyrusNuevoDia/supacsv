@@ -1,7 +1,7 @@
 use pyo3::{Python, ffi};
 use std::sync::OnceLock;
 
-// CPython 3.12–3.14, Include/internal/pycore_dict.h. The indices start
+// CPython 3.12–3.15, Include/internal/pycore_dict.h. The indices start
 // immediately after this header. DK_UNICODE_ENTRIES skips their byte count.
 #[repr(C)]
 struct Keys {
@@ -25,7 +25,7 @@ pub(in crate::py_writer) fn supported(py: Python<'_>) -> bool {
     *SUPPORTED.get_or_init(|| {
         cfg!(all(target_endian = "little", target_pointer_width = "64"))
             && size_of::<ffi::PyObject>() == 2 * size_of::<usize>()
-            && (12..=14).contains(&py.version_info().minor)
+            && (12..=15).contains(&py.version_info().minor)
     })
 }
 

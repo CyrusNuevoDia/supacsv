@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 import supacsv
+from supacsv import csv as scsv
 
 PY_ROOT = Path(__file__).resolve().parents[1]
 
@@ -48,7 +49,40 @@ def test_python_310_ast_syntax_and_stdlib_compatibility() -> None:
                                 assert alias.name not in forbidden_typing_attrs
 
 
-def test_top_level_dropin_exports_match_stdlib_csv() -> None:
+def test_csv_submodule_exports_match_stdlib_csv() -> None:
     for name in stdlib_csv.__all__:
+        assert hasattr(scsv, name), f"supacsv.csv missing export {name}"
+
+
+def test_top_level_exports_high_level_api_only() -> None:
+    expected_top_level = (
+        "__version__",
+        "csv",
+        "detect_delimiter",
+        "detect_newline",
+        "dump",
+        "dumps",
+        "load",
+        "loads",
+        "stream",
+    )
+    for name in expected_top_level:
         assert hasattr(supacsv, name), f"supacsv missing top-level export {name}"
-        assert hasattr(supacsv.csv, name), f"supacsv.csv missing export {name}"
+
+    for stdlib_only in (
+        "reader",
+        "writer",
+        "DictReader",
+        "DictWriter",
+        "Dialect",
+        "Sniffer",
+        "Error",
+        "excel",
+        "excel_tab",
+        "unix_dialect",
+        "QUOTE_MINIMAL",
+        "field_size_limit",
+    ):
+        assert not hasattr(supacsv, stdlib_only), (
+            f"supacsv should not re-export stdlib csv symbol {stdlib_only} at top level"
+        )
