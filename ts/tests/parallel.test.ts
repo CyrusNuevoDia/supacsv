@@ -40,7 +40,6 @@ describe("supacsv/parallel/threads", () => {
 
     const packed = (await parallelParse(csv, {
       layout: "columns",
-      packed: true,
     })) as ParallelColumnarResult;
 
     const expected = coreParse(csv, { layout: "columns" }) as Record<string, unknown>;
@@ -70,15 +69,6 @@ describe("supacsv/parallel/threads", () => {
     expect(activeCol.get(3)).toBeUndefined();
     expect(activeCol.toArray()).toEqual(expected.active as boolean[]);
     expect([...activeCol]).toEqual(expected.active as boolean[]);
-
-    // Default (packed: false) returns plain arrays matching coreParse
-    const unpacked = (await parallelParse(csv, {
-      layout: "columns",
-    })) as ParallelColumnarResult;
-    expect(Array.isArray(unpacked.name)).toBe(true);
-    expect(unpacked.name).toEqual(expected.name as string[]);
-    expect(Array.isArray(unpacked.active)).toBe(true);
-    expect(unpacked.active).toEqual(expected.active as boolean[]);
   });
 
   test("bulk string decoding keeps cell boundaries across malformed and multibyte UTF-8", () => {
@@ -107,10 +97,9 @@ describe("supacsv/parallel/threads", () => {
     try {
       const expected = coreParse(payload, { layout: "columns" }) as Record<string, unknown>;
 
-      // 1. File-backed parallel parse (packed: true)
+      // 1. File-backed parallel parse
       const fromFile = (await parallelParse(tmpFile, {
         layout: "columns",
-        packed: true,
         workers: 4,
       })) as ParallelColumnarResult;
 
@@ -135,7 +124,7 @@ describe("supacsv/parallel/threads", () => {
       expect((fromFile.city as StringColumn).toArray()).toEqual(expected.city as string[]);
       expect((fromFile.note as StringColumn).toArray()).toEqual(expected.note as string[]);
 
-      // 2. SharedArrayBuffer zero-copy parse with default packed: false & column projection
+      // 2. SharedArrayBuffer zero-copy parse with column projection
       const sab = new SharedArrayBuffer(payload.byteLength);
       new Uint8Array(sab).set(payload);
 
@@ -149,10 +138,10 @@ describe("supacsv/parallel/threads", () => {
       expect(Array.from(projected.score as Float64Array)).toEqual(
         Array.from(expected.score as Float64Array)
       );
-      expect(Array.isArray(projected.active)).toBe(true);
-      expect(projected.active as boolean[]).toEqual(expected.active as boolean[]);
-      expect(Array.isArray(projected.city)).toBe(true);
-      expect(projected.city as string[]).toEqual(expected.city as string[]);
+      expect(projected.active).toBeInstanceOf(BooleanColumn);
+      expect((projected.active as BooleanColumn).toArray()).toEqual(expected.active as boolean[]);
+      expect(projected.city).toBeInstanceOf(StringColumn);
+      expect((projected.city as StringColumn).toArray()).toEqual(expected.city as string[]);
     } finally {
       fs.rmSync(tmpFile, { force: true });
     }
@@ -168,7 +157,7 @@ describe("supacsv/parallel/threads", () => {
 
     try {
       const result = (await parallelParse(file, {
-        layout: "columns", packed: true, workers: 2,
+        layout: "columns", workers: 2,
       })) as ParallelColumnarResult;
       expect(Array.from(result.id as Float64Array)).toEqual([1, 2]);
       expect((result.text as StringColumn).toArray()).toEqual([padding + '"edge', tail]);
@@ -189,27 +178,28 @@ describe("supacsv/parallel/threads", () => {
     const nextRow = payload.indexOf(10, payload.indexOf(10) + 1) + 1;
     const options = { layout: "columns", columns: ["id", "name", "active"] } as const;
     const pending = Promise.all([
-      parallelParse(view, { ...options, packed: true }),
+      parallelParse(view, options),
       parallelParse(payload.subarray(nextRow), {
-        ...options, packed: false, header: ["id", "name", "score", "active", "city", "note"],
+        ...options, header: ["id", "name", "score", "active", "city", "note"],
       }),
     ]);
     view.fill(0);
-    const [packed, plain] = await pending as [ParallelColumnarResult, ParallelColumnarResult];
+    const [first, second] = await pending as [ParallelColumnarResult, ParallelColumnarResult];
     await terminateWorkers();
 
-    const packedIds = packed.id as Float64Array;
-    const plainIds = plain.id as Float64Array;
-    expect(packedIds).toHaveLength(rows);
-    expect(plainIds).toHaveLength(rows - 1);
-    expect(packedIds.every((id, i) => id === i + 1)).toBe(true);
-    expect(plainIds.every((id, i) => id === i + 2)).toBe(true);
-    expect((packed.name as StringColumn).get(0)).toBe("user_0");
-    expect((packed.name as StringColumn).get(rows - 1)).toBe(`user_${rows - 1}`);
-    expect((packed.active as BooleanColumn).get(rows - 1)).toBe(false);
-    expect(Array.isArray(plain.name)).toBe(true);
-    expect((plain.name as string[])[0]).toBe("user_1");
-    expect((plain.active as boolean[])[0]).toBe(false);
+    const firstIds = first.id as Float64Array;
+    const secondIds = second.id as Float64Array;
+    expect(firstIds).toHaveLength(rows);
+    expect(secondIds).toHaveLength(rows - 1);
+    expect(firstIds.every((id, i) => id === i + 1)).toBe(true);
+    expect(secondIds.every((id, i) => id === i + 2)).toBe(true);
+    expect((first.name as StringColumn).get(0)).toBe("user_0");
+    expect((first.name as StringColumn).get(rows - 1)).toBe(`user_${rows - 1}`);
+    expect((first.active as BooleanColumn).get(rows - 1)).toBe(false);
+    expect(second.name).toBeInstanceOf(StringColumn);
+    expect((second.name as StringColumn).get(0)).toBe("user_1");
+    expect(second.active).toBeInstanceOf(BooleanColumn);
+    expect((second.active as BooleanColumn).get(0)).toBe(false);
   });
 
   test("ordinary byte input is snapshotted across long quoted fields and late type changes", async () => {
@@ -235,32 +225,23 @@ describe("supacsv/parallel/threads", () => {
     }
     const csv = lines.join("\r\n");
 
-    for (const packed of [true, false]) {
-      const input = encoder.encode(csv);
-      const pending = parallelParse(input, { layout: "columns", packed });
-      input.fill(0x21);
-      const result = (await pending) as ParallelColumnarResult;
+    const input = encoder.encode(csv);
+    const pending = parallelParse(input, { layout: "columns" });
+    input.fill(0x21);
+    const result = (await pending) as ParallelColumnarResult;
 
-      for (const key of ["name", "note", "score", "active"] as const) {
-        const column = result[key]!;
-        if (packed) {
-          expect(column).toBeInstanceOf(StringColumn);
-          expect((column as StringColumn).toArray()).toEqual(expected[key]);
-        } else {
-          expect(Array.isArray(column)).toBe(true);
-          expect(column).toEqual(expected[key]);
-        }
-      }
-      if (packed) {
-        const notes = result.note as StringColumn;
-        for (const chunk of notes.chunks) {
-          const last = chunk.startRow + chunk.length - 1;
-          expect(notes.get(chunk.startRow)).toBe(expected.note[chunk.startRow]!);
-          expect(notes.getBytes(last)).toEqual(encoder.encode(expected.note[last]!));
-        }
-        expect(notes.getBytes(73)).toEqual(encoder.encode(expected.note[73]!));
-      }
+    for (const key of ["name", "note", "score", "active"] as const) {
+      const column = result[key]!;
+      expect(column).toBeInstanceOf(StringColumn);
+      expect((column as StringColumn).toArray()).toEqual(expected[key]);
     }
+    const notes = result.note as StringColumn;
+    for (const chunk of notes.chunks) {
+      const last = chunk.startRow + chunk.length - 1;
+      expect(notes.get(chunk.startRow)).toBe(expected.note[chunk.startRow]!);
+      expect(notes.getBytes(last)).toEqual(encoder.encode(expected.note[last]!));
+    }
+    expect(notes.getBytes(73)).toEqual(encoder.encode(expected.note[73]!));
   });
 
   test("parallel bytes() and stream.bytes() match core bytes() byte-for-byte", async () => {
@@ -289,18 +270,13 @@ describe("supacsv/parallel/threads", () => {
     expect(coreCols.flag).toEqual([true, false, true]);
     expect(coreCols.mixedFlag).toEqual(["true", "false", "maybe"]);
 
-    const parCols = (await parallelParse(csv, { layout: "columns", packed: true })) as ParallelColumnarResult;
+    const parCols = (await parallelParse(csv, { layout: "columns" })) as ParallelColumnarResult;
     expect(parCols.phone).toBeInstanceOf(StringColumn);
     expect((parCols.phone as StringColumn).toArray()).toEqual(["555-0100", "5550101", "555-0102"]);
     expect(parCols.flag).toBeInstanceOf(BooleanColumn);
     expect((parCols.flag as BooleanColumn).toArray()).toEqual([true, false, true]);
     expect(parCols.mixedFlag).toBeInstanceOf(StringColumn);
     expect((parCols.mixedFlag as StringColumn).toArray()).toEqual(["true", "false", "maybe"]);
-
-    const parDefault = (await parallelParse(csv, { layout: "columns" })) as ParallelColumnarResult;
-    expect(parDefault.phone).toEqual(["555-0100", "5550101", "555-0102"]);
-    expect(parDefault.flag).toEqual([true, false, true]);
-    expect(parDefault.mixedFlag).toEqual(["true", "false", "maybe"]);
 
     // Cross-slice bool -> string demotion across workers (> 1MB explicit workers: 2)
     const rowCount = 40_000;
@@ -314,7 +290,6 @@ describe("supacsv/parallel/threads", () => {
     const bigExpected = coreParse(bigMixed, { layout: "columns" }) as Record<string, unknown>;
     const bigPacked = (await parallelParse(bigMixed, {
       layout: "columns",
-      packed: true,
       workers: 2,
     })) as ParallelColumnarResult;
     expect(bigPacked.flag).toBeInstanceOf(StringColumn);
@@ -325,7 +300,6 @@ describe("supacsv/parallel/threads", () => {
     );
     const clientPacked = (await clientParse(csv, {
       layout: "columns",
-      packed: true,
       worker: false,
     })) as unknown as ParallelColumnarResult;
     expect(clientPacked.phone).toBeInstanceOf(ClientStrCol);
@@ -356,50 +330,41 @@ describe("supacsv/parallel/threads", () => {
     const payload = new TextEncoder().encode(lines.join("\r\n") + "\r\n");
     const expected = coreParse(payload, { layout: "columns" }) as Record<string, unknown>;
 
-    for (const packed of [true, false]) {
-      const actual = (await parallelParse(payload, {
-        layout: "columns",
-        packed,
-        workers: 2,
-      })) as ParallelColumnarResult;
+    const actual = (await parallelParse(payload, {
+      layout: "columns",
+      workers: 2,
+    })) as ParallelColumnarResult;
 
-      expect(Array.from(actual.id as Float64Array)).toEqual(Array.from(expected.id as Float64Array));
-      expect(Array.from(actual.negZero as Float64Array)).toEqual(
-        Array.from(expected.negZero as Float64Array)
-      );
-      expect(Array.from(actual.sci as Float64Array)).toEqual(
-        Array.from(expected.sci as Float64Array)
-      );
-      expect(Object.is((actual.negZero as Float64Array)[0], 0)).toBe(true);
+    expect(Array.from(actual.id as Float64Array)).toEqual(Array.from(expected.id as Float64Array));
+    expect(Array.from(actual.negZero as Float64Array)).toEqual(
+      Array.from(expected.negZero as Float64Array)
+    );
+    expect(Array.from(actual.sci as Float64Array)).toEqual(
+      Array.from(expected.sci as Float64Array)
+    );
+    expect(Object.is((actual.negZero as Float64Array)[0], 0)).toBe(true);
 
-      const bigArr = packed ? (actual.bigInt as StringColumn).toArray() : (actual.bigInt as string[]);
-      expect(bigArr).toEqual(expected.bigInt as string[]);
+    expect(actual.bigInt).toBeInstanceOf(StringColumn);
+    expect((actual.bigInt as StringColumn).toArray()).toEqual(expected.bigInt as string[]);
 
-      const bA = packed ? (actual.boolA as BooleanColumn).toArray() : (actual.boolA as boolean[]);
-      const bB = packed ? (actual.boolB as BooleanColumn).toArray() : (actual.boolB as boolean[]);
-      expect(bA).toEqual(expected.boolA as boolean[]);
-      expect(bB).toEqual(expected.boolB as boolean[]);
+    expect(actual.boolA).toBeInstanceOf(BooleanColumn);
+    expect(actual.boolB).toBeInstanceOf(BooleanColumn);
+    expect((actual.boolA as BooleanColumn).toArray()).toEqual(expected.boolA as boolean[]);
+    expect((actual.boolB as BooleanColumn).toArray()).toEqual(expected.boolB as boolean[]);
 
-      if (packed) {
-        expect((actual.boolA as BooleanColumn).get(7)).toBe((expected.boolA as boolean[])[7]);
-        expect((actual.boolA as BooleanColumn).get(8)).toBe((expected.boolA as boolean[])[8]);
-        expect((actual.boolA as BooleanColumn).get(5999)).toBe((expected.boolA as boolean[])[5999]);
-        expect([...(actual.boolB as BooleanColumn)]).toEqual(expected.boolB as boolean[]);
-      }
+    expect((actual.boolA as BooleanColumn).get(7)).toBe((expected.boolA as boolean[])[7]);
+    expect((actual.boolA as BooleanColumn).get(8)).toBe((expected.boolA as boolean[])[8]);
+    expect((actual.boolA as BooleanColumn).get(5999)).toBe((expected.boolA as boolean[])[5999]);
+    expect([...(actual.boolB as BooleanColumn)]).toEqual(expected.boolB as boolean[]);
 
-      const qArr = packed ? (actual.quoted as StringColumn).toArray() : (actual.quoted as string[]);
-      expect(qArr).toEqual(expected.quoted as string[]);
+    expect(actual.quoted).toBeInstanceOf(StringColumn);
+    expect((actual.quoted as StringColumn).toArray()).toEqual(expected.quoted as string[]);
 
-      const dbArr = packed
-        ? (actual.demoteBool as StringColumn).toArray()
-        : (actual.demoteBool as string[]);
-      expect(dbArr).toEqual(expected.demoteBool as string[]);
+    expect(actual.demoteBool).toBeInstanceOf(StringColumn);
+    expect((actual.demoteBool as StringColumn).toArray()).toEqual(expected.demoteBool as string[]);
 
-      const dnArr = packed
-        ? (actual.demoteNum as StringColumn).toArray()
-        : (actual.demoteNum as string[]);
-      expect(dnArr).toEqual(expected.demoteNum as string[]);
-    }
+    expect(actual.demoteNum).toBeInstanceOf(StringColumn);
+    expect((actual.demoteNum as StringColumn).toArray()).toEqual(expected.demoteNum as string[]);
   });
 
   test("WASM packChunk parity for TSV, escaped quotes, high-precision/scientific floats, unsafe ints, and Infinity", async () => {
@@ -424,7 +389,6 @@ describe("supacsv/parallel/threads", () => {
 
     const actual = (await parallelParse(payload, {
       layout: "columns",
-      packed: true,
       workers: 2,
     })) as ParallelColumnarResult;
 
@@ -445,7 +409,6 @@ describe("supacsv/parallel/threads", () => {
     // Also test column projection on the same TSV payload
     const proj = (await parallelParse(payload, {
       layout: "columns",
-      packed: true,
       columns: ["lat", "quotedEsc", "missingCol"],
       workers: 2,
     })) as ParallelColumnarResult;
@@ -471,8 +434,8 @@ describe("supacsv/parallel/threads", () => {
     const expected = coreParse(payload, { layout: "columns" }) as Record<string, unknown>;
 
     const [r1, r2] = (await Promise.all([
-      parallelParse(payload, { layout: "columns", packed: true, workers: 2 }),
-      parallelParse(payload.slice(), { layout: "columns", packed: true, workers: 2 }),
+      parallelParse(payload, { layout: "columns", workers: 2 }),
+      parallelParse(payload.slice(), { layout: "columns", workers: 2 }),
     ])) as [ParallelColumnarResult, ParallelColumnarResult];
 
     expect(Object.keys(r1)).toHaveLength(colCount);
@@ -503,7 +466,6 @@ describe("supacsv/parallel/threads", () => {
     const expPure = coreParse(pureNumeric, { layout: "columns" }) as Record<string, unknown>;
     const actPure = (await parallelParse(pureNumeric, {
       layout: "columns",
-      packed: true,
       workers: 2,
     })) as ParallelColumnarResult;
     expect(actPure.a).toBeInstanceOf(Float64Array);
@@ -517,7 +479,6 @@ describe("supacsv/parallel/threads", () => {
     const expDem = coreParse(withDemotion, { layout: "columns" }) as Record<string, unknown>;
     const actDem = (await parallelParse(withDemotion, {
       layout: "columns",
-      packed: true,
       workers: 2,
     })) as ParallelColumnarResult;
     expect(actDem.a).toBeInstanceOf(Float64Array);
@@ -532,7 +493,7 @@ describe("supacsv/parallel/threads", () => {
       new TextEncoder().encode("a,b\n" + (n + "," + (n + 1) + "\n").repeat(rows));
     const parse = (n: number) => {
       const bytes = encode(n);
-      const pending = parallelParse(bytes, { layout: "columns", packed: true });
+      const pending = parallelParse(bytes, { layout: "columns" });
       bytes.fill(0);
       return pending as Promise<ParallelColumnarResult>;
     };
@@ -552,7 +513,6 @@ describe("supacsv/parallel/threads", () => {
     const payload = new TextEncoder().encode("c0,c1,c2,c3,c4,c5,c6,c7\n" + chunk.repeat(262) + "1,2.5,-3,4,5.25,-6,7,8\n".repeat(200));
     const act = (await parallelParse(payload, {
       layout: "columns",
-      packed: true,
       workers: 4,
     })) as ParallelColumnarResult;
     expect((act.c0 as Float64Array).length).toBe(rowCount);

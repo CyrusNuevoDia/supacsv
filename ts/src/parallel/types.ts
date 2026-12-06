@@ -34,12 +34,6 @@ export interface ParallelParseOptions extends CSVOptions {
    * - `number > 1`: uses up to that many worker threads.
    */
   workers?: "auto" | boolean | number;
-  /**
-   * Column representation in `layout: "columns"`:
-   * - `false` (default): plain JS arrays (`Float64Array` for numeric, `boolean[]` for booleans, `string[]` for strings/mixed).
-   * - `true`: zero-copy packed column objects (`Float64Array`, `BooleanColumn` bitset, `StringColumn` UTF-8 bytes + offsets).
-   */
-  packed?: boolean;
   /** Idle timeout (ms) before worker threads are automatically terminated. Default: 10000. */
   idleTimeoutMs?: number;
   /** Optional AbortSignal to cancel in-flight parallel work. */

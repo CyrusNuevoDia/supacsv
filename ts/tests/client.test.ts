@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { bytes as encodeBytes, parse, stream, stringify, terminateWorker } from "../src/client";
+import {
+  BooleanColumn,
+  bytes as encodeBytes,
+  parse,
+  stream,
+  StringColumn,
+  stringify,
+  terminateWorker,
+} from "../src/client";
 import * as CSV from "../src/index";
 
 const WORKER_URL = new URL("../src/client/worker.ts", import.meta.url);
@@ -23,6 +31,20 @@ function generateLargeCSV(targetBytes: number): string {
   const row = "1001,Alice Example,alice@example.com,98.5,true\n";
   const count = Math.ceil((targetBytes - header.length) / row.length);
   return header + row.repeat(count);
+}
+
+function unpackColumn(col: unknown): unknown {
+  return col instanceof StringColumn || col instanceof BooleanColumn ? col.toArray() : col;
+}
+
+function unpackColumns(cols: unknown): unknown {
+  if (Array.isArray(cols)) return cols.map(unpackColumn);
+  if (cols && typeof cols === "object") {
+    return Object.fromEntries(
+      Object.entries(cols as Record<string, unknown>).map(([k, v]) => [k, unpackColumn(v)])
+    );
+  }
+  return cols;
 }
 
 afterEach(() => {
@@ -52,7 +74,7 @@ describe("client parse & stream inputs", () => {
     const actual = await parse(new Blob([bytes]), options);
     const expected = CSV.parse(bytes, options);
     expect(actual.length).toBe(expected.length);
-    expect(actual).toEqual(expected);
+    expect(layout === "columns" ? unpackColumns(actual) : actual).toEqual(expected);
   });
 
   test("detects delimiters in bytes when UTF-8 spans the detection window", async () => {
@@ -548,20 +570,23 @@ describe("multi-worker File.slice() pool", () => {
       layout: "columns",
       worker: "auto",
       workerUrl: WORKER_URL,
-    })) as unknown as Record<string, Float64Array | unknown[]>;
+    })) as unknown as Record<string, Float64Array | StringColumn | BooleanColumn | unknown[]>;
 
     // `id` is pure numeric across all slices -> stays Float64Array
     expect(actual.id).toBeInstanceOf(Float64Array);
     expect(actual.id!.length).toBe(expected.id!.length);
-    expect(actual.id![0]).toBe(expected.id![0]);
-    expect(actual.id![actual.id!.length - 1]).toBe(expected.id![expected.id!.length - 1]);
+    expect((actual.id as Float64Array)[0]).toBe((expected.id as Float64Array)[0]);
+    expect((actual.id as Float64Array)[actual.id!.length - 1]).toBe(
+      (expected.id as Float64Array)[expected.id!.length - 1]
+    );
 
-    // `score` is numeric in early slices and has "N/A" near EOF -> promoted cleanly to Array
-    expect(Array.isArray(actual.score)).toBe(true);
-    expect(actual.score!.length).toBe(expected.score!.length);
-    expect(actual.score![0]).toBe(expected.score![0]);
-    expect(actual.score![actual.score!.length - 1]).toBe(
-      expected.score![expected.score!.length - 1]
+    // `score` is numeric in early slices and has "N/A" near EOF -> packed StringColumn
+    expect(actual.score).toBeInstanceOf(StringColumn);
+    const actualScore = actual.score as StringColumn;
+    expect(actualScore.length).toBe(expected.score!.length);
+    expect(actualScore.get(0)).toBe((expected.score as string[])[0]);
+    expect(actualScore.get(actualScore.length - 1)).toBe(
+      (expected.score as string[])[expected.score!.length - 1]
     );
 
     // Column projection with layout: "columns"
@@ -578,12 +603,13 @@ describe("multi-worker File.slice() pool", () => {
       columns: ["id", "notes"],
       worker: "auto",
       workerUrl: WORKER_URL,
-    })) as unknown as Record<string, Float64Array | unknown[]>;
+    })) as unknown as Record<string, Float64Array | StringColumn | BooleanColumn | unknown[]>;
     expect(Object.keys(actualProj)).toEqual(["id", "notes"]);
     expect(actualProj.id).toBeInstanceOf(Float64Array);
     expect(actualProj.id!.length).toBe(expectedProj.id!.length);
-    expect(actualProj.notes![actualProj.notes!.length - 1]).toBe(
-      expectedProj.notes![expectedProj.notes!.length - 1]
+    expect(actualProj.notes).toBeInstanceOf(StringColumn);
+    expect((actualProj.notes as StringColumn).get(actualProj.notes!.length - 1)).toBe(
+      (expectedProj.notes as string[])[expectedProj.notes!.length - 1]
     );
   });
 
@@ -722,7 +748,7 @@ describe("client worker transport regressions", () => {
     const expected = CSV.parse(data, core);
     const actual = await parse(new Blob([data]), { ...core, ...worker });
     expect(Object.hasOwn(actual, "__proto__")).toBe(true);
-    expect<unknown>(actual).toEqual(expected);
+    expect<unknown>(unpackColumns(actual)).toEqual(expected);
   });
 
   test("a BOM after the header cannot turn literal quotes into a multiline field", async () => {
@@ -734,7 +760,9 @@ describe("client worker transport regressions", () => {
     const expected = CSV.parse(bytes, core);
     expect(await parse(file, { ...worker, ...core })).toEqual(expected);
     const columns = { ...core, layout: "columns" } as const;
-    expect<unknown>(await parse(file, { ...worker, ...columns })).toEqual(CSV.parse(bytes, columns));
+    expect<unknown>(unpackColumns(await parse(file, { ...worker, ...columns }))).toEqual(
+      CSV.parse(bytes, columns)
+    );
     const streamed: unknown[] = [];
     await stream.parse(file, { ...worker, ...core }, row => streamed.push(row));
     expect(streamed).toEqual(expected);
@@ -771,7 +799,9 @@ describe("client worker transport regressions", () => {
     const expected = CSV.parse(bytes, core);
     expect(await parse(input, { ...core, ...worker })).toEqual(expected);
     const columns = { ...core, layout: "columns" } as const;
-    expect<unknown>(await parse(input, { ...columns, ...worker })).toEqual(CSV.parse(bytes, columns));
+    expect<unknown>(unpackColumns(await parse(input, { ...columns, ...worker }))).toEqual(
+      CSV.parse(bytes, columns)
+    );
     const rows: unknown[] = [];
     await stream.parse(input, { ...core, ...worker }, row => rows.push(row));
     expect(rows).toEqual(expected);

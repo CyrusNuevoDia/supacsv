@@ -47,7 +47,7 @@ export function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-const clientOptionKeys = ["worker", "packed", "idleTimeoutMs", "signal", "workerUrl", "onProgress"];
+const clientOptionKeys = ["worker", "idleTimeoutMs", "signal", "workerUrl", "onProgress"];
 
 export function extractCoreOptions(options?: ClientCSVOptions): CSVOptions {
   if (!options) return {};

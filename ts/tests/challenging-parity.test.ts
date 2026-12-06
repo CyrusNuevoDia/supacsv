@@ -17,11 +17,9 @@ test("dense UTF-8 row parsing preserves embedded quotes, CRLF and byte-level BOM
 
 test("parallel columnar preserves missing trailing fields, explicit empties, and nullable booleans", async () => {
   const csv = "event;detail;ok\nA;delivered;true\nB\nC;;false\nD;queued\n";
-  for (const packed of [false, true]) {
-    const cols = await parse(csv, { layout: "columns", packed, delimiter: ";" }) as ParallelColumnarResult;
-    expect(Array.from(cols.detail!)).toEqual(["delivered", undefined, "", "queued"]);
-    expect(Array.from(cols.ok!)).toEqual([true, undefined, false, undefined]);
-  }
+  const cols = await parse(csv, { layout: "columns", delimiter: ";" }) as ParallelColumnarResult;
+  expect(Array.from(cols.detail!)).toEqual(["delivered", undefined, "", "queued"]);
+  expect(Array.from(cols.ok!)).toEqual([true, undefined, false, undefined]);
 });
 
 test("a late multiline log entry can span a worker's planned split", async () => {
@@ -33,11 +31,9 @@ test("a late multiline log entry can span a worker's planned split", async () =>
   writeFileSync(file, bytes);
   try {
     for (const input of [bytes, file]) {
-      for (const packed of [false, true]) {
-        const cols = await parse(input, { layout: "columns", workers: 2, packed, delimiter: ";" }) as ParallelColumnarResult;
-        expect(cols.id!.length).toBe(8193);
-        expect(Array.from(cols.log!)[4096]).toBe(`${left}"\r\n${right}`);
-      }
+      const cols = await parse(input, { layout: "columns", workers: 2, delimiter: ";" }) as ParallelColumnarResult;
+      expect(cols.id!.length).toBe(8193);
+      expect(Array.from(cols.log!)[4096]).toBe(`${left}"\r\n${right}`);
     }
   } finally {
     unlinkSync(file);
@@ -47,7 +43,7 @@ test("a late multiline log entry can span a worker's planned split", async () =>
 test("packed columnar advances past rows with surplus fields", async () => {
   const csv = "id,name\n1,one\n2,two,extra\n3,three\n4,four,surplus,last\n5,five\n";
   for (const cast of [true, false]) {
-    const cols = await parse(csv, { layout: "columns", packed: true, cast }) as ParallelColumnarResult;
+    const cols = await parse(csv, { layout: "columns", cast }) as ParallelColumnarResult;
     expect(Array.from(cols.id!)).toEqual(cast ? [1, 2, 3, 4, 5] : ["1", "2", "3", "4", "5"]);
     expect(Array.from(cols.name!)).toEqual(["one", "two", "three", "four", "five"]);
   }

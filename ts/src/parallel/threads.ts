@@ -414,7 +414,6 @@ function materializeNullableColumn(
 function mergePackedSlices(
   slices: PackedSliceResult[],
   names: string[] | null,
-  packed: boolean,
   preMergedCols?: (Float64Array | null)[]
 ): ParallelColumnarResult | ParallelColumnData[] {
   const numSlices = slices.length;
@@ -430,12 +429,7 @@ function mergePackedSlices(
 
   const outCols: ParallelColumnData[] = new Array(colCount);
 
-  // Materialized strings can outlive the packed bytes that produced them. Drop
-  // each slice's consumed columns before allocating the next JS string array.
-  for (let c = colCount - 1; c >= 0; c--) {
-    if (!packed) {
-      for (const slice of slices) slice.columns.length = c + 1;
-    }
+  for (let c = 0; c < colCount; c++) {
     if (preMergedCols && preMergedCols[c] !== null && preMergedCols[c] !== undefined) {
       outCols[c] = preMergedCols[c]!;
       continue;
@@ -487,8 +481,7 @@ function mergePackedSlices(
         chunks.push({ data, offsets, startRow, length: rc });
         startRow += rc;
       }
-      const strCol = new StringColumn(chunks);
-      outCols[c] = packed ? strCol : strCol.toArray();
+      outCols[c] = new StringColumn(chunks);
       continue;
     }
 
@@ -503,8 +496,7 @@ function mergePackedSlices(
         chunks.push({ bits, startRow, length: rc });
         startRow += rc;
       }
-      const boolCol = new BooleanColumn(chunks);
-      outCols[c] = packed ? boolCol : boolCol.toArray();
+      outCols[c] = new BooleanColumn(chunks);
       continue;
     }
 
@@ -562,8 +554,7 @@ function mergePackedSlices(
       }
       startRow += rc;
     }
-    const strCol = new StringColumn(chunks);
-    outCols[c] = packed ? strCol : strCol.toArray();
+    outCols[c] = new StringColumn(chunks);
   }
 
   if (names === null) return outCols;
@@ -781,7 +772,6 @@ export async function parse(
   const fileInfo = resolveFileInfo(input);
   const filePath = fileInfo !== null ? fileInfo.path : null;
   const layout = options?.layout;
-  const packed = options?.packed === true;
   const maxWorkers = resolveWorkerCount(options?.workers);
   const hasCustomCast = Array.isArray(options?.cast);
   const hasSkipOrLimit =
@@ -852,7 +842,7 @@ export async function parse(
     );
     const cast = options?.cast !== false;
 
-    if (headerInfo === null || (!packed && headerInfo.hasMultilineQuotes)) {
+    if (headerInfo === null) {
       let fullBytes: Uint8Array;
       if (sharedBytes !== null) {
         if (openFd !== null) {
@@ -893,7 +883,7 @@ export async function parse(
     const bodySize = totalSize - headerInfo.dataStart;
 
     if (bodySize <= 0) {
-      return mergePackedSlices([], outNames, packed);
+      return mergePackedSlices([], outNames);
     }
 
     if (headerInfo.hasMultilineQuotes) {
@@ -913,7 +903,7 @@ export async function parse(
         : sharedBytes!.subarray(headerInfo.dataStart);
       const estimated = rows ? Math.ceil(bodySize * rows / (last - headerInfo.dataStart) * 1.12) : 1024;
       const slice = parseBytesPackedColumnar(body, headerInfo.delimCode, headerInfo.colCount, cast, sourceIndices, estimated);
-      return mergePackedSlices([slice], outNames, packed);
+      return mergePackedSlices([slice], outNames);
     }
 
     const avgRowBytes = estimateAvgRowBytes(headBytes, headerInfo.dataStart, headerInfo.colCount);
@@ -977,7 +967,7 @@ export async function parse(
         sourceIndices,
         estRows
       );
-      return mergePackedSlices([sliceRes], outNames, packed);
+      return mergePackedSlices([sliceRes], outNames);
     }
 
     const useWorkSteal =
@@ -1142,7 +1132,7 @@ export async function parse(
             }
             const remote = await Promise.all(promises);
             throwIfAborted(options?.signal);
-            return mergePackedSlices([...remote.flat(), local], outNames, packed);
+            return mergePackedSlices([...remote.flat(), local], outNames);
           }
           grouped = await Promise.all(promises);
         } catch (error) {
@@ -1181,7 +1171,7 @@ export async function parse(
         options?.signal
       );
       throwIfAborted(options?.signal);
-      return mergePackedSlices(groups, outNames, packed, preMerged);
+      return mergePackedSlices(groups, outNames, preMerged);
     } finally {
       for (let i = 0; i < acquiredSabWorkers.length; i++) {
         acquiredSabWorkers[i]!.sabBusy = false;

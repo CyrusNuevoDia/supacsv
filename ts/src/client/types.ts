@@ -18,7 +18,6 @@ export interface ClientCSVEncodeProgress {
 
 export interface ClientCSVOptions extends CSVOptions {
   worker?: "auto" | boolean | number;
-  packed?: boolean;
   idleTimeoutMs?: number;
   signal?: AbortSignal;
   workerUrl?: string | URL;

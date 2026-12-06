@@ -421,7 +421,7 @@ function packBooleanArray(arr: readonly boolean[]): BooleanColumn {
 }
 
 function maybePackColumnarStrings<T>(result: T, options?: ClientCSVOptions): T {
-  if (options?.layout !== "columns" || !options?.packed) return result;
+  if (options?.layout !== "columns") return result;
   const convert = (col: unknown): unknown => {
     if (!Array.isArray(col) || col.length === 0) return col;
     const type = typeof col[0];
