@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import csv as stdlib_csv
 import io
+import random
 import sys
 from collections.abc import Callable, Iterator
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -203,12 +204,17 @@ def test_writer_nul_matches_running_stdlib(value: str) -> None:
 
 def test_wide_writer_keeps_latin1_surrogates_and_quoted_fields() -> None:
     actual, expected = Sink(), Sink()
+    unicode_row: list[object] = ["café", "東京", "🚀", "é", "大阪"]
     rows: list[list[object]] = [
         ["ø,é", '東"京', 42, "🚀\r\n", "é", None],
         ["\ud800", 1.5, "\udfff", "end"],
         ["界" * 16, '"' * 25, "🚀"],
         ["東京", "🚀"],
         ["latin1 after wide", "é"],
+        *([unicode_row] * 8),
+        ["\ud800", '\udfff"界', '"quote"', "é\r\n", "🚀"],
+        ["", "plain", '"', 'a"b', "end"],
+        ["é", None, 42, "界", "end"],
     ]
     csv.writer(actual).writerows(rows)
     stdlib_csv.writer(expected).writerows(rows)
@@ -239,3 +245,462 @@ def test_float_writerows_matches_stdlib_after_reentrant_mutation(
         return sink.records
 
     assert write(csv.writer) == write(stdlib_csv.writer)
+
+
+def _write_event(write: Callable[..., Any], *args: object, **kwds: object) -> object:
+    try:
+        return write(*args, **kwds)
+    except Exception as exc:
+        return type(exc), exc.args
+
+
+def test_writer_argument_errors_follow_stdlib_write_lookup_order() -> None:
+    def write(factory: Callable[..., Any]) -> tuple[list[object], int]:
+        sink = Sink()
+
+        class UnavailableTarget:
+            @property
+            def write(self) -> object:
+                raise OSError("writer unavailable")
+
+        events = [
+            _write_event(factory),
+            _write_event(factory, csvfile=sink),
+            _write_event(factory, sink, "excel", None),
+            _write_event(factory, 42, "excel", dialect="unix"),
+            _write_event(factory, UnavailableTarget(), "excel", dialect="unix"),
+            _write_event(factory, sink, "excel", dialect="unix"),
+        ]
+        return events, sink.lookups
+
+    assert write(csv.writer) == write(stdlib_csv.writer)
+
+
+def test_default_writer_dialect_is_independent_of_excel_registry(
+    restore_excel_dialect: None,
+) -> None:
+    def write(factory: Callable[..., Any]) -> list[object]:
+        results: list[object] = []
+        for registered in (True, False):
+            if registered:
+                stdlib_csv.register_dialect("excel", delimiter="|")
+            else:
+                stdlib_csv.unregister_dialect("excel")
+            target = io.StringIO()
+            implicit = factory(target)
+            explicit_none = factory(target, None)
+            results.extend(
+                [
+                    implicit.dialect is explicit_none.dialect,
+                    implicit.dialect is factory(target).dialect,
+                    implicit.writerow(["a,b", "c|d"]),
+                    explicit_none.writerow(["a,b", "c|d"]),
+                ]
+            )
+            if registered:
+                explicit = factory(target, "excel")
+                results.append(explicit.writerow(["a,b", "c|d"]))
+            else:
+                results.append(_write_event(factory, target, "excel"))
+            results.append(target.getvalue())
+        return results
+
+    assert write(csv.writer) == write(stdlib_csv.writer)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"delimiter": "🚀", "quotechar": "'", "lineterminator": "\n"},
+        {"delimiter": " ", "skipinitialspace": True},
+        {"quoting": csv.QUOTE_ALL, "doublequote": False, "escapechar": "\\"},
+        {"quoting": csv.QUOTE_NONNUMERIC},
+        {"quoting": csv.QUOTE_NONE, "escapechar": "\\"},
+        {"quoting": csv.QUOTE_NONE, "quotechar": None},
+        *(
+            {"quoting": getattr(stdlib_csv, name)}
+            for name in ("QUOTE_NOTNULL", "QUOTE_STRINGS")
+            if hasattr(stdlib_csv, name)
+        ),
+    ],
+)
+def test_writer_seeded_rows_match_stdlib_dialects_and_quote_modes(
+    options: dict[str, Any],
+) -> None:
+    values = [
+        "",
+        " ",
+        "a b",
+        None,
+        False,
+        333,
+        -1.5,
+        "é",
+        "界",
+        "\ud800",
+        "🚀",
+        ",",
+        "'",
+        '"',
+        "\r",
+        "\n",
+        "\\",
+        "\x00",
+    ]
+    rng = random.Random(414)
+    rows = [rng.choices(values, k=rng.randrange(8)) for _ in range(200)]
+    actual, expected = io.StringIO(), io.StringIO()
+    writer, oracle = (
+        csv.writer(actual, **options),
+        stdlib_csv.writer(expected, **options),
+    )
+    for row in rows:
+        assert _write_event(writer.writerow, row) == _write_event(oracle.writerow, row)
+    assert actual.getvalue() == expected.getvalue()
+
+
+def test_writer_iterable_errors_leave_completed_rows_and_can_resume() -> None:
+    def write(factory: Callable[..., Any]) -> tuple[list[str], list[object]]:
+        sink = Sink()
+        writer = factory(sink)
+
+        def failing_row() -> Iterator[str]:
+            yield "partial"
+            raise LookupError("field iterator failed")
+
+        def rows() -> Iterator[object]:
+            yield ["complete"]
+            yield failing_row()
+            yield ["unreachable"]
+
+        events = [
+            _write_event(writer.writerows, rows()),
+            _write_event(writer.writerow, None),
+            _write_event(writer.writerows, None),
+        ]
+        assert writer.writerow(b"ab") is sink
+        assert writer.writerow(["again"]) is sink
+        return sink.records, events
+
+    assert write(csv.writer) == write(stdlib_csv.writer)
+
+
+@pytest.mark.parametrize("extrasaction", ["raise", "RAISE", "ignore", "IgNoRe"])
+def test_dict_writer_live_fieldnames_restval_and_extrasaction(
+    extrasaction: str,
+) -> None:
+    def write(factory: Callable[..., Any]) -> tuple[str, list[object]]:
+        target = io.StringIO()
+        fields = ["a", "b", "a"]
+        writer = factory(target, fields, restval="missing", extrasaction=extrasaction)
+        events = [
+            writer.fieldnames is fields,
+            writer.extrasaction,
+            writer.writeheader(),
+        ]
+        events.append(_write_event(writer.writerow, {"a": 42, "extra": True}))
+        fields[:] = ["b", "extra", "a", "b"]
+        writer.restval = None
+        events.append(_write_event(writer.writerow, {"a": 42, "extra": True}))
+        writer.fieldnames = ("a",)
+        writer.extrasaction = "raise"
+        events.append(_write_event(writer.writerow, {"a": 1, "b": 2, "other": 3}))
+        writer.extrasaction = "ignore"
+        events.append(_write_event(writer.writerows, [{"b": 2}, {"a": ""}]))
+        return target.getvalue(), events
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+@pytest.mark.parametrize("action", ["raise", "ignore"])
+def test_dict_writer_uses_mapping_callbacks_in_order(action: str) -> None:
+    def write(factory: Callable[..., Any]) -> tuple[list[str], list[object]]:
+        sink = Sink()
+        fields = ["first", "second"]
+        events: list[object] = []
+        writer = factory(sink, fields, restval="before", extrasaction=action)
+
+        class Row(dict[str, str]):
+            def keys(self) -> Any:
+                events.append("keys")
+                return super().keys()
+
+            def get(self, key: str, default: Any = None) -> Any:
+                events.append(("get", key, default))
+                if key == "first":
+                    writer.restval = "after"
+                    fields.append("third")
+                return super().get(key, default)
+
+        assert writer.writerow(Row(first="present")) is sink
+        return sink.records, events
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+@pytest.mark.parametrize("dialect", ["excel", "unix"])
+def test_dict_writer_callback_changes_the_next_row_and_keeps_write_return(
+    dialect: str,
+) -> None:
+    def write(factory: Callable[..., Any]) -> list[str]:
+        records: list[str] = []
+
+        class Target:
+            def write(self, text: str) -> object:
+                records.append(text)
+                if len(records) == 1:
+                    writer.fieldnames[:] = ["b", "c"]
+                    writer.restval = "new"
+                    assert writer.writerow({"b": "nested"}) is self
+                return self
+
+        target = Target()
+        writer = factory(
+            target, ["a"], restval="old", extrasaction="ignore", dialect=dialect
+        )
+        assert writer.writeheader() is target
+        assert writer.writerows([{"a": 1}, {"b": 2}, {"c": 3}]) is None
+        return records
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+@pytest.mark.parametrize("escapechar", [None, "\\"])
+def test_unquoted_dict_writer_resumes_after_a_field_needs_escaping(
+    escapechar: str | None,
+) -> None:
+    def write(factory: Callable[..., Any]) -> tuple[list[str], object]:
+        sink = Sink()
+        writer = factory(sink, ["a"], quoting=csv.QUOTE_NONE, escapechar=escapechar)
+        result = _write_event(
+            writer.writerows,
+            [{"a": "first"}, {"a": 'comma,quote"slash\\'}, {"a": "last"}],
+        )
+        assert writer.writerow({"a": "resumed"}) is sink
+        return sink.records, result
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+def test_dict_writer_uses_subclass_hooks_and_replaced_writer() -> None:
+    def write(base: Any) -> tuple[list[object], list[str]]:
+        events: list[object] = []
+        sink = Sink()
+
+        class Subclass(base):  # type: ignore[misc]
+            def writerow(self, rowdict: Any) -> object:
+                events.append(("writerow", rowdict))
+                return super().writerow(rowdict)
+
+            def _dict_to_list(self, rowdict: Any) -> Iterator[object]:
+                events.append(("_dict_to_list", rowdict))
+                return iter(["subclass", *super()._dict_to_list(rowdict)])
+
+        class Replacement:
+            def writerow(self, row: Iterator[object]) -> object:
+                events.append(("replacement", list(row)))
+                return self
+
+            def writerows(self, rows: Iterator[Iterator[object]]) -> object:
+                events.append(("replacement many", [list(row) for row in rows]))
+                return self
+
+        writer = Subclass(sink, ["a"])
+        assert writer.writeheader() is sink
+        replacement = Replacement()
+        writer.writer = replacement
+        assert writer.writerow({"a": 1}) is replacement
+        assert writer.writerows([{"a": 2}, {"a": 3}]) is replacement
+        return events, sink.records
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+@pytest.mark.parametrize("method", ["writerow", "_dict_to_list"])
+def test_dict_writer_binds_replaced_methods_to_the_instance(
+    method: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def write(factory: Callable[..., Any]) -> tuple[str, list[object]]:
+        target = io.StringIO()
+        calls: list[object] = []
+
+        class Hook:
+            def __get__(self, instance: object, owner: type[Any]) -> Callable[..., Any]:
+                if instance is None:
+                    raise LookupError("descriptor requires a writer instance")
+
+                def handle(row: dict[str, str]) -> object:
+                    calls.append(row.copy())
+                    if method == "writerow":
+                        return target.write(row["a"])
+                    return iter([row["a"]])
+
+                return handle
+
+        with monkeypatch.context() as patch:
+            patch.setattr(factory, method, Hook())
+            writer = factory(target, ["a"])
+            calls.extend(
+                [
+                    _write_event(writer.writerow, {"a": "row"}),
+                    _write_event(writer.writeheader),
+                    _write_event(writer.writerows, [{"a": "batch"}]),
+                ]
+            )
+        return target.getvalue(), calls
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+@pytest.mark.parametrize("calls", ["writeheader", "writerow", "writerows"])
+def test_dict_writer_fieldname_iterator_follows_running_python(calls: str) -> None:
+    def write(factory: Callable[..., Any]) -> tuple[str, list[object]]:
+        fields = iter(["a", "b", "a"])
+        target = io.StringIO()
+        writer = factory(target, fields, restval="missing", extrasaction="ignore")
+        args: tuple[object, ...]
+        if calls == "writeheader":
+            args = ()
+        elif calls == "writerow":
+            args = ({"a": 1},)
+        else:
+            args = ([{"a": 1}, {"b": 2}],)
+        events = [
+            writer.fieldnames is fields,
+            _write_event(getattr(writer, calls), *args),
+            _write_event(writer.writerow, {"b": 3}),
+            list(fields),
+        ]
+        return target.getvalue(), events
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+def test_dict_writer_stops_at_first_error_in_writerows() -> None:
+    def write(factory: Callable[..., Any]) -> tuple[list[str], object, list[str]]:
+        sink = Sink()
+        writer = factory(sink, ("a", "b"))
+        visited: list[str] = []
+
+        def rows() -> Iterator[dict[str, object]]:
+            visited.append("valid")
+            yield {"a": 1, "b": "東京"}
+            visited.append("invalid")
+            yield {"unexpected": None}
+            visited.append("unreachable")
+            yield {"a": 2, "b": 3}
+
+        event = _write_event(writer.writerows, rows())
+        assert writer.writerow({"a": "resumed"}) is sink
+        return sink.records, event, visited
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+@pytest.mark.parametrize("quoting", [csv.QUOTE_MINIMAL, csv.QUOTE_ALL])
+def test_dict_writer_batch_ends_only_on_projection_stopiteration(quoting: int) -> None:
+    class End(dict[str, str]):
+        def keys(self) -> Any:
+            raise StopIteration("mapping ended")
+
+    class Target:
+        def __init__(self) -> None:
+            self.records: list[str] = []
+
+        def write(self, text: str) -> int:
+            if "stop sink" in text:
+                raise StopIteration("sink ended")
+            self.records.append(text)
+            return len(text)
+
+    def write(factory: Callable[..., Any]) -> tuple[list[str], list[object]]:
+        target = Target()
+        writer = factory(target, ["a"], quoting=quoting)
+        events = [
+            _write_event(writer.writerow, End()),
+            _write_event(writer.writerows, [{"a": "before"}, End(), {"a": "after"}]),
+            _write_event(writer.writerows, [{"a": "stop sink"}]),
+            _write_event(writer.writerow, {"a": "resumed"}),
+        ]
+        return target.records, events
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+def test_dict_writer_handles_reentry_when_an_ignored_value_is_finalized() -> None:
+    def write(factory: Callable[..., Any]) -> tuple[list[str], list[list[str]]]:
+        sink = Sink()
+        writer = factory(sink, ["a"], extrasaction="ignore")
+        snapshots: list[list[str]] = []
+
+        class Reenter:
+            def __del__(self) -> None:
+                snapshots.append(sink.records.copy())
+                writer.writerow({"a": "nested"})
+
+        def rows() -> Iterator[dict[str, object]]:
+            yield {"a": "outer", "unused": Reenter()}
+            yield {"a": "after"}
+
+        writer.writerows(rows())
+        return sink.records, snapshots
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "options"),
+    [
+        ("excel", {}),
+        ("excel-tab", {}),
+        ("unix", {}),
+        ("excel", {"quoting": csv.QUOTE_NONNUMERIC}),
+        ("excel", {"quoting": csv.QUOTE_NONE, "escapechar": "\\"}),
+        *(
+            ("excel", {"quoting": getattr(stdlib_csv, name)})
+            for name in ("QUOTE_NOTNULL", "QUOTE_STRINGS")
+            if hasattr(stdlib_csv, name)
+        ),
+    ],
+)
+@pytest.mark.parametrize("action", ["raise", "ignore"])
+def test_dict_writer_seeded_ragged_rows_match_stdlib(
+    dialect: str, options: dict[str, Any], action: Literal["raise", "ignore"]
+) -> None:
+    rng = random.Random(756)
+    fields = ["a", "a", "b", "c", "日本語", ""]
+    values = [None, "", "a,b", "a\tb", 'a"b', "a\r\nb", "🚀", 42, False]
+    rows = [
+        {field: rng.choice(values) for field in fields if rng.randrange(3)}
+        for _ in range(120)
+    ]
+    actual, expected = io.StringIO(), io.StringIO()
+    writer = csv.DictWriter(
+        actual,
+        fields,
+        dialect=dialect,
+        restval="missing",
+        extrasaction=action,
+        **options,
+    )
+    oracle = stdlib_csv.DictWriter(
+        expected,
+        fields,
+        dialect=dialect,
+        restval="missing",
+        extrasaction=action,
+        **options,
+    )
+    assert writer.writeheader() == oracle.writeheader()
+    assert _write_event(writer.writerows, rows) == _write_event(oracle.writerows, rows)
+    assert actual.getvalue() == expected.getvalue()
+
+
+@pytest.mark.parametrize("method", ["writerow", "writerows"])
+def test_writer_method_arguments_match_builtin(method: str) -> None:
+    actual = getattr(csv.writer(io.StringIO()), method)
+    expected = getattr(stdlib_csv.writer(io.StringIO()), method)
+    assert _write_event(actual) == _write_event(expected)
+    assert _write_event(actual, [], []) == _write_event(expected, [], [])
+    assert _write_event(actual, row=[]) == _write_event(expected, row=[])

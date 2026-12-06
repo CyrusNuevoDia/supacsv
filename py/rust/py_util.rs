@@ -156,9 +156,43 @@ pub unsafe fn new_field_str(
     bytes: &[u8],
     source_is_ascii: bool,
 ) -> PyResult<*mut ffi::PyObject> {
+    unsafe { new_field_str_impl::<false>(py, bytes, source_is_ascii) }
+}
+
+/// The caller has verified that every source byte is ASCII.
+#[inline(always)]
+pub(crate) unsafe fn new_compact_ascii_str(
+    py: Python<'_>,
+    bytes: &[u8],
+) -> PyResult<*mut ffi::PyObject> {
+    unsafe { new_field_str_impl::<true>(py, bytes, true) }
+}
+
+#[inline(always)]
+unsafe fn new_field_str_impl<const COMPACT_ASCII: bool>(
+    py: Python<'_>,
+    bytes: &[u8],
+    source_is_ascii: bool,
+) -> PyResult<*mut ffi::PyObject> {
+    // A multi-character PyUnicode_New(len, 127) always puts the ASCII bytes
+    // immediately after PyASCIIObject. The source kind is verified by the caller.
+    let data = |value: *mut ffi::PyObject| unsafe {
+        if COMPACT_ASCII {
+            value.cast::<ffi::PyASCIIObject>().add(1).cast::<u8>()
+        } else {
+            ffi::PyUnicode_1BYTE_DATA(value)
+        }
+    };
     // Unescaping can only remove bytes. A whole-input ASCII proof therefore
     // also covers scratch fields built by the scanner.
     let len = bytes.len();
+    if COMPACT_ASCII && len == 1 {
+        let value = unsafe { ffi::PyUnicode_FromOrdinal(i32::from(bytes[0])) };
+        if value.is_null() {
+            return Err(PyErr::fetch(py));
+        }
+        return Ok(value);
+    }
     if len <= 1 {
         return unsafe { new_py_str(py, bytes) };
     }
@@ -185,7 +219,7 @@ pub unsafe fn new_field_str(
                 return Err(PyErr::fetch(py));
             }
             unsafe {
-                let dest = ffi::PyUnicode_1BYTE_DATA(value);
+                let dest = data(value);
                 dest.cast::<$word>().write_unaligned(head);
                 dest.add(len - width).cast::<$word>().write_unaligned(tail);
             }
@@ -207,11 +241,7 @@ pub unsafe fn new_field_str(
         return Err(PyErr::fetch(py));
     }
     unsafe {
-        ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            ffi::PyUnicode_1BYTE_DATA(value),
-            bytes.len(),
-        );
+        ptr::copy_nonoverlapping(bytes.as_ptr(), data(value), bytes.len());
     }
     Ok(value)
 }

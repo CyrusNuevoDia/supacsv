@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import csv as stdlib_csv
 import io
+import random
 import sys
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +15,8 @@ from supacsv.csv import _FastReader
 
 
 def test_module_surface_and_shared_types() -> None:
+    assert set(csv.__all__) == set(stdlib_csv.__all__)
+    assert getattr(csv, "__version__") == getattr(stdlib_csv, "__version__")
     assert csv.Error is stdlib_csv.Error
     assert csv.Dialect is stdlib_csv.Dialect
     assert csv.excel is stdlib_csv.excel
@@ -47,6 +51,10 @@ def test_module_surface_and_shared_types() -> None:
         "a,b,\n1,2,\n",
         "a,b,c\n1\n1,2,3,4\n",
         "café,日本語,🚀\n1,2,3\n",
+        pytest.param(
+            "".join(f'{"é" * i},"a,b","",\n' for i in [60, 61, 62, 63, 64, 65, 128]),
+            id="delimiters-and-quotes-across-long-fields",
+        ),
     ],
 )
 def test_reader_fast_path_exact_stdlib_parity(payload: str) -> None:
@@ -81,26 +89,29 @@ def test_reader_line_num_advances_as_records_are_yielded() -> None:
         csv.field_size_limit(previous)
 
 
-def test_reader_metadata_available_during_read_callback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    observed: list[tuple[int, str]] = []
+def _reader_event(reader: Any) -> tuple[int, object]:
+    try:
+        result = next(reader)
+    except Exception as exc:
+        result = (type(exc), exc.args)
+    return reader.line_num, result
 
-    class Source(io.StringIO):
-        owner: _FastReader
 
-        def read(self, size: int | None = -1) -> str:
-            observed.append((self.owner.line_num, self.owner.dialect.delimiter))
-            return super().read(size)
+def test_reader_metadata_available_during_source_iteration() -> None:
+    def consume(factory: Callable[..., Any]) -> list[tuple[int, str]]:
+        observed: list[tuple[int, str]] = []
 
-    source = Source("one,two\n")
-    monkeypatch.setattr(source, "readline", source.read)
-    reader = csv.reader(source)
-    assert isinstance(reader, _FastReader)
-    source.owner = reader
-    assert iter(reader) is reader
-    assert list(reader) == [["one", "two"]]
-    assert observed == [(0, ","), (1, ",")]
+        class Source(io.StringIO):
+            def __next__(self) -> str:  # type: ignore[override]
+                observed.append((reader.line_num, reader.dialect.delimiter))
+                return super().__next__()
+
+        reader = factory(Source('"one\ntwo",three\n'))
+        assert iter(reader) is reader
+        assert list(reader) == [["one\ntwo", "three"]]
+        return observed
+
+    assert consume(csv.reader) == consume(stdlib_csv.reader)
 
 
 def test_reader_fast_path_delimiters_and_file(tmp_path: Path) -> None:
@@ -170,6 +181,16 @@ def test_reader_fallbacks_non_file_and_exotic_dialects() -> None:
         stdlib_csv.reader(io.StringIO(s3), quoting=stdlib_csv.QUOTE_NONNUMERIC)
     )
 
+    # Empty unquoted fields in newer quoting modes have changed across versions.
+    s_nullable = ',,"",1,2.5\n'
+    for name in ("QUOTE_NOTNULL", "QUOTE_STRINGS"):
+        if hasattr(stdlib_csv, name):
+            actual = csv.reader(io.StringIO(s_nullable), quoting=getattr(csv, name))
+            expected_nullable = stdlib_csv.reader(
+                io.StringIO(s_nullable), quoting=getattr(stdlib_csv, name)
+            )
+            assert list(actual) == list(expected_nullable)
+
     # Custom quotechar
     s4 = "'a,b',c\n"
     assert list(csv.reader(io.StringIO(s4), quotechar="'")) == list(
@@ -214,27 +235,17 @@ def test_dict_reader_parity() -> None:
     )
 
 
-def test_dict_reader_looks_up_fieldnames_after_reading_the_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_dict_reader_looks_up_fieldnames_after_reading_the_row() -> None:
     class Source(io.StringIO):
         owner: Any
 
-        def update(self) -> None:
+        def __next__(self) -> str:  # type: ignore[override]
             self.owner.fieldnames = ["live"]
             self.owner.restkey = "extra"
-
-        def read(self, size: int | None = -1) -> str:
-            self.update()
-            return super().read(size)
-
-        def read_next_line(self, size: int = -1) -> str:
-            self.update()
-            return super().readline(size)
+            return super().__next__()
 
     for factory in (stdlib_csv.DictReader, csv.DictReader):
         source = Source("one,two\n")
-        monkeypatch.setattr(source, "readline", source.read_next_line)
         source.owner = factory(source, fieldnames=["old"], restkey="stale")
         assert next(source.owner) == {"live": "one", "extra": ["two"]}
 
@@ -377,42 +388,454 @@ def test_large_reader_blocks_preserve_lines_during_reads_and_at_eof() -> None:
     row = 'k,"' + "x" * 211 + '""quoted""\r\nnext"\r\n\r\n'
     crossed = 'start,ok\n\n\nx,"' + "x" * 22000 + "\n" + "y" * 14000 + '"\n'
     payload = crossed + row * 3400 + 'last,"open\r\nend\r\n'
-    delivered = 0
-    reads = 0
-
-    class Source(io.StringIO):
-        def read(self, size: int | None = -1) -> str:
-            nonlocal reads
-            reads += 1
-            assert getattr(actual, "line_num") == delivered
-            return super().read(size)
-
-    actual = csv.reader(Source(payload, newline=""))
+    actual = csv.reader(io.StringIO(payload, newline=""))
     reference = stdlib_csv.reader(io.StringIO(payload, newline=""))
     for expected in reference:
         assert next(actual) == expected
-        delivered = getattr(actual, "line_num")
-        assert delivered == reference.line_num
-    assert list(actual) == []
-    if sys.version_info >= (3, 11):
-        assert reads > 1
+        assert getattr(actual, "line_num") == reference.line_num
+    assert _reader_event(actual) == _reader_event(reference)
 
 
 def test_reader_replays_partial_quoted_block_after_blank_records() -> None:
-    # The final LF in the first read is inside an open quote. Blanks leading
-    # into that record must be yielded exactly once, including their line nums.
+    # A long multiline record after blank records must preserve all line nums.
     block = 'a,"' + "x" * 380 + '"\r\n'
     prefix = block * 380 + "\n\r\n"
     payload = prefix + 'z,"open\r\n' + "v" * 130_000 + '""end",tail\r\n'
-    cut = len(prefix) + len('z,"open\r\n')
-
-    class Source(io.StringIO):
-        def read(self, size: int | None = -1) -> str:
-            return super().read(cut if self.tell() == 0 else size)
 
     expected = stdlib_csv.reader(io.StringIO(payload, newline=""))
-    actual = csv.reader(Source(payload, newline=""))
+    actual = csv.reader(io.StringIO(payload, newline=""))
     for row in expected:
         assert next(actual) == row
         assert getattr(actual, "line_num") == expected.line_num
-    assert list(actual) == []
+    assert _reader_event(actual) == _reader_event(expected)
+
+
+@pytest.mark.parametrize("codepoint", ["x", "é", "界", "🚀", "\ud800"])
+def test_reader_default_field_limit_counts_code_points(codepoint: str) -> None:
+    limit = 131_072
+    previous = csv.field_size_limit(limit)
+    try:
+        field = codepoint * limit
+        text = f"{field},exact\n{field}{codepoint},overflow\nafter,ok\n"
+        actual = csv.reader(io.StringIO(text, newline=""))
+        expected = stdlib_csv.reader(io.StringIO(text, newline=""))
+        assert _reader_event(actual) == _reader_event(expected) == (1, [field, "exact"])
+        event = (2, (stdlib_csv.Error, (f"field larger than field limit ({limit})",)))
+        assert _reader_event(actual) == _reader_event(expected) == event
+        assert _reader_event(actual) == _reader_event(expected) == (3, ["after", "ok"])
+        assert _reader_event(actual) == _reader_event(expected)
+    finally:
+        csv.field_size_limit(previous)
+
+
+def test_reader_checks_live_field_limit_and_resumes_after_multiline_error() -> None:
+    text = 'first,ok\n"éé\r\n🚀🚀🚀\nend",rest\n"",\n,\nlast,ok\n'
+    previous = csv.field_size_limit(131_072)
+    try:
+        actual = csv.reader(io.StringIO(text, newline=""))
+        expected = stdlib_csv.reader(io.StringIO(text, newline=""))
+        assert _reader_event(actual) == _reader_event(expected)
+        for limit, line_num in [(5, 3), (99, 4), (0, 5), (-1, 6), (4, 7), (4, 7)]:
+            csv.field_size_limit(limit)
+            assert _reader_event(actual) == _reader_event(expected)
+            assert getattr(actual, "line_num") == line_num
+    finally:
+        csv.field_size_limit(previous)
+
+
+def test_readers_share_changes_to_field_limit_with_stdlib() -> None:
+    def consume(factory: Callable[..., Any]) -> list[tuple[int, object]]:
+        previous = stdlib_csv.field_size_limit(1)
+        try:
+            reader = factory(["x", "long", "🚀é", '"🚀""é"', "🚀"])
+            results = [_reader_event(reader)]
+            for limit in [4, 2, 2, 1]:
+                csv.field_size_limit(limit)
+                results.append(_reader_event(reader))
+            return results
+        finally:
+            stdlib_csv.field_size_limit(previous)
+
+    assert consume(csv.reader) == consume(stdlib_csv.reader)
+
+
+@pytest.mark.parametrize("source_type", [list, tuple, iter])
+def test_reader_resumes_at_iterator_item_boundaries_after_errors(
+    source_type: Callable[..., Any],
+) -> None:
+    items = [
+        "first,row",
+        "",
+        '"open',
+        123,
+        "after,wrong-type",
+        type("é" * 205, (), {})(),
+        "after,long-type-name",
+        "record\nwith-suffix",
+        "after,newline",
+        '"over',
+        "é🚀é🚀é",
+        "after,overflow",
+        "nul\x00,x",
+        "last,row",
+    ]
+    previous = csv.field_size_limit(131_072)
+    try:
+        actual = csv.reader(source_type(items))
+        expected = stdlib_csv.reader(source_type(items))
+        for index in range(len(items)):
+            csv.field_size_limit(8 if index == 8 else 131_072)
+            assert _reader_event(actual) == _reader_event(expected)
+    finally:
+        csv.field_size_limit(previous)
+
+
+def test_list_reader_observes_edits_and_appends_between_records() -> None:
+    def consume(factory: Callable[..., Any]) -> list[tuple[int, object]]:
+        source = ["one,two", "stale,row"]
+        reader = factory(source)
+        first = _reader_event(reader)
+        source[1] = '"new'
+        source.extend(['data",three', "later,row"])
+        return [first, *(_reader_event(reader) for _ in range(3))]
+
+    assert consume(csv.reader) == consume(stdlib_csv.reader)
+
+
+@pytest.mark.parametrize("newline", ["", None, "\n", "\r", "\r\n"])
+@pytest.mark.parametrize("source_kind", ["StringIO", "TextIOWrapper", "file"])
+@pytest.mark.parametrize("prebuffered", [False, True])
+def test_reader_shares_text_cursor_and_newline_state(
+    newline: str | None, source_kind: str, prebuffered: bool, tmp_path: Path
+) -> None:
+    payload = 'skip,me\r\nfirst,é\r\n"two\n🚀",here\rthird,ok\nfourth,ok\r\n'
+    file = tmp_path / "cursor.csv"
+    file.write_bytes(payload.encode())
+
+    def consume(factory: Callable[..., Any]) -> list[object]:
+        if source_kind == "file":
+            source: io.TextIOBase = file.open("r", encoding="utf-8", newline=newline)
+        elif source_kind == "StringIO":
+            source = io.StringIO(payload, newline=newline)
+        else:
+            source = io.TextIOWrapper(
+                io.BytesIO(payload.encode()), encoding="utf-8", newline=newline
+            )
+        with source:
+            if prebuffered:
+                source.readline()
+            start = source.tell()
+            reader = factory(source)
+            results: list[object] = [_reader_event(reader), source.newlines]
+            try:
+                results.append(source.tell())
+            except OSError as exc:
+                results.append((type(exc), exc.args))
+            results.extend([source.readline(), _reader_event(reader), source.newlines])
+            source.seek(start)
+            results.extend([_reader_event(reader), source.read()])
+            results.extend([_reader_event(reader), source.tell()])
+            return results
+
+    assert consume(csv.reader) == consume(stdlib_csv.reader)
+
+
+@pytest.mark.parametrize(
+    ("encoding", "errors", "payload"),
+    [
+        ("utf-8", "strict", b"\xef\xbb\xbfa,b\r\n1,2\r\n"),
+        ("utf-8-sig", "strict", b"\xef\xbb\xbfa,b\r\n1,2\r\n"),
+        ("utf-16", "strict", "a,b\r\né,🚀\r\n".encode("utf-16")),
+        ("latin-1", "strict", b"a,b\r\n\xff,ok\r\n"),
+        ("utf-8", "strict", b"a,b\r\ninvalid,\xff\r\n"),
+        ("utf-8", "surrogateescape", b"a,b\r\ninvalid,\xff\r\n"),
+        ("utf-8", "replace", b"a,b\r\ninvalid,\xff\r\n"),
+    ],
+)
+def test_reader_uses_source_decoder(encoding: str, errors: str, payload: bytes) -> None:
+    def consume(factory: Callable[..., Any]) -> list[tuple[int, object]]:
+        with io.TextIOWrapper(
+            io.BytesIO(payload), encoding=encoding, errors=errors, newline=""
+        ) as source:
+            reader = factory(source)
+            return [_reader_event(reader) for _ in range(3)]
+
+    assert consume(csv.reader) == consume(stdlib_csv.reader)
+
+
+def test_reader_accepts_nonseekable_text_stream() -> None:
+    class Pipe(io.BytesIO):
+        def seekable(self) -> bool:
+            return False
+
+        def seek(self, pos: int, whence: int = 0) -> int:
+            raise io.UnsupportedOperation("seek")
+
+    data = '"a\nb",c\r\n日本語,🚀\r\n'.encode()
+
+    def consume(factory: Callable[..., Any]) -> list[list[str]]:
+        with io.TextIOWrapper(Pipe(data), encoding="utf-8", newline="") as source:
+            return list(factory(source))
+
+    assert consume(csv.reader) == consume(stdlib_csv.reader)
+
+
+def test_text_buffer_callbacks_can_change_field_limit_and_observe_iteration() -> None:
+    def consume(factory: Callable[..., Any]) -> tuple[list[object], list[object]]:
+        calls: list[object] = []
+
+        class CallbackBuffer(io.BytesIO):
+            @property
+            def closed(self) -> bool:
+                calls.append("closed")
+                return super().closed
+
+            def read1(self, size: int | None = -1) -> bytes:
+                calls.append(("read1", size))
+                stdlib_csv.field_size_limit(3)
+                return super().read1(size)
+
+        previous = stdlib_csv.field_size_limit(131_072)
+        try:
+            buffer = CallbackBuffer(b"overflow,ok\r\nx,y\n")
+            with io.TextIOWrapper(buffer, encoding="utf-8", newline="") as source:
+                calls.clear()
+                reader = factory(source)
+                observed: list[object] = [calls.copy(), _reader_event(reader)]
+                stdlib_csv.field_size_limit(131_072)
+                observed.extend([_reader_event(reader), _reader_event(reader)])
+                return calls.copy(), observed
+        finally:
+            stdlib_csv.field_size_limit(previous)
+
+    assert consume(csv.reader) == consume(stdlib_csv.reader)
+
+
+def test_reader_reenters_multiline_record_after_late_disk_buffer_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "callback.csv"
+    path.write_bytes(b"pre,offset\n")
+
+    def consume(factory: Callable[..., Any]) -> list[object]:
+        with path.open(encoding="utf-8", newline="") as source:
+            setattr(source, "_CHUNK_SIZE", 1)
+            reader = factory(source)
+            observed: list[object] = [_reader_event(reader)]
+            chunks = iter([b'left,"prefix\n', b'suffix",right\n'])
+            calls = 0
+
+            def read1(size: int) -> bytes:
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    observed.append(("nested", _reader_event(reader)))
+                return next(chunks, b"")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(source.buffer, "read1", read1)
+                for _ in range(3):
+                    event = _reader_event(reader)
+                    observed.append(event)
+            assert any(
+                isinstance(item, tuple) and item[0] == "nested" for item in observed
+            )
+            return observed
+
+    assert consume(csv.reader) == consume(stdlib_csv.reader)
+
+
+def test_reader_seeded_malformed_text_and_iterable_items() -> None:
+    rng = random.Random(509)
+    for _ in range(140):
+        delimiter = rng.choice([",", "\t", ";", "\x00", "🚀"])
+        alphabet = f'ab{delimiter}"\r\n\x00é界🚀\udfff'
+        items = [
+            "".join(rng.choices(alphabet, k=rng.randrange(40)))
+            for _ in range(rng.randrange(12))
+        ]
+        text = "".join(items)
+        newline = rng.choice(["", None, "\n", "\r", "\r\n"])
+        sources: list[tuple[Iterable[str], Iterable[str]]] = [
+            (io.StringIO(text, newline=newline), io.StringIO(text, newline=newline)),
+            (items, items),
+        ]
+        for source, oracle in sources:
+            try:
+                expected = stdlib_csv.reader(oracle, delimiter=delimiter)
+            except (TypeError, ValueError) as exc:
+                with pytest.raises(type(exc)) as actual_error:
+                    csv.reader(source, delimiter=delimiter)
+                assert actual_error.value.args == exc.args
+                continue
+            actual = csv.reader(source, delimiter=delimiter)
+            while True:
+                event = _reader_event(expected)
+                assert _reader_event(actual) == event, (delimiter, newline, items)
+                if event[1] == (StopIteration, ()):
+                    break
+
+
+def test_dict_reader_observes_fieldnames_and_raw_reader_replacements() -> None:
+    payload = "a,b,c,d,e,f\n\n1,,3,4,5,6,7\nraw,skip\nh,h,x\n\np,q\n\nr,s,t,u\n\n"
+
+    def consume(factory: Callable[..., Any]) -> list[object]:
+        fields = ["a", "b", "c", "d", "e", "f"]
+        reader = factory(
+            io.StringIO(payload, newline=""),
+            fieldnames=fields,
+            restkey="a",
+            restval=["missing"],
+        )
+        observed: list[object] = [reader.fieldnames is fields, _reader_event(reader)]
+        fields[1] = "a"
+        observed.extend([_reader_event(reader), _reader_event(reader.reader)])
+        observed.append(reader.line_num)
+        reader.fieldnames = None
+        observed.extend([_reader_event(reader), reader.fieldnames, reader.line_num])
+        fields_tuple = ("replacement",)
+        reader.fieldnames = fields_tuple
+        reader.restkey = None
+        observed.extend([reader.fieldnames is fields_tuple, _reader_event(reader)])
+        observed.extend([_reader_event(reader), reader.reader.line_num])
+        replacement = stdlib_csv.reader(["new,source", "after,swap"])
+        reader.reader = replacement
+        observed.extend([reader.reader is replacement, _reader_event(reader)])
+        observed.extend([_reader_event(reader.reader), reader.line_num])
+        return observed
+
+    assert consume(csv.DictReader) == consume(stdlib_csv.DictReader)
+
+
+@pytest.mark.parametrize("assign_after_construction", [False, True])
+def test_dict_reader_fieldname_iterators_follow_running_python(
+    assign_after_construction: bool,
+) -> None:
+    def consume(factory: Callable[..., Any]) -> list[object]:
+        fields = iter(["a", "b", "c"])
+        if assign_after_construction:
+            reader = factory(io.StringIO("one,two\nthree,four\n"))
+            reader.fieldnames = fields
+        else:
+            reader = factory(io.StringIO("one,two\nthree,four\n"), fieldnames=fields)
+        return [
+            reader.fieldnames is fields,
+            _reader_event(reader),
+            _reader_event(reader),
+            list(fields),
+        ]
+
+    assert consume(csv.DictReader) == consume(stdlib_csv.DictReader)
+
+
+def test_dict_reader_uses_dynamic_fieldnames_for_each_property_access() -> None:
+    def consume(base: Any) -> list[object]:
+        observed: list[object] = []
+
+        class Dynamic(base):  # type: ignore[misc]
+            @property
+            def fieldnames(self) -> list[str] | None:
+                observed.append(self.line_num)
+                value = super().fieldnames
+                return None if value is None else [*value, "generated"]
+
+        reader = Dynamic(io.StringIO("header,other\n\nleft\nright,value,tail\n"))
+        for _ in range(3):
+            observed.append(_reader_event(reader))
+        return observed
+
+    assert consume(csv.DictReader) == consume(stdlib_csv.DictReader)
+
+
+def test_dict_reader_observes_replaced_getter_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def replacement(self: Any) -> list[str]:
+        self.line_num = self.reader.line_num
+        return ["changed"]
+
+    expected = stdlib_csv.DictReader(["header", "one", "two", "three", "four"])
+    actual = csv.DictReader(["header", "one", "two", "three", "four"])
+    for _ in range(2):
+        assert next(actual) == next(expected)
+    getter = vars(stdlib_csv.DictReader)["fieldnames"].fget
+    with monkeypatch.context() as patch:
+        patch.setattr(getter, "__code__", replacement.__code__)
+        assert next(actual) == next(expected) == {"changed": "three"}
+        assert actual.line_num == expected.line_num
+    assert next(actual) == next(expected) == {"header": "four"}
+
+
+@pytest.mark.parametrize("on_base", [False, True])
+def test_dict_reader_observes_live_class_fieldnames_descriptor(
+    on_base: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def consume(factory: Callable[..., Any]) -> list[object]:
+        reader = factory(io.StringIO("a,b\n1,2\n3,4\n5,6\n7,8\n"))
+        observed: list[object] = [_reader_event(reader)]
+        cls = stdlib_csv.DictReader if on_base else factory
+        original = getattr(cls, "fieldnames")
+
+        def fieldnames(instance: Any) -> list[str]:
+            observed.append(instance.line_num)
+            names = original.__get__(instance, type(instance))
+            return [f"renamed_{name}" for name in names]
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cls, "fieldnames", property(fieldnames, original.fset))
+            observed.append(_reader_event(reader))
+            observed.append(_reader_event(reader))
+        observed.append(_reader_event(reader))
+        return observed
+
+    assert consume(csv.DictReader) == consume(stdlib_csv.DictReader)
+
+
+def test_dict_reader_reads_restval_for_each_missing_field_at_current_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def consume(factory: Callable[..., Any]) -> tuple[int, object]:
+        reader = factory(["a,b,c", "1,2,3", "4"])
+        assert next(reader) == {"a": "1", "b": "2", "c": "3"}
+        counter = iter(range(2))
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                factory,
+                "restval",
+                property(lambda instance: (instance.line_num, next(counter))),
+                raising=False,
+            )
+            return _reader_event(reader)
+
+    expected = (3, {"a": "4", "b": (3, 0), "c": (3, 1)})
+    assert consume(csv.DictReader) == consume(stdlib_csv.DictReader) == expected
+
+
+def test_dict_reader_seeded_ragged_rows_duplicate_headers_and_blank_headers() -> None:
+    rng = random.Random(865)
+    values = ["", "a", ",", '"', "\r", "\n", "é", "東京", "🚀"]
+    for _ in range(80):
+        header = rng.choices(["a", "b", "", "東京"], k=rng.randrange(10))
+        rows = [rng.choices(values, k=rng.randrange(11)) for _ in range(12)]
+        target = io.StringIO(newline="")
+        stdlib_csv.writer(target).writerows([header, *rows])
+        dialect = "excel" if rng.randrange(2) else stdlib_csv.excel
+        restkey = rng.choice([None, "a", "trailing"])
+        restval = rng.choice([None, "missing"])
+        payload = target.getvalue()
+        expected = stdlib_csv.DictReader(
+            io.StringIO(payload, newline=""),
+            dialect=dialect,
+            restkey=restkey,
+            restval=restval,
+        )
+        actual = csv.DictReader(
+            io.StringIO(payload, newline=""),
+            dialect=dialect,
+            restkey=restkey,
+            restval=restval,
+        )
+        assert actual.dialect is expected.dialect
+        for _ in range(14):
+            assert _reader_event(actual) == _reader_event(expected), (header, rows)
+        assert actual.fieldnames == expected.fieldnames

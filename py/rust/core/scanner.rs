@@ -372,24 +372,34 @@ impl CanonicalFields {
     target_endian = "little"
 ))]
 #[inline]
+pub(crate) fn pack_byte_mask(matches: [std::arch::aarch64::uint8x16_t; 4]) -> u64 {
+    use std::arch::aarch64::*;
+    unsafe {
+        let weights = vld1q_u8([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+        let [a, b, c, d] = matches.map(|m| vandq_u8(m, weights));
+        let pairs = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(c, d));
+        vget_lane_u64::<0>(vreinterpret_u64_u8(vpadd_u8(
+            vget_low_u8(pairs),
+            vget_high_u8(pairs),
+        )))
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
 fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
     use std::arch::aarch64::*;
 
     // Each 16-byte load is inside the window. Pairwise sums pack the selected
     // weights in each eight lanes into one byte of the result.
     unsafe {
-        let weights = vld1q_u8([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
-        let pack = |matches: [uint8x16_t; 4]| {
-            let [a, b, c, d] = matches.map(|m| vandq_u8(m, weights));
-            let pairs = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(c, d));
-            vget_lane_u64::<0>(vreinterpret_u64_u8(vpadd_u8(
-                vget_low_u8(pairs),
-                vget_high_u8(pairs),
-            )))
-        };
         let bytes: [_; 4] = std::array::from_fn(|i| vld1q_u8(block.as_ptr().add(i * 16)));
-        let quotes = pack(bytes.map(|x| vceqq_u8(x, vdupq_n_u8(b'"'))));
-        let separators = pack(bytes.map(|x| {
+        let quotes = pack_byte_mask(bytes.map(|x| vceqq_u8(x, vdupq_n_u8(b'"'))));
+        let separators = pack_byte_mask(bytes.map(|x| {
             let newline = vorrq_u8(
                 vceqq_u8(x, vdupq_n_u8(b'\r')),
                 vceqq_u8(x, vdupq_n_u8(b'\n')),
