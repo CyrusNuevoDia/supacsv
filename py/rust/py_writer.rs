@@ -142,12 +142,91 @@ fn append_wide_field<T: Copy + Into<u32>>(out: &mut WideRecord, field: &[T], del
     }
 }
 
+const FLOAT_CACHE_SIZE: usize = 512;
+const FLOAT_WARMUP: usize = 128;
+const FLOAT_MISS_LIMIT: usize = 128;
+
+#[derive(Clone, Copy, Default)]
+struct CachedFloatSpelling {
+    bits: u64,
+    length: usize,
+    bytes: [u8; 32],
+}
+
+#[derive(Default)]
+struct FloatSpellings {
+    slots: Vec<CachedFloatSpelling>,
+    misses: usize,
+    warmup_left: usize,
+}
+
+fn append_python_float(
+    py: Python<'_>,
+    out: &mut Vec<u8>,
+    value: f64,
+    delimiter: u8,
+    single: bool,
+    cache: &mut Option<FloatSpellings>,
+) -> PyResult<()> {
+    let bits = value.to_bits();
+    let slot = if let Some(cache) = cache.as_mut().and_then(|cache| {
+        if cache.warmup_left != 0 {
+            cache.warmup_left -= 1;
+            return None;
+        }
+        (cache.misses < FLOAT_MISS_LIMIT).then_some(cache)
+    }) {
+        if cache.slots.is_empty() {
+            cache
+                .slots
+                .resize(FLOAT_CACHE_SIZE, CachedFloatSpelling::default());
+        }
+        let index = crate::core::float_slot::<FLOAT_CACHE_SIZE>(bits);
+        let slot = &mut cache.slots[index];
+        if slot.length != 0 && slot.bits == bits {
+            cache.misses = 0;
+            append_field(out, &slot.bytes[..slot.length], delimiter, single);
+            return Ok(());
+        }
+        cache.misses += 1;
+        Some(slot)
+    } else {
+        None
+    };
+
+    // Use CPython's float repr, including exponent spelling and -0.0.
+    let chars = unsafe {
+        ffi::PyOS_double_to_string(
+            value,
+            b'r' as std::ffi::c_char,
+            0,
+            ffi::Py_DTSF_ADD_DOT_0,
+            std::ptr::null_mut(),
+        )
+    };
+    if chars.is_null() {
+        return Err(PyErr::fetch(py));
+    }
+    let bytes = unsafe { CStr::from_ptr(chars).to_bytes() };
+    if let Some(slot) = slot
+        && bytes.len() <= slot.bytes.len()
+    {
+        slot.bits = bits;
+        slot.length = bytes.len();
+        slot.bytes[..slot.length].copy_from_slice(bytes);
+    }
+    append_field(out, bytes, delimiter, single);
+    unsafe { ffi::PyMem_Free(chars.cast()) };
+    Ok(())
+}
+
 fn minimal_record<'py>(
     py: Python<'py>,
     row: &Bound<'py, PyAny>,
     delimiter: u8,
     record: &mut Vec<u8>,
     wide: &mut WideRecord,
+    floats: &mut Option<FloatSpellings>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let is_list = row.is_exact_instance_of::<PyList>();
     if !is_list && !row.is_exact_instance_of::<PyTuple>() {
@@ -165,6 +244,7 @@ fn minimal_record<'py>(
     };
     if count >= 5 && delimiter.is_ascii() {
         record.clear();
+        record.reserve(256);
         wide.clear();
         let encoded = with_critical_section(row, || -> PyResult<bool> {
             let len = unsafe {
@@ -273,24 +353,14 @@ fn minimal_record<'py>(
                     }
                     integer.format(n).as_bytes()
                 } else if ffi::PyFloat_CheckExact(cell) != 0 {
-                    // Use CPython's float repr, including exponent spelling and -0.0.
-                    let chars = ffi::PyOS_double_to_string(
-                        ffi::PyFloat_AS_DOUBLE(cell),
-                        b'r' as std::ffi::c_char,
-                        0,
-                        ffi::Py_DTSF_ADD_DOT_0,
-                        std::ptr::null_mut(),
-                    );
-                    if chars.is_null() {
-                        return Err(PyErr::fetch(py));
-                    }
-                    append_field(
+                    append_python_float(
+                        py,
                         record,
-                        CStr::from_ptr(chars).to_bytes(),
+                        ffi::PyFloat_AS_DOUBLE(cell),
                         delimiter,
                         len == 1,
-                    );
-                    ffi::PyMem_Free(chars.cast());
+                        floats,
+                    )?;
                     continue;
                 } else {
                     return Ok(false);
@@ -334,10 +404,15 @@ struct WriterTarget {
     write: Py<PyAny>,
 }
 
+enum Fallback {
+    // A custom factory's bound method is captured at writer construction.
+    BoundRow(Py<PyAny>),
+    Native(Py<PyAny>),
+}
 #[pyclass(frozen)]
 pub struct MinimalWriter {
     write: Py<PyAny>,
-    fallback_row: OnceLock<Py<PyAny>>,
+    fallback_row: OnceLock<Fallback>,
     fallback_factory: Py<PyAny>,
     fallback_depth: AtomicUsize,
     #[pyo3(get)]
@@ -352,10 +427,11 @@ impl MinimalWriter {
         row: &Bound<'_, PyAny>,
         buffer: &mut Vec<u8>,
         wide: &mut WideRecord,
+        floats: &mut Option<FloatSpellings>,
     ) -> PyResult<Py<PyAny>> {
         let py = row.py();
         if self.fallback_depth.load(Ordering::Relaxed) == 0
-            && let Some(text) = minimal_record(py, row, self.delimiter, buffer, wide)?
+            && let Some(text) = minimal_record(py, row, self.delimiter, buffer, wide, floats)?
             // Python 3.10 treats NUL as its absent escape character.
             && !(self.legacy_nul && (memchr::memchr(0, buffer).is_some() || wide.as_slice().contains(&0)))
         {
@@ -378,11 +454,15 @@ impl MinimalWriter {
             let writer = self
                 .fallback_factory
                 .call1(py, (target, self.dialect.bind(py)))?;
-            let writerow = writer.getattr(py, pyo3::intern!(py, "writerow"))?;
-            self.fallback_row.get_or_init(|| writerow)
+            self.fallback_row.get_or_init(|| Fallback::Native(writer))
         };
         self.fallback_depth.fetch_add(1, Ordering::Relaxed);
-        let result = fallback.call1(py, (row,));
+        let result = match fallback {
+            Fallback::BoundRow(method) => method.call1(py, (row,)),
+            Fallback::Native(writer) => {
+                writer.call_method1(py, pyo3::intern!(py, "writerow"), (row,))
+            }
+        };
         self.fallback_depth.fetch_sub(1, Ordering::Relaxed);
         result
     }
@@ -404,7 +484,10 @@ impl MinimalWriter {
         Self {
             legacy_nul: *LEGACY_NUL.get_or_init(|| py.version_info().minor < 11),
             write,
-            fallback_row: fallback_row.map(OnceLock::from).unwrap_or_default(),
+            fallback_row: fallback_row
+                .map(Fallback::BoundRow)
+                .map(OnceLock::from)
+                .unwrap_or_default(),
             fallback_factory,
             fallback_depth: AtomicUsize::new(0),
             dialect,
@@ -414,11 +497,7 @@ impl MinimalWriter {
 
     #[pyo3(signature = (row, /))]
     fn writerow(&self, row: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        self.write_record(
-            row,
-            &mut Vec::with_capacity(256),
-            &mut WideRecord::default(),
-        )
+        self.write_record(row, &mut Vec::new(), &mut WideRecord::default(), &mut None)
     }
 
     #[pyo3(signature = (rows, /))]
@@ -426,9 +505,14 @@ impl MinimalWriter {
         // Local storage allows write callbacks to reenter this same writer.
         let mut buffer = Vec::with_capacity(256);
         let mut wide = WideRecord::default();
+        // No Python objects or row references survive a write callback.
+        let mut floats = Some(FloatSpellings {
+            warmup_left: FLOAT_WARMUP,
+            ..FloatSpellings::default()
+        });
         for row in rows.try_iter()? {
             let row = row?;
-            let result = self.write_record(&row, &mut buffer, &mut wide);
+            let result = self.write_record(&row, &mut buffer, &mut wide, &mut floats);
             drop(row);
             drop(result?);
         }
@@ -438,8 +522,8 @@ impl MinimalWriter {
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
         visit.call(&self.write)?;
         visit.call(&self.fallback_factory)?;
-        if let Some(writerow) = self.fallback_row.get() {
-            visit.call(writerow)?;
+        if let Some(Fallback::BoundRow(obj) | Fallback::Native(obj)) = self.fallback_row.get() {
+            visit.call(obj)?;
         }
         visit.call(&self.dialect)
     }

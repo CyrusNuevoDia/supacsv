@@ -321,6 +321,27 @@ def test_large_rows_with_quotes_crossing_blocks(header: bool) -> None:
         assert rows[-1] == [5, 6, "unfinished\n"]
 
 
+@pytest.mark.parametrize("marks", [("q", "r"), ("é", "ê")])
+def test_large_rows_preserve_distinct_floats_and_escaped_text(
+    marks: tuple[str, str],
+) -> None:
+    # The two notes differ only in their middle. Adjacent floats and quoted
+    # numeric spellings must survive repeated values across many blocks.
+    prefix = "a" * 88
+    suffix = "z" * 88
+    tokens = ["1.0", "1.0000000000000002", "-1.0", "5e-324", '"1.0"']
+    notes = [f'{prefix} {mark} "quoted" {suffix}' for mark in marks]
+    quoted_notes = [note.replace('"', '""') for note in notes]
+    records = [f'"{note}",{token}\n' for note in quoted_notes for token in tokens]
+    data = ("note,value\n" + "".join(records) * 1200).encode()
+    rows = parse(data)
+    values = [1.0, math.nextafter(1.0, math.inf), -1.0, 5e-324, "1.0"]
+    assert rows == [{"note": note, "value": v} for note in notes for v in values] * 1200
+    invalid = records[0].encode().replace(marks[0].encode(), b"\xff", 1)
+    with pytest.raises(UnicodeDecodeError):
+        parse(data + invalid)
+
+
 def test_short_field_copy_handles_ascii_and_utf8_boundaries() -> None:
     for width in (2, 3, 4, 7, 8, 15, 16, 31, 32):
         fields = [b"a" * width, b"x" * (width - 1) + b"\x00"]

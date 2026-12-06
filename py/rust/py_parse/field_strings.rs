@@ -18,7 +18,7 @@ pub(super) fn sample_has_repeated_fields(data: &[u8], delim: u8) -> bool {
     let (mut fields, mut repeats) = (0, 0);
     for line in data[..data.len().min(16_384)].split(|ch| matches!(ch, b'\r' | b'\n')) {
         for (col, field) in line.split(|&ch| ch == delim).take(128).enumerate() {
-            if (2..=256).contains(&field.len()) {
+            if (2..=512).contains(&field.len()) {
                 let slot = &mut slots[(field_bucket(field) + col * 37) & 255];
                 let candidate = (col, field);
                 if *slot == Some(candidate) {
@@ -59,13 +59,27 @@ impl StringColumnCache {
         bytes: &[u8],
         source_is_ascii: bool,
     ) -> PyResult<*mut ffi::PyObject> {
-        if self.misses_left == 0 || !(2..=256).contains(&bytes.len()) {
+        if self.misses_left == 0 || !(2..=512).contains(&bytes.len()) {
             return unsafe { new_field_str(py, bytes, source_is_ascii) };
         }
         if self.entries.is_empty() {
-            self.entries.resize_with(32, || None);
+            // Prose columns can have more distinct values than categorical labels.
+            self.entries
+                .resize_with(if bytes.len() >= 48 { 256 } else { 32 }, || None);
         }
-        let slot = field_bucket(bytes) & 31;
+        let large = self.entries.len() == 256;
+        let slot = if large && bytes.len() >= 32 {
+            let n = bytes.len();
+            let word = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+            let fingerprint = word(0)
+                ^ word(n / 8).rotate_left(13)
+                ^ word(n / 4).rotate_left(31)
+                ^ word(n - 8).rotate_left(49)
+                ^ n as u64;
+            (fingerprint.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize
+        } else {
+            field_bucket(bytes) & (self.entries.len() - 1)
+        };
         let entry = &mut self.entries[slot];
         if let Some(field) = entry
             && field.bytes.as_ref() == bytes
@@ -75,7 +89,9 @@ impl StringColumnCache {
         }
 
         let value = unsafe { new_field_str(py, bytes, source_is_ascii)? };
-        self.misses_left -= 1;
+        if !large || entry.is_some() {
+            self.misses_left -= 1;
+        }
         if self.misses_left == 0 {
             self.entries.clear();
         } else if entry.is_none() {

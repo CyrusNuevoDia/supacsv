@@ -116,18 +116,42 @@ pub fn write_i64(out: &mut Vec<u8>, v: i64, buf: &mut itoa::Buffer) {
 
 #[inline]
 pub fn write_f64(out: &mut Vec<u8>, v: f64, buf: &mut ryu::Buffer) {
-    if v.is_nan() {
-        out.extend_from_slice(b"NaN");
-    } else if v.is_infinite() {
-        if v.is_sign_negative() {
-            out.extend_from_slice(b"-Infinity");
-        } else {
-            out.extend_from_slice(b"Infinity");
-        }
-    } else if v == 0.0 {
-        out.extend_from_slice(b"0.0");
+    if let Some(special) = special_float(v) {
+        out.extend_from_slice(special);
     } else {
         out.extend_from_slice(buf.format_finite(v).as_bytes());
+    }
+}
+
+#[inline]
+fn special_float(v: f64) -> Option<&'static [u8]> {
+    if v.is_nan() {
+        Some(b"NaN")
+    } else if v.is_infinite() {
+        if v.is_sign_negative() {
+            Some(b"-Infinity")
+        } else {
+            Some(b"Infinity")
+        }
+    } else if v == 0.0 {
+        Some(b"0.0")
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn write_float_to_output(out: &mut Vec<u8>, v: f64) {
+    if let Some(special) = special_float(v) {
+        out.extend_from_slice(special);
+        return;
+    }
+    let start = out.len();
+    out.reserve(24);
+    // Ryū requires a finite double and up to 24 writable bytes.
+    unsafe {
+        let written = ryu::raw::format64(v, out.as_mut_ptr().add(start));
+        out.set_len(start + written);
     }
 }
 
@@ -160,12 +184,11 @@ const MISS_LIMIT: usize = 128;
 #[derive(Clone, Copy, Default)]
 struct CachedFloat {
     bits: u64,
-    start: usize,
-    end: usize,
+    text: [u8; 24],
+    len: u8,
 }
 
 pub struct FloatEncoder {
-    buffer: ryu::Buffer,
     cache: Vec<CachedFloat>,
     consecutive_misses: usize,
 }
@@ -174,7 +197,6 @@ impl FloatEncoder {
     pub fn new(row_count: usize) -> Self {
         Self {
             cache: Vec::new(),
-            buffer: ryu::Buffer::new(),
             consecutive_misses: if row_count >= MISS_LIMIT {
                 0
             } else {
@@ -186,7 +208,7 @@ impl FloatEncoder {
     #[inline]
     pub fn write(&mut self, out: &mut Vec<u8>, v: f64) {
         if self.consecutive_misses == MISS_LIMIT {
-            write_f64(out, v, &mut self.buffer);
+            write_float_to_output(out, v);
             return;
         }
         if self.cache.is_empty() {
@@ -194,26 +216,61 @@ impl FloatEncoder {
         }
 
         let bits = v.to_bits();
-        let mixed = (bits ^ (bits >> 32)).wrapping_mul(0x9e3779b97f4a7c15);
-        let index = (mixed >> (64 - FLOAT_CACHE_SIZE.trailing_zeros())) as usize;
+        let index = crate::core::float_slot::<FLOAT_CACHE_SIZE>(bits);
         let slot = &mut self.cache[index];
-        // An empty slot has end == 0. Every spelling occupies at least one byte,
-        // and its offsets stay valid across reallocations of the append-only output.
-        if slot.bits == bits && slot.end != 0 {
+        if slot.len != 0 && slot.bits == bits {
             self.consecutive_misses = 0;
-            out.extend_from_within(slot.start..slot.end);
+            let len = usize::from(slot.len);
+            if len <= 8 {
+                // Copy a fixed-size word; only the spelling is part of the result.
+                let end = out.len() + len;
+                out.extend_from_slice(&slot.text[..8]);
+                out.truncate(end);
+            } else {
+                out.extend_from_slice(&slot.text[..len]);
+            }
         } else {
             let start = out.len();
             if !write_hundredths(out, v) {
-                write_f64(out, v, &mut self.buffer);
+                write_float_to_output(out, v);
             }
-            *slot = CachedFloat {
-                bits,
-                start,
-                end: out.len(),
-            };
+            let end = out.len();
+            let len = end - start;
+            if len <= 8
+                && let Some(first) = end.checked_sub(8)
+            {
+                // The leading bytes may belong to the preceding field.
+                let word = u64::from_le_bytes(out[first..end].try_into().unwrap());
+                slot.text[..8].copy_from_slice(&(word >> ((8 - len) * 8)).to_le_bytes());
+            } else {
+                slot.text[..len].copy_from_slice(&out[start..end]);
+            }
+            slot.bits = bits;
+            slot.len = len as u8;
             self.consecutive_misses += 1;
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn cached_float_spelling_survives_output_replacement() {
+    let mut encoder = FloatEncoder::new(1024);
+    for (value, expected) in [
+        (4.25, b"4.25".as_slice()),
+        (f64::NEG_INFINITY, b"-Infinity".as_slice()),
+        (-f64::MIN_POSITIVE, b"-2.2250738585072014e-308".as_slice()),
+    ] {
+        let mut first = Vec::new();
+        encoder.write(&mut first, value);
+        assert_eq!(first, expected);
+        first.clear();
+        encoder.write(&mut first, value);
+        assert_eq!(first, expected);
+        let mut second = b"x,".to_vec();
+        encoder.write(&mut second, value);
+        assert_eq!(&second[2..], expected);
+        assert_eq!(encoder.consecutive_misses, 0);
     }
 }
 
@@ -279,8 +336,12 @@ fn cached_floats_match_plain_formatting_across_collisions_and_buffer_growth() {
 }
 
 #[inline]
-pub fn write_header_row(out: &mut Vec<u8>, headers: &[&[u8]], delim: &[u8]) {
-    for (i, h) in headers.iter().enumerate() {
+pub fn write_header_row<'a>(
+    out: &mut Vec<u8>,
+    headers: impl Iterator<Item = &'a [u8]>,
+    delim: &[u8],
+) {
+    for (i, h) in headers.enumerate() {
         if i > 0 {
             out.extend_from_slice(delim);
         }

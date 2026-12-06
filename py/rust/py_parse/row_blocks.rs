@@ -14,6 +14,8 @@ enum Kind {
     Escaped,
     Int,
     Float,
+    StoreFloat,
+    ReuseFloat,
     Bool,
     BigInt,
 }
@@ -39,6 +41,95 @@ struct Block<'a, const LINES: bool> {
     physical_lines: Vec<u32>,
     embedded: u32,
     complete_rows: usize,
+}
+
+const FLOAT_SLOTS: usize = 8192;
+
+#[derive(Default)]
+struct BoxedNumbers {
+    small_ints: Vec<Py<PyAny>>,
+    floats: Vec<Option<Py<PyAny>>>,
+}
+
+#[derive(Default)]
+struct RepeatedFloats {
+    columns: Vec<usize>,
+    tags: Vec<u64>,
+}
+
+impl RepeatedFloats {
+    fn sample<const LINES: bool>(block: &Block<'_, LINES>, input_len: usize) -> Self {
+        let mut pool = Self::default();
+        if input_len < 2 * 1024 * 1024 || !block.schema.cast || block.row_ends.len() < 128 {
+            return pool;
+        }
+        #[derive(Default)]
+        struct Sample {
+            tags: Option<Box<[u64; 128]>>,
+            seen: usize,
+            hits: usize,
+        }
+        let mut columns: Vec<Sample> = Vec::new();
+        let mut start = 0;
+        for &end in block.row_ends.iter().take(1024) {
+            let end = end as usize;
+            let width = (end - start).min(128);
+            if columns.len() < width {
+                columns.resize_with(width, Sample::default);
+            }
+            for (col, sample) in columns[..width].iter_mut().enumerate() {
+                if matches!(block.kinds[start + col], Kind::Float) {
+                    let bits = block.values[start + col];
+                    // Autocast only produces finite floats, leaving this NaN bit pattern free.
+                    let tags = sample.tags.get_or_insert_with(|| Box::new([u64::MAX; 128]));
+                    let slot = &mut tags[crate::core::float_slot::<128>(bits)];
+                    sample.hits += usize::from(*slot == bits);
+                    sample.seen += 1;
+                    *slot = bits;
+                }
+            }
+            start = end;
+        }
+        for (col, sample) in columns.iter().enumerate() {
+            if sample.seen >= 128 && sample.hits * 32 >= sample.seen {
+                pool.columns.push(col);
+            }
+        }
+        if !pool.columns.is_empty() {
+            pool.tags.resize(FLOAT_SLOTS, u64::MAX);
+        }
+        pool
+    }
+
+    fn mark_repeats<const LINES: bool>(&mut self, block: &mut Block<'_, LINES>) {
+        if self.columns.is_empty() {
+            return;
+        }
+        // Only committed rows reach the consumer. Tokens from an open quoted
+        // tail will be scanned again, so they cannot populate a shared slot yet.
+        let mut start = 0;
+        for &end in &block.row_ends {
+            let end = end as usize;
+            for &col in &self.columns {
+                let i = start + col;
+                if i >= end {
+                    break;
+                }
+                if matches!(block.kinds[i], Kind::Float) {
+                    let bits = block.values[i];
+                    let slot = crate::core::float_slot::<FLOAT_SLOTS>(bits);
+                    if self.tags[slot] == bits {
+                        block.kinds[i] = Kind::ReuseFloat;
+                        block.values[i] = slot as u64;
+                    } else {
+                        block.kinds[i] = Kind::StoreFloat;
+                        self.tags[slot] = bits;
+                    }
+                }
+            }
+            start = end;
+        }
+    }
 }
 
 impl<'a, const LINES: bool> Block<'a, LINES> {
@@ -106,10 +197,25 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
         col: usize,
         kind: Kind,
         word: u64,
+        floats: &mut Vec<Option<Py<PyAny>>>,
     ) -> PyResult<*mut ffi::PyObject> {
         match kind {
             Kind::Int => unsafe { new_py_i64(sink.py, word as i64) },
             Kind::Float => unsafe { new_py_f64(sink.py, f64::from_bits(word)) },
+            Kind::StoreFloat => {
+                if floats.is_empty() {
+                    floats.resize_with(FLOAT_SLOTS, || None);
+                }
+                let value = unsafe { new_py_f64(sink.py, f64::from_bits(word))? };
+                floats[crate::core::float_slot::<FLOAT_SLOTS>(word)] =
+                    Some(unsafe { crate::py_util::py_from_borrowed_ptr(sink.py, value) });
+                Ok(value)
+            }
+            Kind::ReuseFloat => Ok(floats[word as usize]
+                .as_ref()
+                .expect("producer populated the slot in a preceding field")
+                .clone_ref(sink.py)
+                .into_ptr()),
             Kind::Bool => Ok(unsafe { new_py_bool(word != 0) }),
             Kind::BigInt => unsafe { new_py_bigint(sink.py, self.bytes(kind, word)) },
             Kind::Source | Kind::Escaped => {
@@ -127,6 +233,7 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
         &self,
         sink: &mut PyRowSink<'_, CACHE>,
         lines: &mut Option<(&mut usize, &mut Vec<usize>)>,
+        numbers: &mut BoxedNumbers,
     ) -> PyResult<()> {
         let mut start = 0;
         for (r, &end) in self.row_ends.iter().enumerate() {
@@ -156,7 +263,25 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
             };
             let row = unsafe { Bound::<PyAny>::from_owned_ptr_or_err(sink.py, ptr)? };
             for (col, (kind, word)) in fields.enumerate() {
-                let value = self.box_field(sink, col, kind, word)?;
+                if OBJECTS && matches!(kind, Kind::Int) {
+                    let idx = word.wrapping_add(5);
+                    if idx < numbers.small_ints.len() as u64 {
+                        // PyDict_SetItem retains its value. The parse already owns
+                        // the integer, so this path needs no new owned reference.
+                        if unsafe {
+                            ffi::PyDict_SetItem(
+                                ptr,
+                                sink.header_keys.items[col],
+                                numbers.small_ints[idx as usize].as_ptr(),
+                            )
+                        } < 0
+                        {
+                            return Err(PyErr::fetch(sink.py));
+                        }
+                        continue;
+                    }
+                }
+                let value = self.box_field(sink, col, kind, word, &mut numbers.floats)?;
                 if OBJECTS {
                     let rc =
                         unsafe { ffi::PyDict_SetItem(ptr, sink.header_keys.items[col], value) };
@@ -278,7 +403,7 @@ pub(super) fn parse<const CACHE: bool>(
         (data.len() / 64).clamp(16, 262_144),
     )?;
     sink.source_is_ascii = ascii;
-    let consumed = process::<CACHE, false>(data, cfg, BLOCK_SIZE, &mut sink, None)?;
+    let consumed = process::<CACHE, false>(data, cfg, BLOCK_SIZE, true, &mut sink, None)?;
     if consumed < data.len() {
         scan_csv(&data[consumed..], cfg, &mut sink)?;
     }
@@ -287,7 +412,7 @@ pub(super) fn parse<const CACHE: bool>(
 
 /// The splitter owns this buffer and has already applied BOM, skip and detection.
 /// Retain the same key objects across reads, including duplicate header names.
-pub(crate) fn stream_batch(
+pub(crate) fn stream_batch<const COMPLETE: bool>(
     py: Python<'_>,
     data: &[u8],
     cfg: ScanConfig<'_>,
@@ -304,9 +429,9 @@ pub(crate) fn stream_batch(
         .extend(keys.iter().map(|key| key.clone_ref(py).into_ptr()));
     sink.source_is_ascii = data.is_ascii();
     let consumed = if lines.is_some() {
-        process::<false, true>(data, cfg, 32 * 1024, &mut sink, lines)?
+        process::<false, true>(data, cfg, 32 * 1024, COMPLETE, &mut sink, lines)?
     } else {
-        process::<false, false>(data, cfg, 32 * 1024, &mut sink, None)?
+        process::<false, false>(data, cfg, 32 * 1024, COMPLETE, &mut sink, None)?
     };
     Ok((
         consumed,
@@ -318,6 +443,7 @@ fn process<const CACHE: bool, const LINES: bool>(
     data: &[u8],
     cfg: ScanConfig<'_>,
     block_size: usize,
+    complete_input: bool,
     sink: &mut PyRowSink<'_, CACHE>,
     mut lines: Option<(&mut usize, &mut Vec<usize>)>,
 ) -> PyResult<usize> {
@@ -327,26 +453,40 @@ fn process<const CACHE: bool, const LINES: bool>(
         width: (!sink.need_header && sink.has_header).then_some(sink.header_keys.items.len()),
         cast: sink.cast_auto,
     };
+    let mut numbers = BoxedNumbers::default();
+    if data.len() >= 2 * 1024 * 1024 && sink.has_header && sink.cast_auto {
+        numbers.small_ints.reserve(262);
+        for value in -5..=256 {
+            numbers
+                .small_ints
+                .push(unsafe { crate::py_util::py_from_owned_ptr(py, new_py_i64(py, value)?) });
+        }
+    }
     let mut tail = data;
     thread::scope(|scope| -> PyResult<()> {
         let (tx, mut rx) = mpsc::sync_channel(1);
         let Ok(producer) = thread::Builder::new().spawn_scoped(scope, move || {
             let mut remaining = data;
+            let mut pool = None;
             while !remaining.is_empty() {
-                let last = remaining.len() <= block_size;
+                let last = complete_input && remaining.len() <= block_size;
                 let n = if last {
                     remaining.len()
                 } else {
-                    let Some(i) = memchr::memrchr(b'\n', &remaining[..block_size]) else {
+                    let Some(i) =
+                        memchr::memrchr(b'\n', &remaining[..remaining.len().min(block_size)])
+                    else {
                         break;
                     };
                     i + 1
                 };
-                let block = Block::<LINES>::scan(&remaining[..n], cfg, schema, last);
+                let mut block = Block::<LINES>::scan(&remaining[..n], cfg, schema, last);
                 let used = block.complete_bytes;
                 if used == 0 {
                     break;
                 }
+                let floats = pool.get_or_insert_with(|| RepeatedFloats::sample(&block, data.len()));
+                floats.mark_repeats(&mut block);
                 schema = block.schema;
                 if tx.send(block).is_err() {
                     break;
@@ -370,9 +510,9 @@ fn process<const CACHE: bool, const LINES: bool>(
                     }
                 };
                 if sink.has_header {
-                    block.append::<CACHE, true>(sink, &mut lines)?;
+                    block.append::<CACHE, true>(sink, &mut lines, &mut numbers)?;
                 } else {
-                    block.append::<CACHE, false>(sink, &mut lines)?;
+                    block.append::<CACHE, false>(sink, &mut lines, &mut numbers)?;
                 }
                 tail = &tail[block.complete_bytes..];
             }

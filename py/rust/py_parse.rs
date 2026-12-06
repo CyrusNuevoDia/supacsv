@@ -16,6 +16,8 @@ use crate::py_util::{
     py_str_as_bytes, set_list_item_unchecked,
 };
 
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
 mod columnar_chunks;
 mod field_strings;
 pub(crate) mod row_blocks;
@@ -724,7 +726,7 @@ impl ColStorage {
                 }
                 ColStorage::Int(vec) => vec.push(v),
                 ColStorage::Float(vec) => {
-                    if v.unsigned_abs() <= 9_007_199_254_740_991 {
+                    if v.unsigned_abs() <= MAX_SAFE_INTEGER {
                         vec.push(v as f64);
                     } else {
                         self.promote_to_mixed();
@@ -798,9 +800,7 @@ impl ColStorage {
                 }
                 ColStorage::Float(vec) => vec.push(v),
                 ColStorage::Int(vec) => {
-                    let all_safe = vec
-                        .iter()
-                        .all(|&x| x.unsigned_abs() <= 9_007_199_254_740_991);
+                    let all_safe = vec.iter().all(|&x| x.unsigned_abs() <= MAX_SAFE_INTEGER);
                     if all_safe {
                         let mut fvec: Vec<f64> = vec.iter().map(|&x| x as f64).collect();
                         fvec.push(v);

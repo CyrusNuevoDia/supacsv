@@ -5,12 +5,14 @@ use pyo3::prelude::*;
 /// A worker either encodes repeated values or borrows fields from its immutable input.
 pub(super) enum WorkerStrings {
     Repeated(StringEncoder),
+    Small(StringEncoder),
     Source(SourceFields),
 }
 
 impl WorkerStrings {
     pub(super) fn new(rows: usize, distinct: Option<usize>, partition: SourcePartition) -> Self {
         match distinct {
+            Some(n) if n <= 16 => Self::Small(StringEncoder::new(rows, n)),
             Some(n) => Self::Repeated(StringEncoder::new(rows, n)),
             None => Self::Source(SourceFields::new(rows, partition)),
         }
@@ -18,21 +20,22 @@ impl WorkerStrings {
 
     pub(super) fn push(&mut self, bytes: &[u8]) -> bool {
         match self {
-            Self::Repeated(s) => s.push(bytes),
+            Self::Repeated(s) => s.push::<false>(bytes),
+            Self::Small(s) => s.push::<true>(bytes),
             Self::Source(s) => s.push(bytes),
         }
     }
 
     pub(super) fn push_none(&mut self) {
         match self {
-            Self::Repeated(s) => s.push_none(),
+            Self::Small(s) | Self::Repeated(s) => s.push_none(),
             Self::Source(s) => s.push_none(),
         }
     }
 
     pub(super) fn len(&self) -> usize {
         match self {
-            Self::Repeated(s) => s.codes.len(),
+            Self::Small(s) | Self::Repeated(s) => s.codes.len(),
             Self::Source(s) => s.codes.len(),
         }
     }
@@ -46,7 +49,7 @@ impl WorkerStrings {
         spills: &StringColumn,
     ) -> PyResult<usize> {
         match self {
-            Self::Repeated(s) => s.fill(py, list, index, spills),
+            Self::Small(s) | Self::Repeated(s) => s.fill(py, list, index, spills),
             Self::Source(s) => s.fill(py, list, index, source, spills),
         }
     }
@@ -154,10 +157,41 @@ impl SourceFields {
 // Other codes name dictionary entries in their first-observed order.
 const SPILL: u16 = u16::MAX;
 
+// Two overlapping loads and the length describe every byte of a short spelling.
+// A slot collision falls through to the regular equality-checked dictionary.
+#[derive(Default, Clone, Copy)]
+struct ShortSpelling {
+    head: u64,
+    tail: u64,
+    length: u16,
+    code: u16,
+}
+
+#[inline]
+fn short_words(bytes: &[u8]) -> (u64, u64) {
+    let n = bytes.len();
+    match n {
+        8.. => (
+            u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+            u64::from_le_bytes(bytes[n - 8..].try_into().unwrap()),
+        ),
+        4..=7 => (
+            u64::from(u32::from_le_bytes(bytes[..4].try_into().unwrap())),
+            u64::from(u32::from_le_bytes(bytes[n - 4..].try_into().unwrap())),
+        ),
+        1..=3 => (
+            u64::from(bytes[0]) << 16 | u64::from(bytes[n / 2]) << 8 | u64::from(bytes[n - 1]),
+            0,
+        ),
+        _ => (0, 0),
+    }
+}
+
 pub(super) struct StringEncoder {
     codes: Vec<u16>,
     dictionary: std::collections::HashMap<Box<[u8]>, u16>,
     misses: u8,
+    short: Vec<ShortSpelling>,
 }
 
 impl StringEncoder {
@@ -166,13 +200,36 @@ impl StringEncoder {
             codes: Vec::with_capacity(rows),
             dictionary: std::collections::HashMap::with_capacity(distinct),
             misses: 0,
+            short: if distinct <= 16 {
+                vec![ShortSpelling::default(); (distinct * 16).clamp(64, 256).next_power_of_two()]
+            } else {
+                Vec::new()
+            },
         }
     }
 
     // A false return tells the collector to append this cell to its spill arena.
-    fn push(&mut self, bytes: &[u8]) -> bool {
+    fn push<const SMALL: bool>(&mut self, bytes: &[u8]) -> bool {
         let mut code = SPILL;
         if self.misses < 64 && bytes.len() <= 256 {
+            let probe = if SMALL && bytes.len() <= 16 {
+                let (head, tail) = short_words(bytes);
+                let hash = (head ^ tail.rotate_left(27)).wrapping_mul(0xa076_1d64_78bd_642f);
+                let index = (hash >> 32) as usize & (self.short.len() - 1);
+                let slot = self.short[index];
+                if slot.code != 0
+                    && slot.length == bytes.len() as u16
+                    && slot.head == head
+                    && slot.tail == tail
+                {
+                    self.misses = 0;
+                    self.codes.push(slot.code);
+                    return true;
+                }
+                Some((index, head, tail))
+            } else {
+                None
+            };
             if let Some(&id) = self.dictionary.get(bytes) {
                 self.misses = 0;
                 code = id;
@@ -181,6 +238,16 @@ impl StringEncoder {
                 self.dictionary.insert(bytes.into(), code);
             } else {
                 self.misses += 1;
+            }
+            if let Some((index, head, tail)) = probe
+                && code != SPILL
+            {
+                self.short[index] = ShortSpelling {
+                    head,
+                    tail,
+                    length: bytes.len() as u16,
+                    code,
+                };
             }
         }
         self.codes.push(code);

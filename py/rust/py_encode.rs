@@ -3,6 +3,7 @@ use std::ptr;
 
 use pyo3::ffi;
 use pyo3::prelude::*;
+use pyo3::types::PyString;
 
 use crate::core::encode::{FloatEncoder, write_header_row, write_i64, write_quoted_bytes};
 use crate::py_util::{new_py_str, new_py_str_hashed, py_from_owned_ptr, py_str_as_bytes};
@@ -387,13 +388,11 @@ impl<'py> ColumnVector<'py> {
                     }
                 }
                 ColumnVector::PyList(list) => {
-                    if row >= list.len() {
-                        if let Some(c) = cast {
-                            write_py_cell_cast(py, out, ffi::Py_None(), c, ibuf, floats)?;
-                        }
-                        return Ok(());
-                    }
-                    let ptr = ffi::PyList_GET_ITEM(list.as_ptr(), row as ffi::Py_ssize_t);
+                    // Keep the item alive after unlocking. A cast may mutate this list.
+                    let item = pyo3::sync::critical_section::with_critical_section(list, || {
+                        (row < list.len()).then(|| list.get_item(row)).transpose()
+                    })?;
+                    let ptr = item.as_ref().map_or(ffi::Py_None(), Bound::as_ptr);
                     match cast {
                         None => write_py_cell_default(py, out, ptr, ibuf, floats),
                         Some(c) => write_py_cell_cast(py, out, ptr, c, ibuf, floats),
@@ -500,8 +499,7 @@ pub fn encode_rows_or_columnar(
         if should_emit_header
             && (!keys.is_empty() || matches!(header_mode, EncodeHeader::Explicit(_)))
         {
-            let h_refs: Vec<&[u8]> = keys.iter().map(|s| s.as_bytes()).collect();
-            write_header_row(&mut out, &h_refs, delim);
+            write_header_row(&mut out, keys.iter().map(String::as_bytes), delim);
             out.extend_from_slice(nl);
         }
 
@@ -565,16 +563,17 @@ pub fn encode_rows_or_columnar(
             let mut ks = Vec::with_capacity(d0.len());
             lookup_keys.reserve(d0.len());
             for (key, _) in d0.iter() {
-                let name = key.str()?.extract::<String>()?;
                 // Rows produced by parse() share these exact key objects. Reusing them
-                // lets CPython finish dictionary lookup with an identity comparison.
-                lookup_keys.push(if key.is_exact_instance_of::<pyo3::types::PyString>() {
-                    key.unbind()
+                // skips str() and lets CPython finish lookup with an identity comparison.
+                if let Ok(text) = key.cast_exact::<PyString>() {
+                    ks.push(text.to_str()?.to_owned());
+                    lookup_keys.push(key.unbind());
                 } else {
+                    let name = key.str()?.extract::<String>()?;
                     let ptr = unsafe { new_py_str_hashed(py, name.as_bytes())? };
-                    unsafe { py_from_owned_ptr(py, ptr) }
-                });
-                ks.push(name);
+                    lookup_keys.push(unsafe { py_from_owned_ptr(py, ptr) });
+                    ks.push(name);
+                }
             }
             Some(ks)
         }
@@ -605,8 +604,7 @@ pub fn encode_rows_or_columnar(
         && let Some(ref ks) = resolved_keys
         && (!ks.is_empty() || matches!(header_mode, EncodeHeader::Explicit(_)))
     {
-        let h_refs: Vec<&[u8]> = ks.iter().map(|s| s.as_bytes()).collect();
-        write_header_row(&mut out, &h_refs, delim);
+        write_header_row(&mut out, ks.iter().map(String::as_bytes), delim);
         out.extend_from_slice(nl);
     }
 
@@ -675,13 +673,8 @@ pub fn encode_rows_or_columnar(
                 if c > 0 {
                     write_delimiter(&mut out, delim);
                 }
-                let val_ptr =
-                    unsafe { ffi::PyDict_GetItemWithError(row_dict.as_ptr(), k_obj.as_ptr()) };
-                if val_ptr.is_null()
-                    && let Some(err) = PyErr::take(py)
-                {
-                    return Err(err);
-                }
+                let value = row_dict.get_item(k_obj.bind(py))?;
+                let val_ptr = value.as_ref().map_or(ptr::null_mut(), Bound::as_ptr);
                 let cast_spec = casts.as_ref().and_then(|cs| cs.get(c));
                 match cast_spec {
                     None => unsafe {

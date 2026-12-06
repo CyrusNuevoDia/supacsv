@@ -12,6 +12,12 @@ pub trait RowSink {
     fn unclosed_quote(&mut self) {}
     fn prepare_chunk(&mut self, _data: &[u8]) {}
 
+    // A streaming sink may scan an unconfirmed buffer and return the byte
+    // offset immediately after the last complete record it delivered.
+    fn scan_prefix(&mut self, _data: &[u8], _cfg: ScanConfig<'_>) -> Result<usize, Self::Error> {
+        Ok(0)
+    }
+
     fn scan_complete(&mut self, data: &[u8], cfg: ScanConfig<'_>) -> Result<(), Self::Error>
     where
         Self: Sized,
@@ -311,6 +317,100 @@ fn scan_unquoted_std<S: RowSink, const KEEP_EMPTY: bool>(
     Ok(())
 }
 
+// A window starts at a known field boundary. A prefix XOR of the quote bits
+// masks out separators inside quotes, including newlines. Only keep fields
+// before the first ambiguous quote so escaped quotes and permissive CSV syntax
+// still go through the full scanner with its scratch buffer.
+#[derive(Default)]
+struct CanonicalFields {
+    base: usize,
+    ends: u64,
+}
+
+impl CanonicalFields {
+    #[inline]
+    fn next(&mut self, data: &[u8], start: usize, delim: u8) -> Option<usize> {
+        while self.ends != 0 {
+            let hit = self.base + self.ends.trailing_zeros() as usize;
+            self.ends &= self.ends - 1;
+            // The outer row loop consumes blank rows and both bytes of CRLF.
+            if hit >= start {
+                return Some(hit);
+            }
+        }
+
+        let block = data[start..].first_chunk::<64>()?;
+        let (quotes, separators) = classify_window(block, delim);
+        let mut ends = separators;
+        if quotes != 0 {
+            let mut inside = quotes;
+            inside ^= inside << 1;
+            inside ^= inside << 2;
+            inside ^= inside << 4;
+            inside ^= inside << 8;
+            inside ^= inside << 16;
+            inside ^= inside << 32;
+
+            let open = quotes & inside;
+            let close = quotes & !inside;
+            let bad = (open & !((separators << 1) | 1)) | (close & !(separators >> 1));
+            let before_bad = !bad & bad.wrapping_sub(1);
+            ends &= !inside & before_bad;
+        }
+        if ends == 0 {
+            return None;
+        }
+        self.base = start;
+        self.ends = ends & (ends - 1);
+        Some(start + ends.trailing_zeros() as usize)
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
+fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
+    use std::arch::aarch64::*;
+
+    // Each 16-byte load is inside the window. Pairwise sums pack the selected
+    // weights in each eight lanes into one byte of the result.
+    unsafe {
+        let weights = vld1q_u8([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+        let pack = |matches: [uint8x16_t; 4]| {
+            let [a, b, c, d] = matches.map(|m| vandq_u8(m, weights));
+            let pairs = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(c, d));
+            vget_lane_u64::<0>(vreinterpret_u64_u8(vpadd_u8(
+                vget_low_u8(pairs),
+                vget_high_u8(pairs),
+            )))
+        };
+        let bytes: [_; 4] = std::array::from_fn(|i| vld1q_u8(block.as_ptr().add(i * 16)));
+        let quotes = pack(bytes.map(|x| vceqq_u8(x, vdupq_n_u8(b'"'))));
+        let separators = pack(bytes.map(|x| {
+            let newline = vorrq_u8(
+                vceqq_u8(x, vdupq_n_u8(b'\r')),
+                vceqq_u8(x, vdupq_n_u8(b'\n')),
+            );
+            vorrq_u8(newline, vceqq_u8(x, vdupq_n_u8(delim)))
+        }));
+        (quotes, separators)
+    }
+}
+
+#[cfg(not(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+)))]
+#[inline]
+fn classify_window(_block: &[u8; 64], _delim: u8) -> (u64, u64) {
+    // Leave other architectures on the existing memchr dispatch.
+    (0, 0)
+}
+
 #[inline(never)]
 fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
     data: &[u8],
@@ -328,6 +428,7 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
         standard_newline && delim_len == 1 && delim0 != b'"' && delim0 != b'\n' && delim0 != b'\r';
     let mut pos = 0usize;
     let mut scratch: Vec<u8> = Vec::new();
+    let mut canonical = CanonicalFields::default();
 
     while pos < len {
         if standard_newline {
@@ -378,7 +479,15 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
             let mut hit_eol = false;
             let mut hit_eof = false;
 
-            if quoted {
+            if std_single_delim && let Some(hit) = canonical.next(data, pos, delim0) {
+                if keep {
+                    let trim = usize::from(quoted);
+                    sink.cell(col, &data[pos + trim..hit - trim], quoted)?;
+                }
+                let ch = data[hit];
+                hit_eol = ch != delim0;
+                pos = hit + 1 + usize::from(ch == b'\r' && data.get(hit + 1) == Some(&b'\n'));
+            } else if quoted {
                 pos += 1;
                 let content_start = pos;
                 let content_end;
@@ -759,6 +868,16 @@ impl StreamSplitter {
             return res;
         }
 
+        if self.scan_pos == 0 && !self.in_quote && self.at_field_start {
+            let consumed = sink.scan_prefix(&self.buf, self.resolved_config().unwrap())?;
+            if consumed != 0 {
+                self.buf.drain(..consumed);
+                if memchr::memchr2(b'\r', b'\n', &self.buf).is_none() {
+                    return Ok(());
+                }
+            }
+        }
+
         let complete_end = self.find_complete_end();
         if complete_end > 0 {
             let cfg = self.resolved_config().unwrap();
@@ -1008,6 +1127,41 @@ mod tests {
         fn end_row(&mut self, _cols_seen: usize) -> Result<Control, ()> {
             self.rows.push(std::mem::take(&mut self.cur));
             Ok(Control::Continue)
+        }
+    }
+
+    #[test]
+    fn mixed_fields_at_every_window_alignment() {
+        let quoted = |s: &[u8]| (s.to_vec(), true);
+        let raw = |s: &[u8]| (s.to_vec(), false);
+        for padding in 0..64 {
+            let mut input = vec![b'x'; padding];
+            input.extend_from_slice(
+                b",\"inside,\r\nquotes\",\"\",plain,\"a\"\"b\",\"close\"tail,x\"y\r\n\r\n",
+            );
+            input.extend_from_slice(b",,\"ab\",\n");
+            input.extend_from_slice(&[b'y'; 67]);
+            input.extend_from_slice(b",\"unterminated\n");
+            let mut sink = VecSink::new();
+            scan_csv_keep_empty(&input, ScanConfig::new(b",", b"\n"), &mut sink).unwrap();
+            assert_eq!(
+                sink.rows,
+                vec![
+                    vec![
+                        raw(&input[..padding]),
+                        quoted(b"inside,\r\nquotes"),
+                        quoted(b""),
+                        raw(b"plain"),
+                        quoted(b"a\"b"),
+                        quoted(b"closetail"),
+                        raw(b"x\"y"),
+                    ],
+                    vec![],
+                    vec![raw(b""), raw(b""), quoted(b"ab"), raw(b"")],
+                    vec![raw(&[b'y'; 67]), quoted(b"unterminated\n")],
+                ],
+                "field start offset {padding}"
+            );
         }
     }
 

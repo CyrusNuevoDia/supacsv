@@ -140,34 +140,29 @@ impl<'a, 'py> StreamBatchSink<'a, 'py> {
         }
     }
 
-    fn scan_buffer<const LINES: bool>(
+    fn scan_block_prefix<const COMPLETE: bool>(
         &mut self,
         data: &[u8],
         cfg: crate::core::scanner::ScanConfig<'_>,
-    ) -> PyResult<()> {
+    ) -> PyResult<usize> {
         if data.len() < 128 * 1024
             || self.state.need_header
             || self.state.compiled_casts.is_some()
             || self.state.projection.is_some()
             || self.state.limit.is_some()
-            || self.state.physical_lines.is_some() != LINES
-            || (LINES && self.state.has_header)
+            || (self.state.physical_lines.is_some() && self.state.has_header)
             || !cfg.standard_newline
             || cfg.delim.len() != 1
             || matches!(cfg.delim[0], b'"' | b'\r' | b'\n')
         {
-            return if LINES {
-                crate::core::scanner::scan_csv_keep_empty(data, cfg, self)
-            } else {
-                crate::core::scanner::scan_csv(data, cfg, self)
-            };
+            return Ok(0);
         }
         let lines = self
             .state
             .physical_lines
             .as_mut()
             .map(|n| (&mut n.total, &mut n.batch));
-        let (consumed, mut rows) = crate::py_parse::row_blocks::stream_batch(
+        let (consumed, mut rows) = crate::py_parse::row_blocks::stream_batch::<COMPLETE>(
             self.py,
             data,
             cfg,
@@ -178,6 +173,15 @@ impl<'a, 'py> StreamBatchSink<'a, 'py> {
         )?;
         self.state.emitted += rows.items.len();
         self.rows.items.append(&mut rows.items);
+        Ok(consumed)
+    }
+
+    fn scan_buffer<const LINES: bool>(
+        &mut self,
+        data: &[u8],
+        cfg: crate::core::scanner::ScanConfig<'_>,
+    ) -> PyResult<()> {
+        let consumed = self.scan_block_prefix::<true>(data, cfg)?;
         if consumed == data.len() {
             return Ok(());
         }
@@ -204,6 +208,20 @@ impl Drop for StreamBatchSink<'_, '_> {
 
 impl RowSink for StreamBatchSink<'_, '_> {
     type Error = PyErr;
+
+    fn scan_prefix(
+        &mut self,
+        data: &[u8],
+        cfg: crate::core::scanner::ScanConfig<'_>,
+    ) -> PyResult<usize> {
+        // CSV readers keep physical line counts in the producer. Use its
+        // verified prefix directly and avoid the splitter's second quote walk.
+        if self.state.physical_lines.is_some() {
+            self.scan_block_prefix::<false>(data, cfg)
+        } else {
+            Ok(0)
+        }
+    }
 
     fn scan_complete(
         &mut self,

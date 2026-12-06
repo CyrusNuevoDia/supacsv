@@ -213,3 +213,29 @@ def test_wide_writer_keeps_latin1_surrogates_and_quoted_fields() -> None:
     csv.writer(actual).writerows(rows)
     stdlib_csv.writer(expected).writerows(rows)
     assert actual.records == expected.records
+
+
+@pytest.mark.parametrize("delimiter", [",", "0", "e", "n", "-"])
+def test_float_writerows_matches_stdlib_after_reentrant_mutation(
+    delimiter: str,
+) -> None:
+    def write(factory: Callable[..., Any]) -> list[str]:
+        values = [-0.0, 0.0, 1e-5, 1e20, float("inf"), float("-inf"), float("nan")]
+        rows: list[list[object]] = [list(values) for _ in range(32)]
+        sink = Sink()
+        writer = factory(sink, delimiter=delimiter)
+
+        class Cell:
+            def __str__(self) -> str:
+                rows[-1][:] = [1e-5, -0.0]
+                writer.writerows([[1e-5], [float("nan")]])
+                return "converted"
+
+        rows.append([1e-5, Cell(), -0.0])
+        # After these distinct values the cache stops probing on misses.
+        rows.extend([[i + 0.125] for i in range(256)])
+        rows.append([1.25])
+        writer.writerows(rows)
+        return sink.records
+
+    assert write(csv.writer) == write(stdlib_csv.writer)

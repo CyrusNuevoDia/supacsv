@@ -396,3 +396,23 @@ def test_large_reader_blocks_preserve_lines_during_reads_and_at_eof() -> None:
     assert list(actual) == []
     if sys.version_info >= (3, 11):
         assert reads > 1
+
+
+def test_reader_replays_partial_quoted_block_after_blank_records() -> None:
+    # The final LF in the first read is inside an open quote. Blanks leading
+    # into that record must be yielded exactly once, including their line nums.
+    block = 'a,"' + "x" * 380 + '"\r\n'
+    prefix = block * 380 + "\n\r\n"
+    payload = prefix + 'z,"open\r\n' + "v" * 130_000 + '""end",tail\r\n'
+    cut = len(prefix) + len('z,"open\r\n')
+
+    class Source(io.StringIO):
+        def read(self, size: int | None = -1) -> str:
+            return super().read(cut if self.tell() == 0 else size)
+
+    expected = stdlib_csv.reader(io.StringIO(payload, newline=""))
+    actual = csv.reader(Source(payload, newline=""))
+    for row in expected:
+        assert next(actual) == row
+        assert getattr(actual, "line_num") == expected.line_num
+    assert list(actual) == []

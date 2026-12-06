@@ -3,7 +3,8 @@ use std::thread;
 use super::worker_strings::{SourcePartition, WorkerStrings};
 
 use super::{ColStorage, ColumnarSink, HeaderMode, StringColumn, field_bucket};
-use crate::core::scanner::{ScanConfig, scan_csv};
+use crate::core::cast::{AutoCast, autocast_unquoted};
+use crate::core::scanner::{Control, RowSink, ScanConfig, scan_csv};
 use crate::py_util::{
     new_field_str, new_py_bool, new_py_none, new_py_str, set_list_item_unchecked,
 };
@@ -12,7 +13,9 @@ use pyo3::{ffi, prelude::*};
 impl ColumnarSink {
     pub(super) fn scan_immutable(&mut self, data: &[u8], cfg: ScanConfig<'_>) {
         const MIN_PER_WORKER: usize = 1024 * 1024;
-        let max_workers = (data.len() / MIN_PER_WORKER).min(8);
+        // Large partitions can occupy additional cores without multiplying threads on small calls.
+        let cap = (data.len() / (8 * MIN_PER_WORKER)).clamp(8, 12);
+        let max_workers = (data.len() / MIN_PER_WORKER).min(cap);
         if max_workers >= 2
             && self.has_header
             && self.requested_columns.is_none()
@@ -59,7 +62,6 @@ impl ColumnarSink {
         let chunks = physical_chunks(tail, workers);
         if chunks.len() > 1 && self.cols.iter().all(ColStorage::can_partition) {
             let columns = &self.cols;
-            let cast_auto = self.cast_auto;
             let row_width: usize = columns.iter().map(ColStorage::native_width).sum();
             let repeated: Vec<_> = columns
                 .iter()
@@ -83,8 +85,6 @@ impl ColumnarSink {
                         // lines cannot cause disproportionate preallocation.
                         let rows = (memchr::memchr_iter(b'\n', bytes).count() + 1)
                             .min(bytes.len().saturating_mul(2) / row_width.max(1));
-                        let mut sink = ColumnarSink::new(HeaderMode::None, cast_auto, None, None);
-                        sink.has_header = true;
                         let partition = SourcePartition {
                             // Addresses only classify scanner fields. Materialization
                             // indexes the original, live source slice by offset.
@@ -93,13 +93,17 @@ impl ColumnarSink {
                             length: bytes.len(),
                             ascii: uses_source && bytes.is_ascii(),
                         };
-                        sink.cols = columns
+                        let cols = columns
                             .iter()
                             .zip(repeated)
                             .map(|(c, &distinct)| c.empty_partition(rows, distinct, partition))
                             .collect();
-                        let _ = scan_csv(bytes, cfg, &mut sink);
-                        (last || !sink.open_quote_at_eof).then_some(sink.cols)
+                        let mut sink = UniformPartition {
+                            cols,
+                            open_quote: false,
+                        };
+                        scan_csv(bytes, cfg, &mut sink).ok()?;
+                        (last || !sink.open_quote).then_some(sink.cols)
                     });
                     match handle {
                         Ok(handle) => handles.push(handle),
@@ -113,19 +117,11 @@ impl ColumnarSink {
                 for handle in handles {
                     let Some(part) = handle.join().ok().flatten() else {
                         complete = false;
+                        parts.clear();
                         continue;
                     };
-                    // Promotion depends on all preceding rows. Concatenation is
-                    // exact only if every column retained its sampled kind.
-                    if complete
-                        && columns
-                            .iter()
-                            .zip(&part)
-                            .all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b))
-                    {
+                    if complete {
                         parts.push(part);
-                    } else {
-                        complete = false;
                     }
                 }
                 complete.then_some(parts)
@@ -137,6 +133,66 @@ impl ColumnarSink {
         }
         let _ = scan_csv(tail, cfg, self);
         true
+    }
+}
+
+// A partition starts with the types observed in the prefix. On the first
+// promotion, the shared serial sink must replay the tail in source order.
+struct UniformPartition {
+    cols: Vec<ColStorage>,
+    open_quote: bool,
+}
+
+impl RowSink for UniformPartition {
+    type Error = ();
+    fn need_header(&self) -> bool {
+        false
+    }
+    fn keep_col(&self, col: usize) -> bool {
+        col < self.cols.len()
+    }
+    fn max_keep_col(&self) -> Option<usize> {
+        self.cols.len().checked_sub(1)
+    }
+    fn begin_row(&mut self) -> Result<(), ()> {
+        Ok(())
+    }
+    fn unclosed_quote(&mut self) {
+        self.open_quote = true;
+    }
+
+    #[inline]
+    fn cell(&mut self, col: usize, bytes: &[u8], quoted: bool) -> Result<(), ()> {
+        let column = &mut self.cols[col];
+        if let ColStorage::Str(strings) = column {
+            strings.push(bytes);
+            return Ok(());
+        }
+        if quoted {
+            return Err(());
+        }
+        match (column, autocast_unquoted(bytes)) {
+            (ColStorage::Int(values), AutoCast::Int(n)) => values.push(n),
+            (ColStorage::Float(values), AutoCast::Float(n)) => values.push(n),
+            (ColStorage::Float(values), AutoCast::Int(n))
+                if n.unsigned_abs() <= super::MAX_SAFE_INTEGER =>
+            {
+                values.push(n as f64)
+            }
+            (ColStorage::Bool(values), AutoCast::Bool(b)) => values.push(u8::from(b)),
+            _ => return Err(()),
+        }
+        Ok(())
+    }
+
+    fn end_row(&mut self, width: usize) -> Result<Control, ()> {
+        for col in self.cols.iter_mut().skip(width) {
+            let ColStorage::Str(strings) = col else {
+                return Err(());
+            };
+            strings.push_none();
+        }
+        Ok(Control::Continue)
     }
 }
 
