@@ -10,7 +10,7 @@ Geometric-mean speedup ranges of `supacsv` (`import supacsv as csv`) over every 
 | --- | ---: |
 | Parsing | **1.5×–3.1×** faster (79–177 MB/s) |
 | Streaming | **1.8×–2.6×** faster (196–287 MB/s, <1 MB RSS) |
-| Encoding | **14.2×** faster than stdlib `csv` · **2.9×–22.3×** vs. PyArrow/pandas (592–1,490 MB/s) |
+| Encoding | **0.8×–22.3×** (592–1,490 MB/s) |
 
 ## Charts
 
