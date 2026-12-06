@@ -1,12 +1,10 @@
-"""Sequential Python CSV benchmark harness with isolated-subprocess RSS probes.
+"""Sequential CPython CSV benchmark harness with isolated-subprocess RSS probes.
 
-Measures median throughput (MB/s) and Peak RSS delta (MB) across:
-  - supacsv (parse, stream.parse, layout="columns", bytes/stringify)
-  - supacsv.csv (drop-in reader, DictReader, writerows)
-  - stdlib csv (reader, DictReader, writerows)
-  - polars, pyarrow, pandas
+Compares drop-in ``import supacsv as csv`` against Python stdlib ``csv``,
+``polars``, ``pyarrow``, and ``pandas`` across reading (rows & dicts),
+streaming (1M rows), and writing (rows & dicts).
 
-Writes raw results to ``py/benchmarks/python.csv``.
+Writes raw results to ``py/benchmarks/cpython.csv``.
 """
 
 from __future__ import annotations
@@ -49,11 +47,7 @@ def _run_case(mode: str, dataset: str, lib: str) -> dict[str, Any]:
     tiny_bytes = tiny.encode("utf-8")
 
     if lib == "supacsv":
-        import supacsv
-
-        supacsv.parse(tiny_bytes)
-    elif lib == "supacsv.csv":
-        from supacsv import csv as scsv
+        import supacsv as scsv
 
         list(scsv.reader(io.StringIO(tiny)))
     elif lib == "stdlib csv":
@@ -73,40 +67,69 @@ def _run_case(mode: str, dataset: str, lib: str) -> dict[str, Any]:
     else:
         raise ValueError(f"Unknown lib: {lib}")
 
-    # Preload input for encode benchmarks BEFORE baseline RSS
-    encode_payload: Any = None
-    if mode.startswith("encode"):
-        if lib == "supacsv":
-            import supacsv
-
-            encode_payload = supacsv.parse(path, header=True, cast=True)
-        elif lib in ("supacsv.csv", "stdlib csv"):
+    # Preload input for write benchmarks BEFORE baseline RSS
+    write_payload: Any = None
+    fieldnames: list[str] = []
+    if mode == "write_rows":
+        if lib in ("supacsv", "stdlib csv"):
             with path.open("r", encoding="utf-8", newline="") as f:
-                encode_payload = list(stdlib_csv.reader(f))
+                write_payload = list(stdlib_csv.reader(f))
         elif lib == "polars":
             import polars as pl
 
-            encode_payload = pl.read_csv(path)
+            write_payload = pl.read_csv(path)
         elif lib == "pyarrow":
             import pyarrow.csv as pa_csv
 
-            encode_payload = pa_csv.read_csv(path)
+            write_payload = pa_csv.read_csv(path)
         elif lib == "pandas":
             import pandas as pd
 
-            encode_payload = pd.read_csv(path)
+            write_payload = pd.read_csv(path)
+    elif mode == "write_dicts":
+        if lib in ("supacsv", "stdlib csv"):
+            with path.open("r", encoding="utf-8", newline="") as f:
+                dr = stdlib_csv.DictReader(f)
+                fieldnames = list(dr.fieldnames or [])
+                write_payload = list(dr)
+        elif lib == "polars":
+            import polars as pl
+
+            write_payload = pl.read_csv(path)
+        elif lib == "pyarrow":
+            import pyarrow.csv as pa_csv
+
+            write_payload = pa_csv.read_csv(path)
+        elif lib == "pandas":
+            import pandas as pd
+
+            write_payload = pd.read_csv(path)
 
     gc.collect()
     base_rss = _rss_mb()
 
     def run_once() -> int:
-        if mode == "objects":
+        if mode == "reader":
             if lib == "supacsv":
-                import supacsv
+                import supacsv as scsv
 
-                return len(supacsv.parse(path, header=True, cast=True))
-            if lib == "supacsv.csv":
-                from supacsv import csv as scsv
+                with path.open("r", encoding="utf-8", newline="") as f:
+                    return len(list(scsv.reader(f)))
+            if lib == "stdlib csv":
+                with path.open("r", encoding="utf-8", newline="") as f:
+                    return len(list(stdlib_csv.reader(f)))
+            if lib == "polars":
+                import polars as pl
+
+                return len(pl.read_csv(path, has_header=False).rows())
+            if lib == "pandas":
+                import pandas as pd
+
+                return len(pd.read_csv(path, header=None).values.tolist())
+
+        elif mode == "dict_reader":
+            if lib == "supacsv":
+                import supacsv as scsv
 
                 with path.open("r", encoding="utf-8", newline="") as f:
                     return len(list(scsv.DictReader(f)))
@@ -122,35 +145,9 @@ def _run_case(mode: str, dataset: str, lib: str) -> dict[str, Any]:
 
                 return len(pd.read_csv(path).to_dict("records"))
 
-        elif mode == "reader":
+        elif mode == "stream_reader":
             if lib == "supacsv":
-                import supacsv
-
-                return len(supacsv.parse(path, header=False, cast=False))
-            if lib == "supacsv.csv":
-                from supacsv import csv as scsv
-
-                with path.open("r", encoding="utf-8", newline="") as f:
-                    return sum(1 for _ in scsv.reader(f))
-            if lib == "stdlib csv":
-                with path.open("r", encoding="utf-8", newline="") as f:
-                    return sum(1 for _ in stdlib_csv.reader(f))
-            if lib == "polars":
-                import polars as pl
-
-                return len(pl.read_csv(path, has_header=False).rows())
-            if lib == "pandas":
-                import pandas as pd
-
-                return len(pd.read_csv(path, header=None).values.tolist())
-
-        elif mode == "stream":
-            if lib == "supacsv":
-                import supacsv
-
-                return sum(1 for _ in supacsv.stream.parse(path))
-            if lib == "supacsv.csv":
-                from supacsv import csv as scsv
+                import supacsv as scsv
 
                 with path.open("r", encoding="utf-8", newline="") as f:
                     return sum(1 for _ in scsv.reader(f))
@@ -165,56 +162,75 @@ def _run_case(mode: str, dataset: str, lib: str) -> dict[str, Any]:
                     total += len(chunk)
                 return total
 
-        elif mode == "columns":
+        elif mode == "stream_dict":
             if lib == "supacsv":
-                import supacsv
+                import supacsv as scsv
 
-                res = supacsv.parse(path, layout="columns")
-                first = next(iter(res.values()))
-                return len(first)
-            if lib == "polars":
-                import polars as pl
-
-                return pl.read_csv(path).height
-            if lib == "pyarrow":
-                import pyarrow.csv as pa_csv
-
-                return pa_csv.read_csv(path).num_rows
+                with path.open("r", encoding="utf-8", newline="") as f:
+                    return sum(1 for _ in scsv.DictReader(f))
+            if lib == "stdlib csv":
+                with path.open("r", encoding="utf-8", newline="") as f:
+                    return sum(1 for _ in stdlib_csv.DictReader(f))
             if lib == "pandas":
                 import pandas as pd
 
-                return len(pd.read_csv(path))
+                total = 0
+                for chunk in pd.read_csv(path, chunksize=50_000):
+                    total += len(chunk.to_dict("records"))
+                return total
 
-        elif mode == "encode":
+        elif mode == "write_rows":
             if lib == "supacsv":
-                import supacsv
-
-                return len(supacsv.bytes(encode_payload))
-            if lib == "supacsv.csv":
-                from supacsv import csv as scsv
+                import supacsv as scsv
 
                 buf = io.StringIO()
-                scsv.writer(buf).writerows(encode_payload)
+                scsv.writer(buf).writerows(write_payload)
                 return len(buf.getvalue())
             if lib == "stdlib csv":
                 buf = io.StringIO()
-                stdlib_csv.writer(buf).writerows(encode_payload)
+                stdlib_csv.writer(buf).writerows(write_payload)
                 return len(buf.getvalue())
             if lib == "polars":
-                return len(encode_payload.write_csv())
+                return len(write_payload.write_csv())
             if lib == "pyarrow":
                 import pyarrow as pa
                 import pyarrow.csv as pa_csv
 
                 sink = pa.BufferOutputStream()
-                pa_csv.write_csv(encode_payload, sink)
+                pa_csv.write_csv(write_payload, sink)
                 return sink.getvalue().size
             if lib == "pandas":
-                return len(encode_payload.to_csv(index=False))
+                return len(write_payload.to_csv(index=False))
+
+        elif mode == "write_dicts":
+            if lib == "supacsv":
+                import supacsv as scsv
+
+                buf = io.StringIO()
+                w = scsv.DictWriter(buf, fieldnames=fieldnames)
+                w.writeheader()
+                w.writerows(write_payload)
+                return len(buf.getvalue())
+            if lib == "stdlib csv":
+                buf = io.StringIO()
+                w = stdlib_csv.DictWriter(buf, fieldnames=fieldnames)
+                w.writeheader()
+                w.writerows(write_payload)
+                return len(buf.getvalue())
+            if lib == "polars":
+                return len(write_payload.write_csv())
+            if lib == "pyarrow":
+                import pyarrow as pa
+                import pyarrow.csv as pa_csv
+
+                sink = pa.BufferOutputStream()
+                pa_csv.write_csv(write_payload, sink)
+                return sink.getvalue().size
+            if lib == "pandas":
+                return len(write_payload.to_csv(index=False))
 
         raise ValueError(f"Unsupported combination: {mode} / {lib}")
 
-    # First run captures cold-to-steady peak RSS delta
     t0 = time.perf_counter()
     count = run_once()
     t1 = time.perf_counter()
@@ -227,7 +243,6 @@ def _run_case(mode: str, dataset: str, lib: str) -> dict[str, Any]:
         s1 = time.perf_counter()
         times.append(s1 - s0)
 
-    # Use median of warmed runs (skipping first cold run when multiple samples exist)
     warm_times = times[1:] if len(times) > 1 else times
     med_s = statistics.median(warm_times)
     mb_s = size_mb / med_s
@@ -245,14 +260,16 @@ def _run_case(mode: str, dataset: str, lib: str) -> dict[str, Any]:
 
 
 SUITE: list[tuple[str, str, list[str]]] = [
-    ("objects", "diamonds.csv", ["supacsv", "supacsv.csv", "stdlib csv", "polars", "pandas"]),
-    ("reader", "airports.csv", ["supacsv", "supacsv.csv", "stdlib csv", "polars", "pandas"]),
-    ("objects", "customers-100000.csv", ["supacsv", "supacsv.csv", "stdlib csv", "polars", "pandas"]),
-    ("stream", "customers-1000000.csv", ["supacsv", "supacsv.csv", "stdlib csv", "pandas"]),
-    ("columns", "iot-numeric-dense.csv", ["supacsv", "polars", "pyarrow", "pandas"]),
-    ("columns", "customers-1000000.csv", ["supacsv", "polars", "pyarrow", "pandas"]),
-    ("encode", "diamonds.csv", ["supacsv", "supacsv.csv", "stdlib csv", "polars", "pyarrow", "pandas"]),
-    ("encode", "customers-100000.csv", ["supacsv", "supacsv.csv", "stdlib csv", "polars", "pyarrow", "pandas"]),
+    ("reader", "diamonds.csv", ["supacsv", "stdlib csv", "polars", "pandas"]),
+    ("reader", "airports.csv", ["supacsv", "stdlib csv", "polars", "pandas"]),
+    ("dict_reader", "diamonds.csv", ["supacsv", "stdlib csv", "polars", "pandas"]),
+    ("dict_reader", "customers-100000.csv", ["supacsv", "stdlib csv", "polars", "pandas"]),
+    ("stream_reader", "customers-1000000.csv", ["supacsv", "stdlib csv", "pandas"]),
+    ("stream_dict", "customers-1000000.csv", ["supacsv", "stdlib csv", "pandas"]),
+    ("write_rows", "diamonds.csv", ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"]),
+    ("write_rows", "customers-100000.csv", ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"]),
+    ("write_dicts", "diamonds.csv", ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"]),
+    ("write_dicts", "customers-100000.csv", ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"]),
 ]
 
 
@@ -263,7 +280,7 @@ def main() -> None:
         return
 
     print(
-        f"Running Python benchmarks on {platform.machine()} · Python {platform.python_version()}"
+        f"Running CPython benchmarks on {platform.machine()} · Python {platform.python_version()}"
     )
     rows: list[dict[str, Any]] = []
     for mode, dataset, libs in SUITE:
@@ -278,7 +295,7 @@ def main() -> None:
             rec = json.loads(line)
             rows.append(rec)
             print(
-                f"  {mode:8s} | {dataset:22s} | {lib:12s} | "
+                f"  {mode:13s} | {dataset:22s} | {lib:11s} | "
                 f"{rec['mb_per_s']:8.1f} MB/s | RSS Δ {rec['peak_rss_delta_mb']:6.1f} MB"
             )
 

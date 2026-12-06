@@ -355,38 +355,38 @@ def main() -> None:
 
     parse_panels = [
         (
-            "diamonds.csv (typed dicts)",
-            "2.8 MB · 53,940 rows · list[dict]",
-            by_key[("objects", "diamonds.csv")],
+            "diamonds.csv (reader)",
+            "2.8 MB · 53,940 rows · list[list[str]]",
+            by_key[("reader", "diamonds.csv")],
         ),
         (
-            "customers-100000.csv (typed dicts)",
-            "17.3 MB · 100k rows · list[dict]",
-            by_key[("objects", "customers-100000.csv")],
-        ),
-        (
-            "airports.csv (row arrays)",
+            "airports.csv (reader)",
             "13.2 MB · 85k rows · quoted strings",
             by_key[("reader", "airports.csv")],
         ),
         (
-            "customers-1000000.csv (streaming)",
+            "diamonds.csv (DictReader)",
+            "2.8 MB · 53,940 rows · list[dict]",
+            by_key[("dict_reader", "diamonds.csv")],
+        ),
+        (
+            "customers-100000.csv (DictReader)",
+            "17.3 MB · 100k rows · list[dict]",
+            by_key[("dict_reader", "customers-100000.csv")],
+        ),
+        (
+            "customers-1000000.csv (stream reader)",
             "173 MB · 1M rows · constant-memory iterator",
-            by_key[("stream", "customers-1000000.csv")],
+            by_key[("stream_reader", "customers-1000000.csv")],
         ),
         (
-            "iot-numeric-dense.csv (columnar)",
-            "19.4 MB · 100k rows · layout='columns' vs DataFrames",
-            by_key[("columns", "iot-numeric-dense.csv")],
-        ),
-        (
-            "customers-1000000.csv (columnar)",
-            "173 MB · 1M rows · layout='columns' vs DataFrames",
-            by_key[("columns", "customers-1000000.csv")],
+            "customers-1000000.csv (stream DictReader)",
+            "173 MB · 1M rows · constant-memory dicts",
+            by_key[("stream_dict", "customers-1000000.csv")],
         ),
     ]
     _render_svg(
-        "CSV parsing: speed vs. peak RSS Δ (Python 3.14)",
+        "CSV reading: speed vs. peak RSS Δ (CPython 3.14)",
         "Apple M3 Max (arm64) · Median throughput · Peak RSS Δ from isolated subprocesses",
         parse_panels,
         cols=2,
@@ -395,18 +395,28 @@ def main() -> None:
 
     encode_panels = [
         (
-            "diamonds.csv (encode)",
-            "2.8 MB · 53,940 rows · serialize to CSV",
-            by_key[("encode", "diamonds.csv")],
+            "diamonds.csv (writer)",
+            "2.8 MB · 53,940 rows · writerows()",
+            by_key[("write_rows", "diamonds.csv")],
         ),
         (
-            "customers-100000.csv (encode)",
-            "17.3 MB · 100k rows · serialize to CSV",
-            by_key[("encode", "customers-100000.csv")],
+            "customers-100000.csv (writer)",
+            "17.3 MB · 100k rows · writerows()",
+            by_key[("write_rows", "customers-100000.csv")],
+        ),
+        (
+            "diamonds.csv (DictWriter)",
+            "2.8 MB · 53,940 rows · DictWriter.writerows()",
+            by_key[("write_dicts", "diamonds.csv")],
+        ),
+        (
+            "customers-100000.csv (DictWriter)",
+            "17.3 MB · 100k rows · DictWriter.writerows()",
+            by_key[("write_dicts", "customers-100000.csv")],
         ),
     ]
     _render_svg(
-        "CSV encoding: speed vs. peak RSS Δ (Python 3.14)",
+        "CSV writing: speed vs. peak RSS Δ (CPython 3.14)",
         "Apple M3 Max (arm64) · Median throughput · Peak RSS Δ from isolated subprocesses",
         encode_panels,
         cols=2,
