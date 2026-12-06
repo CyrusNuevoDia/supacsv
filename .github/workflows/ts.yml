@@ -1,0 +1,43 @@
+name: typescript
+
+on:
+  push:
+    branches: [master, main, nightly]
+    paths:
+      - "ts/**"
+      - ".github/workflows/ts.yml"
+  pull_request:
+    branches: [master, main, nightly]
+    paths:
+      - "ts/**"
+      - ".github/workflows/ts.yml"
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - parallel:
+          - name: install[bun]
+            uses: oven-sh/setup-bun@v2
+
+          - name: install[just]
+            uses: extractions/setup-just@v2
+
+      - name: install[ts]
+        run: bun install --frozen-lockfile
+        working-directory: ts
+
+      - parallel:
+          - name: check[ts]
+            run: just ts lint
+
+          - name: build[ts]
+            run: just ts build
+
+          - name: test[ts]
+            run: just ts test

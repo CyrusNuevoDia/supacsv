@@ -16,28 +16,24 @@ fmt:
 lint:
   uv run ruff check src tests
   uv run ruff format --check src tests
-  uv run mypy src tests
+  uv run ty check src tests
   uv run pyright src tests
-  cargo clippy -- -D warnings
+  cargo fmt --check
+  PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy -- -D warnings
 
 test:
   PYO3_PYTHON="$PWD/.venv/bin/python" cargo test
-  uv run pytest
+  uv run pytest -n auto
 
 check:
   uv sync --reinstall-package supacsv
-  PYO3_PYTHON="$PWD/.venv/bin/python" cargo test
-  cargo clippy -- -D warnings
-  uv run ruff check src tests
-  uv run ruff format --check src tests
-  uv run mypy src tests
-  uv run pyright src tests
-  uv run pytest
+  just lint
+  just test
 
 benchmark *args="":
   #!/usr/bin/env bash
   set -euo pipefail
-  (cd ../ts && bun run scripts/benchmark/datasets.ts)
+  bun run ../datasets/prepare.ts
   uv sync --reinstall-package supacsv >/dev/null
   uv run --with pyperf --with pandas --with polars --with pyarrow \
     python scripts/benchmark/export_csv.py {{args}}
