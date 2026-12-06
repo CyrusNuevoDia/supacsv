@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import csv as stdlib_csv
+import functools
+import importlib.util
 import io
+import os
 import random
 import sys
+import time
 from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -747,6 +752,48 @@ def test_dict_reader_uses_dynamic_fieldnames_for_each_property_access() -> None:
     assert consume(csv.DictReader) == consume(stdlib_csv.DictReader)
 
 
+@pytest.mark.parametrize("mode", ["decorated", "code"])
+def test_dictionary_methods_installed_before_import(
+    mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = vars(stdlib_csv.DictReader)["fieldnames"]
+    converter = vars(stdlib_csv.DictWriter)["_dict_to_list"]
+
+    @functools.wraps(original.fget)
+    def fieldnames(self: Any) -> list[str]:
+        return ["changed"]
+
+    @functools.wraps(converter)
+    def _dict_to_list(self: Any, row: Any) -> list[str]:
+        return ["changed"]
+
+    if mode == "decorated":
+        monkeypatch.setattr(stdlib_csv.DictReader, "fieldnames", property(fieldnames))
+        monkeypatch.setattr(stdlib_csv.DictWriter, "_dict_to_list", _dict_to_list)
+    else:
+        monkeypatch.setattr(original.fget, "__code__", getattr(fieldnames, "__code__"))
+        monkeypatch.setattr(converter, "__code__", getattr(_dict_to_list, "__code__"))
+
+    # Execute a fresh copy so the rest of the suite keeps its original module.
+    spec = importlib.util.spec_from_file_location("supacsv._test_csv", csv.__file__)
+    assert spec and spec.loader
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    rows = ["one", "two", "three"]
+    assert (
+        list(fresh.DictReader(rows, ["original"]))
+        == list(stdlib_csv.DictReader(rows, ["original"]))
+        == [{"changed": value} for value in rows]
+    )
+    for factory in (fresh.DictWriter, stdlib_csv.DictWriter):
+        sink = io.StringIO()
+        writer = factory(sink, ["a"])
+        writer.writeheader()
+        writer.writerow({"a": "single"})
+        writer.writerows([{"a": "batch"}])
+        assert sink.getvalue() == "changed\r\n" * 3
+
+
 def test_dict_reader_observes_replaced_getter_code(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -789,6 +836,73 @@ def test_dict_reader_observes_live_class_fieldnames_descriptor(
         return observed
 
     assert consume(csv.DictReader) == consume(stdlib_csv.DictReader)
+
+
+def test_dict_reader_observes_instance_key_equality() -> None:
+    def consume(factory: Callable[..., Any]) -> Any:
+        reader = factory(["h", "1", "2", "3"])
+        next(reader)
+        next(reader)
+        names = reader.fieldnames
+        calls = 0
+
+        class WatchedName(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other: object) -> bool:
+                nonlocal calls
+                if other == "_fieldnames":
+                    calls += 1
+                    if calls == 2:
+                        names[0] = "changed"
+                return super().__eq__(other)
+
+        attrs = vars(reader).copy()
+        attrs[WatchedName("_fieldnames")] = attrs.pop("_fieldnames")
+        reader.__dict__ = attrs
+        return next(reader)
+
+    assert consume(csv.DictReader) == consume(stdlib_csv.DictReader) == {"changed": "3"}
+
+
+def test_dict_reader_observes_line_num_setter_installed_during_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def consume(factory: Any) -> Any:
+        read_fd, write_fd = os.pipe()
+        with (
+            open(read_fd, encoding="ascii", newline="") as source,
+            ThreadPoolExecutor(max_workers=1) as pool,
+            open(write_fd, "wb", buffering=0) as pipe,
+        ):
+            pipe.write(b'h\n1\n2\n"start\n')
+            reader = factory(source)
+            assert next(reader) == {"h": "1"}
+            assert next(reader) == {"h": "2"}
+            pending = pool.submit(next, reader)
+            deadline = time.monotonic() + 5
+            while reader.reader.line_num != 4 and time.monotonic() < deadline:
+                time.sleep(0.001)
+            assert reader.reader.line_num == 4
+
+            def set_line_num(instance: Any, value: int) -> None:
+                vars(instance)["line_num"] = value
+                instance.fieldnames = ["changed"]
+
+            with monkeypatch.context() as patch:
+                descriptor = property(lambda s: vars(s)["line_num"], set_line_num)
+                patch.setattr(factory, "line_num", descriptor, raising=False)
+                pipe.write(b'end"\n')
+                return pending.result(timeout=5), reader.line_num
+
+    assert (
+        consume(csv.DictReader)
+        == consume(stdlib_csv.DictReader)
+        == (
+            {"changed": "start\nend"},
+            5,
+        )
+    )
 
 
 def test_dict_reader_reads_restval_for_each_missing_field_at_current_line(

@@ -1,6 +1,6 @@
 use std::cell::OnceCell;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::AtomicU32;
 
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -11,6 +11,15 @@ use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 use crate::py_csv_reader::CsvReader;
 use crate::py_util::OwnedPyVec;
 
+unsafe extern "C" {
+    fn _PyDict_SetItem_KnownHash(
+        dict: *mut ffi::PyObject,
+        key: *mut ffi::PyObject,
+        value: *mut ffi::PyObject,
+        hash: ffi::Py_hash_t,
+    ) -> std::ffi::c_int;
+}
+
 /// Shared by the Python method so ordinary DictReader instances keep the same
 /// layout and argument handling as their standard-library base.
 #[pyclass(frozen, name = "DictReaderMethods")]
@@ -18,9 +27,8 @@ pub(crate) struct DictReaderMethods {
     canonical_type: Py<PyType>,
     guard: Option<FieldnamesGuard>,
     tag_minor: u8,
-    ordinary_tag: AtomicU32,
     fieldnames_tag: AtomicU32,
-    stdlib_next: Py<PyAny>,
+    read_row: Py<PyAny>,
     finish_row: Py<PyAny>,
     fieldnames_descriptor: Py<PyAny>,
     getter_code: Option<(Py<PyAny>, Py<PyAny>)>,
@@ -83,44 +91,53 @@ impl FieldnamesGuard {
     }
 }
 
-// CPython 3.10 can recycle tags after PyType_ClearCache. Versions outside
-// the checked range, including all free-threaded builds, perform live checks.
-#[inline]
-fn type_tag(ty: *mut ffi::PyTypeObject, minor: u8) -> u32 {
-    // Only classic CPython has a two-word base object header on these minors.
-    // This also keeps the private constructor from enabling free-threaded builds.
-    if !(12..=14).contains(&minor)
-        || std::mem::size_of::<ffi::PyObject>() != 2 * std::mem::size_of::<usize>()
-        || (minor == 12
-            && unsafe { ffi::PyType_GetFlags(ty) } & ffi::Py_TPFLAGS_VALID_VERSION_TAG == 0)
-    {
-        return 0;
-    }
-    unsafe { (*ty).tp_version_tag }
-}
-
-#[inline]
-fn guarded(
-    ty: *mut ffi::PyTypeObject,
-    minor: u8,
-    cached: &AtomicU32,
-    check: impl FnOnce() -> PyResult<bool>,
-) -> PyResult<bool> {
-    let before = type_tag(ty, minor);
-    if before != 0 && cached.load(Ordering::Relaxed) == before {
-        return Ok(true);
-    }
-    let valid = check()?;
-    if valid && before != 0 {
-        if type_tag(ty, minor) != before {
-            return Ok(false);
-        }
-        cached.store(before, Ordering::Relaxed);
-    }
-    Ok(valid)
-}
-
 impl DictReaderMethods {
+    fn ordinary_attrs<'py>(
+        &self,
+        owner: &Bound<'py, PyAny>,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let py = owner.py();
+        if owner.get_type_ptr().cast() != self.canonical_type.as_ptr() {
+            return Ok(None);
+        }
+        let attrs = unsafe {
+            Bound::<PyAny>::from_owned_ptr_or_err(
+                py,
+                ffi::PyObject_GenericGetDict(owner.as_ptr(), std::ptr::null_mut()),
+            )?
+        };
+        let Ok(attrs) = attrs.cast_into_exact::<PyDict>() else {
+            return Ok(None);
+        };
+        // Materializing an instance dictionary may invoke a GC callback.
+        let ty = owner.get_type_ptr();
+        if ty.cast() != self.canonical_type.as_ptr()
+            || !crate::py_util::guard_type_version(
+                ty,
+                self.tag_minor,
+                &self.fieldnames_tag,
+                || {
+                    Ok(unsafe { ffi::PyType_GetSlot(ty, ffi::Py_tp_getattro) }
+                        == ffi::PyObject_GenericGetAttr as *const () as *mut _
+                        && unsafe { ffi::PyType_GetSlot(ty, ffi::Py_tp_setattro) }
+                            == ffi::PyObject_GenericSetAttr as *const () as *mut _
+                        && self.ordinary_state(py, ty)?
+                        && self.uses_stdlib_fieldnames(owner)?)
+                },
+            )?
+        {
+            return Ok(None);
+        }
+        // A split-table dictionary has only exact Unicode keys. A replacement
+        // dictionary can contain keys whose equality changes the reader's state.
+        let split = with_critical_section(&attrs, || unsafe {
+            !(*attrs.as_ptr().cast::<ffi::PyDictObject>())
+                .ma_values
+                .is_null()
+        });
+        Ok(split.then_some(attrs))
+    }
+
     fn has_class_attribute(&self, key: &Bound<'_, PyString>) -> PyResult<bool> {
         let Some(guard) = &self.guard else {
             return Ok(true);
@@ -181,6 +198,7 @@ impl DictReaderMethods {
     fn new(
         canonical_type: &Bound<'_, PyType>,
         stdlib_next: Py<PyAny>,
+        read_row: Py<PyAny>,
         finish_row: Py<PyAny>,
         fieldnames_descriptor: Py<PyAny>,
         tag_minor: u8,
@@ -191,7 +209,10 @@ impl DictReaderMethods {
             == std::ptr::addr_of_mut!(ffi::PyProperty_Type)
         {
             let getter = descriptor.getattr(pyo3::intern!(py, "fget"))?;
+            let csv_globals = py.import("csv")?.dict();
             if unsafe { ffi::PyFunction_Check(getter.as_ptr()) } != 0
+                && unsafe { ffi::PyFunction_GetGlobals(getter.as_ptr()) } == csv_globals.as_ptr()
+                && unsafe { ffi::PyFunction_Check(stdlib_next.as_ptr()) } != 0
                 && getter.getattr("__module__")?.eq("csv")?
                 && getter
                     .getattr("__qualname__")?
@@ -200,7 +221,19 @@ impl DictReaderMethods {
                 let code = unsafe {
                     Bound::<PyAny>::from_borrowed_ptr(py, ffi::PyFunction_GetCode(getter.as_ptr()))
                 };
-                Some((getter.unbind(), code.unbind()))
+                // functools.wraps copies the function metadata, and assigning
+                // __code__ can replace the implementation before our import.
+                let next_code = unsafe {
+                    Bound::<PyAny>::from_borrowed_ptr(
+                        py,
+                        ffi::PyFunction_GetCode(stdlib_next.as_ptr()),
+                    )
+                };
+                (code.getattr("co_name")?.eq("fieldnames")?
+                    && code
+                        .getattr("co_filename")?
+                        .eq(next_code.getattr("co_filename")?)?)
+                .then(|| (getter.unbind(), code.unbind()))
             } else {
                 None
             }
@@ -210,44 +243,72 @@ impl DictReaderMethods {
         Ok(Self {
             guard: FieldnamesGuard::new(canonical_type)?,
             tag_minor,
-            ordinary_tag: AtomicU32::new(0),
             fieldnames_tag: AtomicU32::new(0),
             canonical_type: canonical_type.clone().unbind(),
-            stdlib_next,
+            read_row,
             finish_row,
             fieldnames_descriptor,
             getter_code,
         })
     }
 
-    fn next(&self, owner: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(guard) = &self.guard {
+            visit.call(&guard.bases)?;
+            visit.call(&guard.own_dict)?;
+            visit.call(&guard.base_dict)?;
+        }
+        visit.call(&self.canonical_type)?;
+        visit.call(&self.read_row)?;
+        visit.call(&self.finish_row)?;
+        if let Some((getter, code)) = &self.getter_code {
+            visit.call(getter)?;
+            visit.call(code)?;
+        }
+        visit.call(&self.fieldnames_descriptor)
+    }
+
+    #[getter(next)]
+    fn bound_next<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        // CPython keeps this definition by pointer for the bound function's lifetime.
+        static mut NEXT: ffi::PyMethodDef = ffi::PyMethodDef {
+            ml_name: c"next".as_ptr(),
+            ml_meth: ffi::PyMethodDefPointer {
+                PyCFunction: pyo3::get_trampoline_function!(binaryfunc, next_one),
+            },
+            ml_flags: ffi::METH_O,
+            ml_doc: std::ptr::null(),
+        };
+        unsafe {
+            Bound::from_owned_ptr_or_err(
+                slf.py(),
+                ffi::PyCFunction_NewEx(&raw mut NEXT, slf.as_ptr(), std::ptr::null_mut()),
+            )
+        }
+    }
+}
+
+// The public Python __next__ method supplies exactly one positional argument.
+// METH_O skips general argument parsing; PyO3's trampoline retains its usual
+// panic and Python exception handling.
+unsafe fn next_one(
+    py: Python<'_>,
+    methods: *mut ffi::PyObject,
+    owner: *mut ffi::PyObject,
+) -> PyResult<*mut ffi::PyObject> {
+    let methods =
+        unsafe { Borrowed::<PyAny>::from_ptr(py, methods).cast_unchecked::<DictReaderMethods>() };
+    let owner = unsafe { Borrowed::<PyAny>::from_ptr(py, owner) };
+    methods.get().next_row(&owner).map(Py::into_ptr)
+}
+
+impl DictReaderMethods {
+    fn next_row(&self, owner: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
         let py = owner.py();
-        let ty = unsafe { ffi::Py_TYPE(owner.as_ptr()) };
-        if ty.cast() != self.canonical_type.as_ptr()
-            || !guarded(ty, self.tag_minor, &self.ordinary_tag, || {
-                if unsafe { ffi::PyType_GetSlot(ty, ffi::Py_tp_getattro) }
-                    != ffi::PyObject_GenericGetAttr as *const () as *mut _
-                    || unsafe { ffi::PyType_GetSlot(ty, ffi::Py_tp_setattro) }
-                        != ffi::PyObject_GenericSetAttr as *const () as *mut _
-                {
-                    return Ok(false);
-                }
-                self.ordinary_state(py, ty)
-            })?
-        {
-            return self.stdlib_next.call1(py, (owner,));
-        }
         let line_attr = pyo3::intern!(py, "line_num");
-        let line = owner.getattr(line_attr)?;
-        // The first call and unusual user-assigned line numbers must run the
-        // original property access and comparison in the same order as stdlib.
-        if !line.is_exact_instance_of::<PyInt>() || !line.is_truthy()? {
-            return self.stdlib_next.call1(py, (owner,));
-        }
-        let reader_attr = pyo3::intern!(py, "reader");
-        let current = owner.getattr(reader_attr)?;
+        let current = owner.getattr(pyo3::intern!(py, "reader"))?;
         let Ok(reader) = current.cast_exact::<CsvReader>() else {
-            return self.stdlib_next.call1(py, (owner,));
+            return self.read_row.call1(py, (owner, current));
         };
         let active = OnceCell::new();
         let cursor = DictOwner {
@@ -272,22 +333,6 @@ impl DictReaderMethods {
         }
         self.finish_row.call1(py, (owner, row))
     }
-
-    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if let Some(guard) = &self.guard {
-            visit.call(&guard.bases)?;
-            visit.call(&guard.own_dict)?;
-            visit.call(&guard.base_dict)?;
-        }
-        visit.call(&self.canonical_type)?;
-        visit.call(&self.stdlib_next)?;
-        visit.call(&self.finish_row)?;
-        if let Some((getter, code)) = &self.getter_code {
-            visit.call(getter)?;
-            visit.call(code)?;
-        }
-        visit.call(&self.fieldnames_descriptor)
-    }
 }
 
 #[derive(Default)]
@@ -297,6 +342,7 @@ struct DictHeader {
     skip_empty: bool,
     keys: Py<PyTuple>,
     template: Py<PyAny>,
+    hashes: Box<[ffi::Py_hash_t]>,
 }
 
 impl DictHeader {
@@ -354,7 +400,12 @@ impl DictHeaderCache {
                     .items
                     .iter()
                     .any(|&s| unsafe { ffi::PyUnicode_GET_LENGTH(s) } == 0);
+            let hashes = items
+                .iter()
+                .map(|&key| unsafe { ffi::PyObject_Hash(key) })
+                .collect();
             let _ = self.0.set(DictHeader {
+                hashes,
                 skip_empty,
                 keys: keys.unbind(),
                 template: template.unbind(),
@@ -371,24 +422,28 @@ fn ordinary_names<'py>(owner: DictOwner<'_, 'py>) -> PyResult<Option<Bound<'py, 
     let Some((getter, code)) = &owner.methods.getter_code else {
         return Ok(None);
     };
-    let ty = unsafe { ffi::Py_TYPE(owner.instance.as_ptr()) };
-    if !owner.active_reader()?.is(owner.original)
-        || unsafe { ffi::PyFunction_GetCode(getter.as_ptr()) } != code.as_ptr()
-        || unsafe { ffi::Py_TYPE(owner.instance.as_ptr()) } != ty
-        || ty.cast() != owner.methods.canonical_type.as_ptr()
-        || !guarded(
-            ty,
-            owner.methods.tag_minor,
-            &owner.methods.fieldnames_tag,
-            || owner.methods.uses_stdlib_fieldnames(owner.instance),
-        )?
+    let Some(attrs) = owner.methods.ordinary_attrs(owner.instance)? else {
+        return Ok(None);
+    };
+    if unsafe { ffi::PyFunction_GetCode(getter.as_ptr()) } != code.as_ptr() {
+        return Ok(None);
+    }
+    let py = owner.instance.py();
+    // Assigning line_num can release an object installed by an I/O callback.
+    // Its finalizer runs before stdlib reads the fieldnames for this row.
+    if !attrs
+        .get_item(pyo3::intern!(py, "line_num"))?
+        .is_some_and(|line| line.is_exact_instance_of::<PyInt>())
     {
         return Ok(None);
     }
-    let Ok(names) = owner
-        .instance
-        .getattr(pyo3::intern!(owner.instance.py(), "_fieldnames"))
-    else {
+    let Some(active) = attrs.get_item(pyo3::intern!(py, "reader"))? else {
+        return Ok(None);
+    };
+    if !owner.active.get_or_init(|| active).is(owner.original) {
+        return Ok(None);
+    }
+    let Some(names) = attrs.get_item(pyo3::intern!(py, "_fieldnames"))? else {
         return Ok(None);
     };
     if !names.is_exact_instance_of::<PyList>() && !names.is_exact_instance_of::<PyTuple>() {
@@ -401,6 +456,7 @@ pub(crate) struct RegularDictRow<'cache, 'py> {
     pub(crate) skip_empty: bool,
     dict: Bound<'py, PyAny>,
     keys: &'cache [*mut ffi::PyObject],
+    hashes: &'cache [ffi::Py_hash_t],
 }
 
 impl<'cache, 'py: 'cache> RegularDictRow<'cache, 'py> {
@@ -427,12 +483,15 @@ impl<'cache, 'py: 'cache> RegularDictRow<'cache, 'py> {
             dict,
             keys,
             skip_empty: header.skip_empty,
+            hashes: &header.hashes,
         }))
     }
 
     #[inline]
     pub(crate) unsafe fn set_owned(&self, i: usize, value: *mut ffi::PyObject) -> PyResult<()> {
-        let rc = unsafe { ffi::PyDict_SetItem(self.dict.as_ptr(), self.keys[i], value) };
+        let rc = unsafe {
+            _PyDict_SetItem_KnownHash(self.dict.as_ptr(), self.keys[i], value, self.hashes[i])
+        };
         unsafe { ffi::Py_DECREF(value) };
         if rc < 0 {
             Err(PyErr::fetch(self.dict.py()))
@@ -483,7 +542,7 @@ pub(crate) fn map_fields(
             Some(&ptr) => ptr,
             None => missing.as_ref().unwrap().as_ptr(),
         };
-        if unsafe { ffi::PyDict_SetItem(dict.as_ptr(), key, value) } < 0 {
+        if unsafe { _PyDict_SetItem_KnownHash(dict.as_ptr(), key, value, header.hashes[i]) } < 0 {
             return Err(PyErr::fetch(py));
         }
     }

@@ -100,7 +100,7 @@ pub(super) fn parse<'py>(
     limit: isize,
     ascii: bool,
     owner: Option<DictOwner<'_, 'py>>,
-    record: &mut Record,
+    partial: &mut Option<Record>,
 ) -> PyResult<Option<Py<PyAny>>> {
     let chars = line.strip_suffix(b"\n").unwrap_or(line);
     let chars = chars.strip_suffix(b"\r").unwrap_or(chars);
@@ -154,6 +154,7 @@ pub(super) fn parse<'py>(
         // Separators after the opening quote were masked out. Keep the
         // completed prefix and append the original line ending to the open
         // field so the next iterator item resumes it without rescanning.
+        let record = partial.get_or_insert_with(Record::new);
         record.fields.items.reserve(count);
         let start = read_fields::<false>(chars, ends, |_, raw| {
             record.fields.push(u8::string(py, raw, ascii)?);
@@ -183,6 +184,20 @@ pub(super) fn parse<'py>(
         return unsafe { fields.drain_to_py_list(py).map(Some) };
     }
     let list = unsafe { Bound::<PyAny>::from_owned_ptr_or_err(py, ffi::PyList_New(count as _))? };
+    // Adjacent delimiter mask bits identify rows that can reuse the empty string.
+    if ends.iter().any(|bits| (bits & (bits >> 1)) != 0) {
+        let empty = pyo3::intern!(py, "").as_ptr();
+        read_fields::<true>(chars, ends, |column, raw| {
+            let value = if raw.is_empty() {
+                unsafe { ffi::Py_NewRef(empty) }
+            } else {
+                u8::string(py, raw, ascii)?
+            };
+            unsafe { ffi::PyList_SET_ITEM(list.as_ptr(), column as _, value) };
+            Ok(())
+        })?;
+        return Ok(Some(list.unbind()));
+    }
     read_fields::<true>(chars, ends, |column, raw| {
         let value = u8::string(py, raw, ascii)?;
         unsafe { ffi::PyList_SET_ITEM(list.as_ptr(), column as _, value) };

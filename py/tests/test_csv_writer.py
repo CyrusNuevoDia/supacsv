@@ -54,6 +54,38 @@ def test_minimal_writer_observes_each_write_and_preserves_code_points() -> None:
     assert actual.records[-2:] == ["one\r\n", "two\r\n"]
 
 
+def test_stringio_batch_exposes_prior_rows_to_field_conversion() -> None:
+    def write(factory: Callable[..., Any]) -> tuple[str, list[str]]:
+        output = io.StringIO(newline="")
+        writer = factory(output)
+        seen = []
+
+        class Cell:
+            def __str__(self) -> str:
+                seen.append(output.getvalue())
+                output.seek(2)
+                return "changed"
+
+        rows: list[list[Any]] = [["a", "b,b", "c", 'd"', "e"]] * 12
+        rows.append(["a", "b", Cell(), "d", "e"])
+        writer.writerows(rows)
+        return output.getvalue(), seen
+
+    assert write(csv.writer) == write(stdlib_csv.writer)
+
+
+def test_stringio_batch_error_preserves_observed_newlines() -> None:
+    def write(factory: Callable[..., Any]) -> tuple[str, Any, int, str]:
+        output = io.StringIO("seed", newline="")
+        output.seek(sys.maxsize)
+        rows = [["a", "b", "c", "d", "e"], ["a", "b", "c", "d", "later\nline"]]
+        with pytest.raises(OverflowError) as caught:
+            factory(output).writerows(rows)
+        return str(caught.value), output.newlines, output.tell(), output.getvalue()
+
+    assert write(csv.writer) == write(stdlib_csv.writer)
+
+
 def test_minimal_writer_falls_back_before_user_callbacks() -> None:
     def write(factory: Callable[..., Any]) -> list[str]:
         sink = Sink()
@@ -199,6 +231,19 @@ def test_writer_nul_matches_running_stdlib(value: str) -> None:
                 writer.writerow([value])
         else:
             writer.writerow([value])
+    assert actual.getvalue() == expected.getvalue()
+
+
+def test_writer_dense_quotes_at_record_boundary_and_after_nul() -> None:
+    # Four empty fields occupy four bytes. Doubling 1,020 quotes, surrounding
+    # them with quotes and appending CRLF fills the 2 KiB record exactly.
+    strings = ['"' * size for size in (1019, 1020, 1021)]
+    rows = [["", "", "", "", value] for value in strings]
+    actual, expected = io.StringIO(newline=""), io.StringIO(newline="")
+    writer, oracle = csv.writer(actual), stdlib_csv.writer(expected)
+    for row in [*rows, ["", "", "", "", "a\x00b"], *reversed(rows)]:
+        assert _write_event(writer.writerow, row) == _write_event(oracle.writerow, row)
+    assert _write_event(writer.writerows, rows) == _write_event(oracle.writerows, rows)
     assert actual.getvalue() == expected.getvalue()
 
 
@@ -553,6 +598,89 @@ def test_dict_writer_binds_replaced_methods_to_the_instance(
     assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
 
 
+@pytest.mark.parametrize(
+    "options", [{}, {"quoting": stdlib_csv.QUOTE_ALL}, {"delimiter": "🚀"}]
+)
+def test_dict_writer_honors_live_converter_code(
+    options: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def changed(self: Any, row: Any) -> list[str]:
+        return ["changed"]
+
+    def write(factory: Callable[..., Any]) -> str:
+        sink = io.StringIO()
+        writer = factory(sink, ["a"], **options)
+        convert = writer._dict_to_list.__func__
+        writer.writerow({"a": "warm"})
+        with monkeypatch.context() as patch:
+            patch.setattr(convert, "__code__", changed.__code__)
+            writer.writeheader()
+            writer.writerow({"a": "single"})
+
+        def rows() -> Iterator[dict[str, str]]:
+            yield {"a": "first"}
+            with monkeypatch.context() as patch:
+                patch.setattr(convert, "__code__", changed.__code__)
+                yield {"a": "second"}
+            yield {"a": "third"}
+
+        writer.writerows(rows())
+        return sink.getvalue()
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+def test_dict_writeheader_honors_live_writerow_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def changed(self: Any, row: Any) -> Any:
+        return self.writer.writerow(["changed"])
+
+    def write(factory: Any) -> str:
+        sink = io.StringIO()
+        writer = factory(sink, ["a"])
+        with monkeypatch.context() as patch:
+            patch.setattr(factory.writerow, "__code__", changed.__code__)
+            writer.writeheader()
+        return sink.getvalue()
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+def test_dict_writer_counts_distinct_keys_with_duplicate_fieldnames() -> None:
+    def write(module: Any) -> tuple[list[object], str]:
+        output = io.StringIO()
+        writer = module.DictWriter(output, ["a", "a", "b"], restval="missing")
+        events = [
+            _write_event(writer.writerow, {"b": "B", "a": "A"}),
+            _write_event(writer.writerow, {"a": "A", "b": "B", "extra": "X"}),
+            _write_event(writer.writerows, [{"b": "B"}, {"a": "A", "extra": "X"}]),
+        ]
+        return events, output.getvalue()
+
+    assert write(csv) == write(stdlib_csv)
+
+
+def test_dict_writer_rechecks_settings_after_warming_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def write(factory: Any) -> str:
+        sink = io.StringIO()
+        writer = factory(sink, ["a", "b"])
+        row = {"a": "A", "b": "B"}
+        writer.writerow(row)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                factory, "fieldnames", property(lambda _: ["b", "a"]), raising=False
+            )
+            writer.writerow(row)
+            writer.writerows([row])
+        writer.writerow(row)
+        return sink.getvalue()
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
 @pytest.mark.parametrize("calls", ["writeheader", "writerow", "writerows"])
 def test_dict_writer_fieldname_iterator_follows_running_python(calls: str) -> None:
     def write(factory: Callable[..., Any]) -> tuple[str, list[object]]:
@@ -704,3 +832,24 @@ def test_writer_method_arguments_match_builtin(method: str) -> None:
     assert _write_event(actual) == _write_event(expected)
     assert _write_event(actual, [], []) == _write_event(expected, [], [])
     assert _write_event(actual, row=[]) == _write_event(expected, row=[])
+
+
+def test_dict_writer_flushes_before_mapping_can_change_schema() -> None:
+    def write(factory: Callable[..., Any]) -> tuple[str, list[str]]:
+        output = io.StringIO(newline="")
+        names = ["a", "b", "c", "d", "e"]
+        row = dict(zip(names, ["A", "B", "C", "D", "E"]))
+        writer = factory(output, names)
+        seen = []
+
+        class Mapping(dict[str, str]):
+            def keys(self) -> Any:
+                seen.append(output.getvalue())
+                writer.fieldnames = ["e", "d", "c", "b", "a", "later"]
+                writer.restval = "updated"
+                return super().keys()
+
+        writer.writerows([row] * 4000 + [Mapping(row), row])
+        return output.getvalue(), seen
+
+    assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)

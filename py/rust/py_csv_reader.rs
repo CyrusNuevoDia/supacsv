@@ -119,15 +119,6 @@ impl JoinedField {
         self.narrow.len() + self.wide.len()
     }
 
-    #[inline]
-    fn push_quote(&mut self) {
-        if self.wide.is_empty() {
-            self.narrow.push(b'"');
-        } else {
-            self.wide.push(34);
-        }
-    }
-
     fn take(&mut self, py: Python<'_>) -> PyResult<*mut ffi::PyObject> {
         if self.wide.is_empty() {
             let field = u8::string(py, &self.narrow, self.narrow.is_ascii())?;
@@ -141,13 +132,52 @@ impl JoinedField {
     }
 }
 
+thread_local! {
+    // Empty buffers may move between readers. Reentrant reads take their own
+    // buffers because the active record holds its allocation until it returns.
+    static RECORD_BUFFERS: std::cell::Cell<(Vec<*mut ffi::PyObject>, JoinedField)> =
+        std::cell::Cell::default();
+}
+
 struct Record {
     fields: OwnedPyVec,
     joined: JoinedField,
     open_quote: bool,
 }
 
+impl Drop for Record {
+    fn drop(&mut self) {
+        // On errors the OwnedPyVec destructor releases any partially built row.
+        let fields = if self.fields.items.is_empty() && self.fields.items.capacity() <= 256 {
+            std::mem::take(&mut self.fields.items)
+        } else {
+            Vec::new()
+        };
+        let mut joined = std::mem::take(&mut self.joined);
+        if joined.narrow.capacity() > 4096 {
+            joined.narrow = Vec::new();
+        }
+        if joined.wide.capacity() > 1024 {
+            joined.wide = Vec::new();
+        }
+        joined.narrow.clear();
+        joined.wide.clear();
+        let _ = RECORD_BUFFERS.try_with(|buffers| buffers.set((fields, joined)));
+    }
+}
+
 impl Record {
+    fn new() -> Self {
+        let (items, joined) = RECORD_BUFFERS
+            .try_with(std::cell::Cell::take)
+            .unwrap_or_default();
+        Self {
+            fields: OwnedPyVec { items },
+            joined,
+            open_quote: false,
+        }
+    }
+
     #[inline]
     fn append<T: CodeUnit>(&mut self, chars: &[T]) {
         T::append(&mut self.joined, chars);
@@ -265,6 +295,7 @@ impl CsvReader {
                     i += 1;
                 }
                 loop {
+                    let start = i;
                     let end = i + T::find(&chars[i..], b'"');
                     let span = &chars[i..end];
                     self.check(py, record.joined.len(), span.len(), limit)?;
@@ -278,8 +309,9 @@ impl CsvReader {
                     match chars.get(i).map(|c| (*c).into()) {
                         Some(34) => {
                             self.check(py, record.joined.len() + span.len(), 1, limit)?;
-                            record.append(span);
-                            record.joined.push_quote();
+                            // Keep the first quote of a doubled pair with its
+                            // preceding span, including when the span is empty.
+                            record.append(&chars[start..i]);
                             i += 1;
                         }
                         Some(c) if c != u32::from(self.delimiter) && !matches!(c, 10 | 13) => {
@@ -375,11 +407,7 @@ impl CsvReader {
                 return result;
             }
         }
-        let mut record = Record {
-            fields: OwnedPyVec::with_capacity(0),
-            joined: JoinedField::default(),
-            open_quote: false,
-        };
+        let mut partial: Option<Record> = None;
         loop {
             let Some(next_line) = (unsafe { (*ffi::Py_TYPE(self.lines.as_ptr())).tp_iternext })
             else {
@@ -400,7 +428,10 @@ impl CsvReader {
                 } else if let Some(err) = PyErr::take(py) {
                     return Err(err);
                 }
-                if superseded || !record.open_quote {
+                let Some(record) = &mut partial else {
+                    return Ok(None);
+                };
+                if superseded {
                     return Ok(None);
                 }
                 record.finish::<u32>(py, &[], false)?;
@@ -451,16 +482,17 @@ impl CsvReader {
                 } else {
                     ffi::PyUnicode_KIND(obj)
                 };
-                if kind == ffi::PyUnicode_1BYTE_KIND && !record.open_quote {
+                if kind == ffi::PyUnicode_1BYTE_KIND && partial.is_none() {
                     if let Some(row) =
-                        canonical::parse(self, py, chars!(u8), limit, ascii, owner, &mut record)?
+                        canonical::parse(self, py, chars!(u8), limit, ascii, owner, &mut partial)?
                     {
                         return Ok(Some(row));
                     }
-                    if record.open_quote {
+                    if partial.is_some() {
                         continue;
                     }
                 }
+                let record = partial.get_or_insert_with(Record::new);
                 if record.fields.items.capacity() == 0 {
                     record
                         .fields
@@ -469,18 +501,19 @@ impl CsvReader {
                 }
                 match kind {
                     ffi::PyUnicode_1BYTE_KIND => {
-                        self.physical(py, &mut record, chars!(u8), ascii, limit)?
+                        self.physical(py, record, chars!(u8), ascii, limit)?
                     }
                     ffi::PyUnicode_2BYTE_KIND => {
-                        self.physical(py, &mut record, chars!(u16), false, limit)?
+                        self.physical(py, record, chars!(u16), false, limit)?
                     }
-                    _ => self.physical(py, &mut record, chars!(u32), false, limit)?,
+                    _ => self.physical(py, record, chars!(u32), false, limit)?,
+                }
+                if !record.open_quote {
+                    break;
                 }
             }
-            if !record.open_quote {
-                break;
-            }
         }
+        let mut record = partial.unwrap();
         self.last_width
             .store(record.fields.items.len().min(256), Ordering::Relaxed);
         if let Some(owner) = owner

@@ -198,10 +198,15 @@ def _configured_writer(
 
 
 _stdlib_dict_to_list: Any = vars(_stdlib_csv.DictWriter).get("_dict_to_list")
+_stdlib_dict_writerow = vars(_stdlib_csv.DictWriter).get("writerow")
 if (
     type(_stdlib_dict_to_list) is not FunctionType
+    or type(_stdlib_dict_writerow) is not FunctionType
+    or _stdlib_dict_to_list.__globals__ is not vars(_stdlib_csv)
     or _stdlib_dict_to_list.__module__ != "csv"
     or _stdlib_dict_to_list.__code__.co_name != "_dict_to_list"
+    or _stdlib_dict_to_list.__code__.co_filename
+    != _stdlib_dict_writerow.__code__.co_filename
 ):
     # A preinstalled converter must bind through the writer instance.
     _stdlib_dict_to_list = object()
@@ -319,6 +324,8 @@ class DictReader(_stdlib_csv.DictReader):  # type: ignore[type-arg]
         self.line_num = 0
 
     def __next__(self) -> dict[Any, Any]:
+        if self.line_num == 0:
+            self.fieldnames
         return _dict_reader_next(self)
 
 
@@ -341,9 +348,16 @@ def _finish_dict_row(owner: DictReader, row: Any) -> dict[Any, Any]:
     return result
 
 
+def _read_dict_row(owner: DictReader, current: Any) -> dict[Any, Any]:
+    row = next(current)
+    owner.line_num = owner.reader.line_num
+    return _finish_dict_row(owner, row)
+
+
 _dict_reader_next = _core.DictReaderMethods(
     DictReader,
     _stdlib_csv.DictReader.__next__,
+    _read_dict_row,
     _finish_dict_row,
     vars(_stdlib_csv.DictReader)["fieldnames"],
     sys.version_info.minor

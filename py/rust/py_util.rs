@@ -1,5 +1,6 @@
 use std::ffi::{CString, c_char, c_long};
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -485,4 +486,41 @@ pub fn extract_buffer_bytes(obj: &Bound<'_, PyAny>) -> PyResult<VecOrBorrowed> {
     Err(pyo3::exceptions::PyTypeError::new_err(
         "Incompatible format!",
     ))
+}
+
+// CPython 3.10 can recycle tags after PyType_ClearCache. Versions outside
+// the checked range, including all free-threaded builds, perform live checks.
+#[inline]
+fn type_tag(ty: *mut ffi::PyTypeObject, minor: u8) -> u32 {
+    // Only classic CPython has a two-word base object header on these minors.
+    // This also keeps the private constructor from enabling free-threaded builds.
+    if !(12..=14).contains(&minor)
+        || std::mem::size_of::<ffi::PyObject>() != 2 * std::mem::size_of::<usize>()
+        || (minor == 12
+            && unsafe { ffi::PyType_GetFlags(ty) } & ffi::Py_TPFLAGS_VALID_VERSION_TAG == 0)
+    {
+        return 0;
+    }
+    unsafe { (*ty).tp_version_tag }
+}
+
+#[inline]
+pub(crate) fn guard_type_version(
+    ty: *mut ffi::PyTypeObject,
+    minor: u8,
+    cached: &AtomicU32,
+    check: impl FnOnce() -> PyResult<bool>,
+) -> PyResult<bool> {
+    let before = type_tag(ty, minor);
+    if before != 0 && cached.load(Ordering::Relaxed) == before {
+        return Ok(true);
+    }
+    let valid = check()?;
+    if valid && before != 0 {
+        if type_tag(ty, minor) != before {
+            return Ok(false);
+        }
+        cached.store(before, Ordering::Relaxed);
+    }
+    Ok(valid)
 }

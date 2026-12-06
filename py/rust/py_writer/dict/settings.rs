@@ -8,6 +8,7 @@ use std::ptr;
 pub(super) struct Settings<'py> {
     pub fields: Bound<'py, PyAny>,
     pub action: Bound<'py, PyAny>,
+    pub writer: Option<Bound<'py, PyAny>>,
     pub restval: Bound<'py, PyAny>,
 }
 
@@ -21,35 +22,11 @@ pub(super) fn attrs<'py>(
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let py = owner.py();
     let class = owner.get_type_ptr();
-    if class.cast() != dispatch.canonical.as_ptr()
-        || unsafe {
-            (*class).tp_mro != dispatch.mro.as_ptr()
-                || ffi::PyType_GetSlot(class, ffi::Py_tp_getattro)
-                    != ffi::PyObject_GenericGetAttr as *const () as *mut _
-        }
-    {
+    if class.cast() != dispatch.canonical.as_ptr() {
         return Ok(None);
     }
-
-    let keys = [
-        pyo3::intern!(py, "fieldnames"),
-        pyo3::intern!(py, "restval"),
-        pyo3::intern!(py, "extrasaction"),
-        pyo3::intern!(py, "writer"),
-    ];
-    for class in [class, dispatch.base.as_ptr().cast::<ffi::PyTypeObject>()] {
-        let ns = unsafe { (*class).tp_dict };
-        if ns.is_null() {
-            return Ok(None);
-        }
-        for key in &keys[..if header { 4 } else { 3 }] {
-            match unsafe { ffi::PyDict_Contains(ns, key.as_ptr()) } {
-                0 => (),
-                1 => return Ok(None),
-                _ => return Err(PyErr::fetch(py)),
-            }
-        }
-    }
+    // Materializing a managed instance dictionary can trigger GC. Check
+    // the class and its descriptors after that allocation.
     let attrs = unsafe {
         Bound::<PyAny>::from_owned_ptr_or_err(
             py,
@@ -59,6 +36,67 @@ pub(super) fn attrs<'py>(
     let Ok(attrs) = attrs.cast_into_exact::<PyDict>() else {
         return Ok(None);
     };
+    let class = owner.get_type_ptr();
+    if class.cast() != dispatch.canonical.as_ptr() {
+        return Ok(None);
+    }
+    let valid = || -> PyResult<bool> {
+        if unsafe {
+            (*class).tp_mro != dispatch.mro.as_ptr()
+                || ffi::PyType_GetSlot(class, ffi::Py_tp_getattro)
+                    != ffi::PyObject_GenericGetAttr as *const () as *mut _
+        } {
+            return Ok(false);
+        }
+
+        let keys = [
+            pyo3::intern!(py, "fieldnames"),
+            pyo3::intern!(py, "restval"),
+            pyo3::intern!(py, "extrasaction"),
+            pyo3::intern!(py, "writer"),
+        ];
+        for class in [class, dispatch.base.as_ptr().cast::<ffi::PyTypeObject>()] {
+            let ns = unsafe { (*class).tp_dict };
+            if ns.is_null() {
+                return Ok(false);
+            }
+            for key in &keys {
+                match unsafe { ffi::PyDict_Contains(ns, key.as_ptr()) } {
+                    0 => (),
+                    1 => return Ok(false),
+                    _ => return Err(PyErr::fetch(py)),
+                }
+            }
+        }
+        // The canonical converter is a non-data descriptor and can only be
+        // shadowed on the instance, which the per-record scan checks.
+        let converter = pyo3::intern!(py, "_dict_to_list");
+        unsafe {
+            let own = (*class).tp_dict;
+            let base = (*dispatch.base.as_ptr().cast::<ffi::PyTypeObject>()).tp_dict;
+            if ffi::PyDict_Contains(own, converter.as_ptr()) != 0
+                || ffi::PyDict_GetItemWithError(base, converter.as_ptr())
+                    != dispatch.converter.function.as_ptr()
+                || ffi::PyFunction_Check(dispatch.converter.function.as_ptr()) == 0
+            {
+                if let Some(err) = PyErr::take(py) {
+                    return Err(err);
+                }
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    // Class invalidation also covers edits to the stdlib base. Instance
+    // settings stay live and are fetched again before every record.
+    if !crate::py_util::guard_type_version(
+        class,
+        dispatch.tag_minor,
+        &dispatch.ordinary_tag,
+        valid,
+    )? {
+        return Ok(None);
+    }
     // The header shortcut inspects method overrides before hashing fieldnames.
     // A non-string instance key can run __eq__ during that inspection.
     if header
@@ -79,7 +117,7 @@ pub(super) fn attrs<'py>(
 }
 
 impl<'py> Settings<'py> {
-    pub fn read(
+    pub fn read<const CAPTURE_WRITER: bool>(
         dispatch: &DictWriterDispatch,
         owner: &Bound<'py, PyAny>,
     ) -> PyResult<Option<Self>> {
@@ -87,10 +125,15 @@ impl<'py> Settings<'py> {
         let Some(attrs) = attrs(dispatch, owner, false)? else {
             return Ok(None);
         };
+        if !dispatch.converter.unchanged() {
+            return Ok(None);
+        }
+        let writer_name = pyo3::intern!(py, "writer").as_ptr();
         let fieldnames = pyo3::intern!(py, "fieldnames").as_ptr();
         let extrasaction = pyo3::intern!(py, "extrasaction").as_ptr();
         let rest = pyo3::intern!(py, "restval").as_ptr();
         Ok(with_critical_section(&attrs, || unsafe {
+            let mut writer = ptr::null_mut();
             let mut fields = ptr::null_mut();
             let mut action = ptr::null_mut();
             let mut restval = ptr::null_mut();
@@ -106,11 +149,17 @@ impl<'py> Settings<'py> {
                     action = value;
                 } else if key == rest {
                     restval = value;
-                } else if ffi::PyUnicode_CheckExact(key) == 0 {
+                } else if CAPTURE_WRITER && key == writer_name {
+                    writer = value;
+                } else if CAPTURE_WRITER || ffi::PyUnicode_CheckExact(key) == 0 {
                     return None;
                 }
             }
-            if fields.is_null() || action.is_null() || restval.is_null() {
+            if fields.is_null()
+                || action.is_null()
+                || restval.is_null()
+                || (CAPTURE_WRITER && writer.is_null())
+            {
                 return None;
             }
             let fields = Bound::from_borrowed_ptr(py, fields);
@@ -122,6 +171,7 @@ impl<'py> Settings<'py> {
                 return None;
             }
             Some(Self {
+                writer: CAPTURE_WRITER.then(|| Bound::from_borrowed_ptr(py, writer)),
                 fields,
                 action,
                 restval: Bound::from_borrowed_ptr(py, restval),

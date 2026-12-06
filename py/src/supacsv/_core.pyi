@@ -23,6 +23,7 @@ class DictReaderMethods:
         self,
         canonical_type: type[Any],
         stdlib_next: Callable[..., Any],
+        read_row: Callable[..., Any],
         finish_row: Callable[..., Any],
         fieldnames_descriptor: Any,
         tag_minor: int,
