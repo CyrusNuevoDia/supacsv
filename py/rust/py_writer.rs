@@ -1,5 +1,7 @@
 mod ascii;
+mod bulk;
 pub(crate) mod dict;
+mod stringio;
 
 use ascii::{append_field, compact_ascii_bytes};
 
@@ -12,7 +14,7 @@ use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::critical_section::with_critical_section;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyIterator, PyList, PyTuple};
 
 use crate::py_writer::ascii::write_quoted_bytes;
 
@@ -160,15 +162,35 @@ struct FloatSpellings {
     warmup_left: usize,
 }
 
-fn append_python_float(
+// A one-row call has no batch-local cache. Retain only value bits and their
+// CPython spelling, with a small fixed footprint and no Python references.
+thread_local! {
+    static SINGLE_FLOATS: RefCell<[CachedFloatSpelling; 32]> =
+        RefCell::new([CachedFloatSpelling::default(); 32]);
+}
+
+fn with_float_spelling<R>(
     py: Python<'_>,
-    out: &mut Vec<u8>,
     value: f64,
-    delimiter: u8,
-    single: bool,
     cache: &mut Option<FloatSpellings>,
-) -> PyResult<()> {
+    mut emit: impl FnMut(&[u8]) -> R,
+) -> PyResult<R> {
     let bits = value.to_bits();
+    let hash = bits.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    if cache.is_none() {
+        return SINGLE_FLOATS
+            .try_with(|slots| {
+                let Ok(mut slots) = slots.try_borrow_mut() else {
+                    return format_float(py, value, None, &mut emit);
+                };
+                let slot = &mut slots[(hash >> 59) as usize];
+                if slot.length != 0 && slot.bits == bits {
+                    return Ok(emit(&slot.bytes[..slot.length]));
+                }
+                format_float(py, value, Some(slot), &mut emit)
+            })
+            .unwrap_or_else(|_| format_float(py, value, None, &mut emit));
+    }
     let slot = if let Some(cache) = cache.as_mut().and_then(|cache| {
         if cache.warmup_left != 0 {
             cache.warmup_left -= 1;
@@ -181,13 +203,11 @@ fn append_python_float(
                 .slots
                 .resize(FLOAT_CACHE_SIZE, CachedFloatSpelling::default());
         }
-        let index = (bits.wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            >> (64 - FLOAT_CACHE_SIZE.trailing_zeros())) as usize;
+        let index = (hash >> (64 - FLOAT_CACHE_SIZE.trailing_zeros())) as usize;
         let slot = &mut cache.slots[index];
         if slot.length != 0 && slot.bits == bits {
             cache.misses = 0;
-            append_field(out, &slot.bytes[..slot.length], delimiter, single);
-            return Ok(());
+            return Ok(emit(&slot.bytes[..slot.length]));
         }
         cache.misses += 1;
         Some(slot)
@@ -195,6 +215,15 @@ fn append_python_float(
         None
     };
 
+    format_float(py, value, slot, &mut emit)
+}
+
+fn format_float<R>(
+    py: Python<'_>,
+    value: f64,
+    slot: Option<&mut CachedFloatSpelling>,
+    emit: &mut impl FnMut(&[u8]) -> R,
+) -> PyResult<R> {
     // Use CPython's float repr, including exponent spelling and -0.0.
     let chars = unsafe {
         ffi::PyOS_double_to_string(
@@ -212,13 +241,45 @@ fn append_python_float(
     if let Some(slot) = slot
         && bytes.len() <= slot.bytes.len()
     {
-        slot.bits = bits;
+        slot.bits = value.to_bits();
         slot.length = bytes.len();
         slot.bytes[..slot.length].copy_from_slice(bytes);
     }
-    append_field(out, bytes, delimiter, single);
+    let result = emit(bytes);
     unsafe { ffi::PyMem_Free(chars.cast()) };
-    Ok(())
+    Ok(result)
+}
+
+// Subclasses and oversized integers must resume through CPython. Callers
+// choose their record buffer while sharing the exact builtin spellings.
+unsafe fn with_scalar_bytes(
+    py: Python<'_>,
+    item: *mut ffi::PyObject,
+    floats: &mut Option<FloatSpellings>,
+    mut emit: impl FnMut(&[u8]) -> bool,
+) -> PyResult<bool> {
+    unsafe {
+        let mut integer = itoa::Buffer::new();
+        let bytes: &[u8] = if item == ffi::Py_None() {
+            b""
+        } else if item == ffi::Py_True() {
+            b"True"
+        } else if item == ffi::Py_False() {
+            b"False"
+        } else if ffi::PyLong_CheckExact(item) != 0 {
+            let mut overflow = 0;
+            let number = ffi::PyLong_AsLongLongAndOverflow(item, &mut overflow);
+            if overflow != 0 {
+                return Ok(false);
+            }
+            integer.format(number).as_bytes()
+        } else if ffi::PyFloat_CheckExact(item) != 0 {
+            return with_float_spelling(py, ffi::PyFloat_AS_DOUBLE(item), floats, emit);
+        } else {
+            return Ok(false);
+        };
+        Ok(emit(bytes))
+    }
 }
 
 const UNICODE_RUN_THRESHOLD: u8 = 8;
@@ -446,55 +507,36 @@ fn minimal_record<'py>(
             if column > 0 {
                 record.push(delimiter);
             }
-            let mut integer = itoa::Buffer::new();
             let bytes = unsafe {
-                if cell == ffi::Py_None() {
-                    &[][..]
-                } else if ffi::PyUnicode_CheckExact(cell) != 0 {
-                    if ffi::PyUnicode_READY(cell) != 0 {
-                        return Err(PyErr::fetch(py));
-                    }
-                    let kind = ffi::PyUnicode_KIND(cell);
-                    let data = ffi::PyUnicode_DATA(cell);
-                    let length = ffi::PyUnicode_GET_LENGTH(cell) as usize;
-                    if kind != ffi::PyUnicode_1BYTE_KIND {
-                        // Narrow fields stay in the byte buffer until a wide
-                        // field needs them. Preserve every Unicode code point.
-                        wide.extend(record.drain(..).map(u32::from));
-                        if kind == ffi::PyUnicode_2BYTE_KIND {
-                            let field = std::slice::from_raw_parts(data.cast::<u16>(), length);
-                            append_wide_field(wide, field, delimiter);
-                        } else {
-                            let field = std::slice::from_raw_parts(data.cast::<u32>(), length);
-                            append_wide_field(wide, field, delimiter);
-                        }
-                        continue;
-                    }
-                    std::slice::from_raw_parts(data.cast::<u8>(), length)
-                } else if cell == ffi::Py_True() {
-                    b"True"
-                } else if cell == ffi::Py_False() {
-                    b"False"
-                } else if ffi::PyLong_CheckExact(cell) != 0 {
-                    let mut overflow = 0;
-                    let n = ffi::PyLong_AsLongLongAndOverflow(cell, &mut overflow);
-                    if overflow != 0 {
+                if ffi::PyUnicode_CheckExact(cell) == 0 {
+                    if !with_scalar_bytes(py, cell, floats, |bytes| {
+                        append_field(record, bytes, delimiter, len == 1);
+                        true
+                    })? {
                         return Ok(false);
                     }
-                    integer.format(n).as_bytes()
-                } else if ffi::PyFloat_CheckExact(cell) != 0 {
-                    append_python_float(
-                        py,
-                        record,
-                        ffi::PyFloat_AS_DOUBLE(cell),
-                        delimiter,
-                        len == 1,
-                        floats,
-                    )?;
                     continue;
-                } else {
-                    return Ok(false);
                 }
+                if ffi::PyUnicode_READY(cell) != 0 {
+                    return Err(PyErr::fetch(py));
+                }
+                let kind = ffi::PyUnicode_KIND(cell);
+                let data = ffi::PyUnicode_DATA(cell);
+                let length = ffi::PyUnicode_GET_LENGTH(cell) as usize;
+                if kind != ffi::PyUnicode_1BYTE_KIND {
+                    // Narrow fields stay in the byte buffer until a wide
+                    // field needs them. Preserve every Unicode code point.
+                    wide.extend(record.drain(..).map(u32::from));
+                    if kind == ffi::PyUnicode_2BYTE_KIND {
+                        let field = std::slice::from_raw_parts(data.cast::<u16>(), length);
+                        append_wide_field(wide, field, delimiter);
+                    } else {
+                        let field = std::slice::from_raw_parts(data.cast::<u32>(), length);
+                        append_wide_field(wide, field, delimiter);
+                    }
+                    continue;
+                }
+                std::slice::from_raw_parts(data.cast::<u8>(), length)
             };
             append_field(record, bytes, delimiter, len == 1);
         }
@@ -525,6 +567,56 @@ fn minimal_record<'py>(
             ffi::PyUnicode_FromKindAndData(kind as i32, data, length as ffi::Py_ssize_t),
         )
         .map(Some)
+    }
+}
+
+// Exact list iterators consult the live length and slot on every next().
+// Keep only the index across Python calls: a sink may resize the outer list.
+enum Rows<'py> {
+    Indexed(Bound<'py, PyAny>, usize),
+    Iterator(Bound<'py, PyIterator>),
+}
+
+impl<'py> Rows<'py> {
+    fn new(rows: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if (rows.is_exact_instance_of::<PyList>() || rows.is_exact_instance_of::<PyTuple>())
+            && dict::dense::supported(rows.py())
+        {
+            Ok(Self::Indexed(rows.clone(), 0))
+        } else {
+            Ok(Self::Iterator(rows.try_iter()?))
+        }
+    }
+
+    fn is_indexed(&self) -> bool {
+        matches!(self, Self::Indexed(..))
+    }
+
+    fn advance(&mut self, count: usize) {
+        if let Self::Indexed(_, cursor) = self {
+            *cursor += count;
+        } else {
+            debug_assert_eq!(count, 0);
+        }
+    }
+}
+
+impl<'py> Iterator for Rows<'py> {
+    type Item = PyResult<Bound<'py, PyAny>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Iterator(iter) => iter.next(),
+            Self::Indexed(seq, cursor) => unsafe {
+                let n = ffi::PySequence_Fast_GET_SIZE(seq.as_ptr()) as usize;
+                if *cursor >= n {
+                    return None;
+                }
+                let object = *ffi::PySequence_Fast_ITEMS(seq.as_ptr()).add(*cursor);
+                *cursor += 1;
+                Some(Ok(Bound::from_borrowed_ptr(seq.py(), object)))
+            },
+        }
     }
 }
 
@@ -580,97 +672,6 @@ impl MinimalWriter {
         Ok(self.fallback.get_or_init(|| writer))
     }
 
-    fn can_batch(&self, py: Python<'_>) -> bool {
-        if self.quote_strings.is_some()
-            || !self.delimiter.is_ascii()
-            || !self.ascii_flags
-            || py.version_info().minor < 12
-        {
-            return false;
-        }
-        unsafe {
-            if ffi::PyCFunction_Check(self.write.as_ptr()) == 0 {
-                return false;
-            }
-            let method = &*self.write.as_ptr().cast::<ffi::PyCFunctionObject>();
-            if method.m_self.is_null() {
-                return false;
-            }
-            let class = ffi::Py_TYPE(method.m_self);
-            if ffi::PyType_GetFlags(class) & ffi::Py_TPFLAGS_IMMUTABLETYPE == 0
-                || CStr::from_ptr((*class).tp_name) != c"_io.StringIO"
-            {
-                return false;
-            }
-
-            // Ask the exact C type for its defining module. Python subclasses,
-            // rebound instance methods and replacements in sys.modules cannot
-            // establish this link to the built-in _io implementation.
-            let module = ffi::PyType_GetModule(class);
-            if module.is_null() {
-                ffi::PyErr_Clear();
-                return false;
-            }
-            if ffi::PyModule_CheckExact(module) == 0 {
-                return false;
-            }
-            let definition = ffi::PyModule_GetDef(module);
-            if definition.is_null() || CStr::from_ptr((*definition).m_name) != c"io" {
-                return false;
-            }
-            // The module namespace is mutable. Compare key identities to avoid
-            // invoking equality on a user-supplied dictionary key.
-            let name = pyo3::intern!(py, "StringIO").as_ptr();
-            let attrs = ffi::PyModule_GetDict(module);
-            let mut pos = 0;
-            let mut key = std::ptr::null_mut();
-            let mut value = std::ptr::null_mut();
-            loop {
-                if ffi::PyDict_Next(attrs, &mut pos, &mut key, &mut value) == 0 {
-                    return false;
-                }
-                if key == name {
-                    if value != class.cast() {
-                        return false;
-                    }
-                    break;
-                }
-            }
-            let expected =
-                ffi::PyDict_GetItem((*class).tp_dict, pyo3::intern!(py, "write").as_ptr());
-            if expected.is_null() || ffi::Py_TYPE(expected) != &raw mut ffi::PyMethodDescr_Type {
-                return false;
-            }
-            method.m_ml == (*expected.cast::<ffi::PyMethodDescrObject>()).d_method
-        }
-    }
-
-    fn write_chunk(&self, py: Python<'_>, bytes: &[u8]) -> PyResult<()> {
-        let text = unsafe { crate::py_util::new_compact_ascii_str(py, bytes)? };
-        self.write
-            .call1(py, (unsafe { Bound::<PyAny>::from_owned_ptr(py, text) },))?;
-        Ok(())
-    }
-
-    fn flush_chunk(&self, py: Python<'_>, bytes: &mut Vec<u8>) -> PyResult<()> {
-        if !bytes.is_empty() {
-            if let Err(error) = self.write_chunk(py, bytes) {
-                if !error.is_instance_of::<pyo3::exceptions::PyMemoryError>(py)
-                    && !error.is_instance_of::<pyo3::exceptions::PyOverflowError>(py)
-                {
-                    return Err(error);
-                }
-                // StringIO checks/resizes before advancing the cursor. Replay at
-                // record boundaries so an oversized chunk still commits its prefix.
-                for row in bytes.split_inclusive(|&c| c == b'\n') {
-                    self.write_chunk(py, row)?;
-                }
-            }
-            bytes.clear();
-        }
-        Ok(())
-    }
-
     fn write_record(
         &self,
         row: &Bound<'_, PyAny>,
@@ -682,7 +683,7 @@ impl MinimalWriter {
         if self.quote_strings.is_none() && self.fallback_depth.load(Ordering::Relaxed) == 0 {
             if self.delimiter.is_ascii()
                 && self.unicode_run.load(Ordering::Relaxed) < UNICODE_RUN_THRESHOLD
-                && let Some(text) = ascii::text_record(py, row, self)?
+                && let Some(text) = ascii::text_record(py, row, self, floats)?
             {
                 if self.unicode_run.load(Ordering::Relaxed) != 0 {
                     self.unicode_run.store(0, Ordering::Relaxed);
@@ -808,12 +809,17 @@ impl MinimalWriter {
             warmup_left: FLOAT_WARMUP,
             ..FloatSpellings::default()
         });
-        let mut items = rows.try_iter()?;
-        if (rows.is_exact_instance_of::<PyList>() || rows.is_exact_instance_of::<PyTuple>())
+        let mut items = Rows::new(&rows)?;
+        if items.is_indexed()
             && self.fallback_depth.load(Ordering::Relaxed) == 0
-            && self.can_batch(rows.py())
+            && let Some(mut target) = stringio::Target::new(rows.py(), self)
         {
             let py = rows.py();
+            let consumed = bulk::prefix(&rows, None, self.delimiter, &mut target)?;
+            if consumed == rows.len()? {
+                return Ok(());
+            }
+            items.advance(consumed);
             let mut chunk = Vec::new();
             let mut misses = 0;
             // Exact list/tuple iteration and compact str fields invoke no
@@ -821,23 +827,22 @@ impl MinimalWriter {
             if chunk.try_reserve_exact(32 * 1024 + 2048).is_ok() {
                 for row in items.by_ref() {
                     let row = row?;
-                    let result = ascii::append_batch_row(py, &row, self, &mut chunk);
-                    if matches!(result, Ok(true)) {
+                    if ascii::append_batch_row(&row, self.delimiter, &mut chunk) {
                         misses = 0;
                         if chunk.len() >= 32 * 1024 {
-                            self.flush_chunk(py, &mut chunk)?;
+                            target.flush(py, &mut chunk)?;
                         }
                     } else {
-                        self.flush_chunk(py, &mut chunk)?;
-                        result?;
+                        target.flush(py, &mut chunk)?;
                         self.write_record(&row, Some(&mut buffer), &mut wide, &mut floats)?;
+                        drop(row);
                         misses += 1;
-                        if misses == 8 {
+                        if misses == 8 || !target.refresh_decoder() {
                             break;
                         }
                     }
                 }
-                self.flush_chunk(py, &mut chunk)?;
+                target.flush(py, &mut chunk)?;
             }
         }
         for row in items {

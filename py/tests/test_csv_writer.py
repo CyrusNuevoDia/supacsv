@@ -163,6 +163,29 @@ def test_minimal_writer_typed_fields_match_stdlib(delimiter: str) -> None:
         [float("inf"), float("-inf"), float("nan")],
         [2**180, "fallback"],
     ]
+    writer, oracle = (
+        csv.writer(actual, delimiter=delimiter),
+        stdlib_csv.writer(expected, delimiter=delimiter),
+    )
+    for row in [*rows, *reversed(rows)]:
+        assert writer.writerow(row) is actual
+        assert oracle.writerow(row) is expected
+    writer.writerows(rows)
+    oracle.writerows(rows)
+    assert actual.records == expected.records
+
+
+@pytest.mark.parametrize("delimiter", [",", "a", "\t"])
+def test_writer_quotes_special_bytes_at_word_boundaries(delimiter: str) -> None:
+    rng = random.Random(1967)
+    actual, expected = Sink(), Sink()
+    rows: list[list[str]] = []
+    for size in (1, 2, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65):
+        for at in {0, size // 2, size - 1}:
+            for mark in (delimiter, '"', "\r", "\n"):
+                row = ["z" * rng.randrange(1, 33) for _ in range(6)]
+                row[rng.randrange(len(row))] = "z" * at + mark + "z" * (size - at - 1)
+                rows.append(row)
     csv.writer(actual, delimiter=delimiter).writerows(rows)
     stdlib_csv.writer(expected, delimiter=delimiter).writerows(rows)
     assert actual.records == expected.records
@@ -853,3 +876,28 @@ def test_dict_writer_flushes_before_mapping_can_change_schema() -> None:
         return output.getvalue(), seen
 
     assert write(csv.DictWriter) == write(stdlib_csv.DictWriter)
+
+
+@pytest.mark.parametrize("delimiter", [",", "0", "e", "-"])
+def test_ordered_dict_writer_preserves_scalar_spelling_and_fallback(
+    delimiter: str,
+) -> None:
+    class FloatWithString(float):
+        def __str__(self) -> str:
+            return 'override,"'
+
+    names = ["id", "value", "missing", "flag"]
+    values = [1e-5, -0.0, float("nan"), 2**100, FloatWithString(7.5)]
+    rows = [
+        dict(zip(names, [i, value, None, bool(i % 2)]))
+        for i, value in enumerate(values)
+    ]
+    actual, expected = Sink(), Sink()
+    writer = csv.DictWriter(actual, names, delimiter=delimiter)
+    oracle = stdlib_csv.DictWriter(expected, names, delimiter=delimiter)
+    for row in rows:
+        assert writer.writerow(row) is actual
+        assert oracle.writerow(row) is expected
+    writer.writerows(rows)
+    oracle.writerows(rows)
+    assert actual.records == expected.records

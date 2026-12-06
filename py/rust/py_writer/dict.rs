@@ -1,3 +1,4 @@
+pub(in crate::py_writer) mod dense;
 mod settings;
 
 use super::{MinimalWriter, WideRecord, append_field};
@@ -158,56 +159,69 @@ impl DictWriterDispatch {
         let py = owner.py();
         let mut buffer = Vec::with_capacity(256);
         let mut wide = WideRecord::default();
-        let items = rows.try_iter()?;
+        let mut items = super::Rows::new(rows)?;
         let mut chunk = Vec::new();
-        let mut batch = (rows.is_exact_instance_of::<pyo3::types::PyList>()
-            || rows.is_exact_instance_of::<pyo3::types::PyTuple>())
-            && writer.fallback_depth.load(Ordering::Relaxed) == 0
-            && !writer.lf
-            && writer.can_batch(py)
-            && chunk.try_reserve_exact(32 * 1024 + 2048).is_ok();
+        let mut target = if items.is_indexed() && writer.fallback_depth.load(Ordering::Relaxed) == 0
+        {
+            super::stringio::Target::new(py, writer)
+                .filter(|_| chunk.try_reserve_exact(32 * 1024 + 2048).is_ok())
+        } else {
+            None
+        };
+        // Pin the first row before materializing the owner's instance dict.
+        // A GC finalizer can replace or remove it while settings are read.
+        let mut first = None;
+        if let Some(sink) = target.as_mut()
+            && rows.len()? >= super::bulk::MIN_ROWS
+        {
+            first = items.next().transpose()?;
+            if first
+                .as_ref()
+                .is_some_and(|row| row.is_exact_instance_of::<PyDict>())
+                && let Some(settings) = Settings::read::<false>(self, owner)?
+                && sink.refresh_decoder()
+                && rows.len()? != 0
+                && unsafe { *ffi::PySequence_Fast_ITEMS(rows.as_ptr()) }
+                    == first.as_ref().unwrap().as_ptr()
+            {
+                let consumed =
+                    super::bulk::prefix(rows, Some(&settings.fields), writer.delimiter, sink)?;
+                if consumed != 0 {
+                    first = None;
+                    items.advance(consumed - 1);
+                }
+            }
+        }
         let mut fields = None;
         let mut misses = 0;
-        for row in items {
+        for row in first.map(Ok).into_iter().chain(items) {
             let row = row?;
-            if batch {
+            if let Some(sink) = target.as_mut() {
                 if fields.is_none() && row.is_exact_instance_of::<PyDict>() {
                     // Reading settings may materialize an instance dictionary.
                     // Reacquire them only after all pending writes are visible.
                     debug_assert!(chunk.is_empty());
-                    fields = Settings::read::<false>(self, owner)?.and_then(|s| {
-                        with_critical_section(&s.fields, || unsafe {
-                            let names = field_items(&s.fields);
-                            (5..=64).contains(&names.len())
-                                && names.iter().all(|&n| {
-                                    ffi::PyUnicode_CheckExact(n) != 0
-                                        && super::compact_ascii_bytes(n, writer.ascii_flags)
-                                            .is_some()
-                                })
-                        })
-                        .then_some(s.fields)
-                    });
+                    fields = Settings::read::<false>(self, owner)?
+                        .filter(|_| sink.refresh_decoder())
+                        .map(|s| s.fields);
                 }
-                let admitted = if let Some(ref fields) = fields
+                if let Some(ref schema) = fields
                     && row.is_exact_instance_of::<PyDict>()
+                    && writer.append_dict_chunk(schema, &row, &mut chunk)
                 {
-                    writer.append_dict_chunk(fields, &row, &mut chunk)
-                } else {
-                    Ok(false)
-                };
-                if matches!(admitted, Ok(true)) {
                     misses = 0;
                     if chunk.len() >= 32 * 1024 {
-                        writer.flush_chunk(py, &mut chunk)?;
+                        sink.flush(py, &mut chunk)?;
                         fields = None;
                     }
                     continue;
                 }
-                writer.flush_chunk(py, &mut chunk)?;
+                sink.flush(py, &mut chunk)?;
                 fields = None;
-                admitted?;
                 misses += 1;
-                batch = misses < 8;
+                if misses >= 8 {
+                    target = None;
+                }
             }
             if let Some(text) = writer.try_dict_text(self, owner, &row, &mut buffer)? {
                 drop(row);
@@ -231,7 +245,9 @@ impl DictWriterDispatch {
                 writer.write_record(&values, Some(&mut buffer), &mut wide, &mut None)?;
             }
         }
-        writer.flush_chunk(py, &mut chunk)?;
+        if let Some(sink) = target.as_mut() {
+            sink.flush(py, &mut chunk)?;
+        }
         Ok(())
     }
 
@@ -329,28 +345,30 @@ impl MinimalWriter {
         fields: &Bound<'_, PyAny>,
         row: &Bound<'_, PyAny>,
         chunk: &mut Vec<u8>,
-    ) -> PyResult<bool> {
-        with_critical_section2(fields, row, || unsafe {
+    ) -> bool {
+        unsafe {
             let names = field_items(fields);
-            if names.len() > 64
-                || names.len() < 5
-                || ffi::PyDict_Size(row.as_ptr()) as usize != names.len()
-            {
-                return Ok(false);
+            if let Some(values) = dense::values(row.as_ptr(), names) {
+                return super::ascii::append_batch(chunk, self.delimiter, values);
             }
-            let mut values = [ptr::null_mut(); 64];
-            let mut key = ptr::null_mut();
+            if ffi::PyDict_Size(row.as_ptr()) as usize != names.len() {
+                return false;
+            }
             let mut pos = 0;
-            for (&name, slot) in names.iter().zip(&mut values) {
-                if ffi::PyDict_Next(row.as_ptr(), &mut pos, &mut key, slot) == 0
-                    || key != name
-                    || ffi::PyUnicode_CheckExact(key) == 0
+            let values = names.iter().map(|&name| {
+                let mut key = ptr::null_mut();
+                let mut value = ptr::null_mut();
+                if ffi::PyDict_Next(row.as_ptr(), &mut pos, &mut key, &mut value) != 0
+                    && key == name
+                    && ffi::PyUnicode_CheckExact(key) != 0
                 {
-                    return Ok(false);
+                    value
+                } else {
+                    ptr::null_mut()
                 }
-            }
-            super::ascii::append_batch_fields(row.py(), &values[..names.len()], self, chunk)
-        })
+            });
+            super::ascii::append_batch(chunk, self.delimiter, values)
+        }
     }
 
     fn ordered_ascii<'py>(
@@ -365,29 +383,82 @@ impl MinimalWriter {
                 return Ok(None);
             }
             let mut record = super::ascii::Record::new();
-            let mut pos = 0;
-            let mut key = ptr::null_mut();
-            let mut value = ptr::null_mut();
-            for &name in names {
-                if ffi::PyDict_Next(row.as_ptr(), &mut pos, &mut key, &mut value) == 0
-                    || ffi::PyUnicode_CheckExact(key) == 0
-                    || !same_name(key, name)
-                    || ffi::PyUnicode_CheckExact(value) == 0
-                {
-                    return Ok(None);
+            let mut push = |name, key, value| -> PyResult<bool> {
+                if !same_name(key, name) || ffi::PyUnicode_CheckExact(value) == 0 {
+                    return Ok(false);
                 }
                 if ffi::PyUnicode_READY(value) != 0 {
                     return Err(PyErr::fetch(py));
                 }
                 let Some(bytes) = super::compact_ascii_bytes(value, self.ascii_flags) else {
-                    return Ok(None);
+                    return Ok(false);
                 };
-                if !record.push(bytes, self.delimiter) {
-                    return Ok(None);
+                Ok(record.push(bytes, self.delimiter))
+            };
+            if dense::supported(py)
+                && let Some(entries) = dense::entries(row.as_ptr(), names.len())
+            {
+                for (&name, entry) in names.iter().zip(entries) {
+                    if !push(name, entry.key, entry.value)? {
+                        if ffi::PyUnicode_CheckExact(entry.value) == 0 && self.ascii_flags {
+                            return self.ordered_scalars(py, names, entries);
+                        }
+                        return Ok(None);
+                    }
+                }
+            } else {
+                let mut pos = 0;
+                let mut key = ptr::null_mut();
+                let mut value = ptr::null_mut();
+                for &name in names {
+                    if ffi::PyDict_Next(row.as_ptr(), &mut pos, &mut key, &mut value) == 0
+                        || ffi::PyUnicode_CheckExact(key) == 0
+                        || !push(name, key, value)?
+                    {
+                        return Ok(None);
+                    }
                 }
             }
             record.finish(py, self.legacy_nul)
         })
+    }
+
+    // Only a classic-GIL interpreter enters this path, with the dense
+    // dictionary and its fieldnames pinned under the caller's critical section.
+    #[inline(never)]
+    unsafe fn ordered_scalars<'py>(
+        &self,
+        py: Python<'py>,
+        names: &[*mut ffi::PyObject],
+        entries: &[dense::Entry],
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        unsafe {
+            // Check every key before formatting any floats: extras take
+            // precedence over value conversion failures in stdlib.
+            if !names
+                .iter()
+                .zip(entries)
+                .all(|(&name, entry)| entry.key == name && plain_value(entry.value))
+            {
+                return Ok(None);
+            }
+            let mut record = super::ascii::Record::new();
+            for entry in entries {
+                let value = entry.value;
+                let written = if ffi::PyUnicode_CheckExact(value) != 0 {
+                    super::compact_ascii_bytes(value, true)
+                        .is_some_and(|bytes| record.push(bytes, self.delimiter))
+                } else {
+                    super::with_scalar_bytes(py, value, &mut None, |bytes| {
+                        record.push(bytes, self.delimiter)
+                    })?
+                };
+                if !written {
+                    return Ok(None);
+                }
+            }
+            record.finish(py, self.legacy_nul)
+        }
     }
 
     fn encode_dict<'py>(

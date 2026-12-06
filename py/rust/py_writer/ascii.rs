@@ -16,12 +16,20 @@ pub(super) unsafe fn compact_ascii_bytes<'a>(
     unsafe {
         let ascii = item.cast::<ffi::PyASCIIObject>();
         let data = ascii.add(1).cast::<u8>();
-        let compact = if ascii_flags {
-            std::ptr::addr_of!((*ascii).state).cast::<u8>().read() & 0x60 == 0x60
-        } else {
-            ffi::PyUnicode_DATA(item) == data.cast()
-        };
-        compact.then(|| std::slice::from_raw_parts(data, ffi::PyUnicode_GET_LENGTH(item) as usize))
+        if ascii_flags {
+            return compact_flag_bytes(ascii);
+        }
+        (ffi::PyUnicode_DATA(item) == data.cast())
+            .then(|| std::slice::from_raw_parts(data, ffi::PyUnicode_GET_LENGTH(item) as usize))
+    }
+}
+
+// Only reads fields of an exact Unicode object whose owner prevents mutation.
+#[inline(always)]
+unsafe fn compact_flag_bytes<'a>(s: *const ffi::PyASCIIObject) -> Option<&'a [u8]> {
+    unsafe {
+        ((&raw const (*s).state).cast::<u8>().read() & 0x60 == 0x60)
+            .then(|| std::slice::from_raw_parts(s.add(1).cast::<u8>(), (*s).length as usize))
     }
 }
 
@@ -29,28 +37,59 @@ pub(super) fn text_record<'py>(
     py: Python<'py>,
     row: &Bound<'py, PyAny>,
     writer: &MinimalWriter,
+    floats: &mut Option<super::FloatSpellings>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    // Expose the default delimiter and Unicode layout as constants inside
+    // the field loop; the other configurations use the same encoder.
+    if writer.ascii_flags && writer.delimiter == b',' {
+        single_record(py, row, writer, floats, b',', true)
+    } else {
+        single_record(
+            py,
+            row,
+            writer,
+            floats,
+            writer.delimiter,
+            writer.ascii_flags,
+        )
+    }
+}
+
+#[inline(always)]
+fn single_record<'py>(
+    py: Python<'py>,
+    row: &Bound<'py, PyAny>,
+    writer: &MinimalWriter,
+    floats: &mut Option<super::FloatSpellings>,
+    delimiter: u8,
+    ascii_flags: bool,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     if !row.is_exact_instance_of::<PyList>() && !row.is_exact_instance_of::<PyTuple>() {
         return Ok(None);
     }
     with_critical_section(row, || unsafe {
         let n = ffi::PySequence_Fast_GET_SIZE(row.as_ptr()) as usize;
-        if n < 5 {
+        if n == 0 {
             return Ok(None);
         }
         let items = std::slice::from_raw_parts(ffi::PySequence_Fast_ITEMS(row.as_ptr()), n);
         let mut record = Record::new();
         for &item in items {
             if ffi::PyUnicode_CheckExact(item) == 0 {
-                return Ok(None);
+                if !super::with_scalar_bytes(py, item, floats, |field| {
+                    !(n == 1 && field.is_empty()) && record.push(field, delimiter)
+                })? {
+                    return Ok(None);
+                }
+                continue;
             }
             if ffi::PyUnicode_READY(item) != 0 {
                 return Err(PyErr::fetch(py));
             }
-            let Some(field) = compact_ascii_bytes(item, writer.ascii_flags) else {
+            let Some(field) = compact_ascii_bytes(item, ascii_flags) else {
                 return Ok(None);
             };
-            if !record.push(field, writer.delimiter) {
+            if (n == 1 && field.is_empty()) || !record.push(field, delimiter) {
                 return Ok(None);
             }
         }
@@ -59,67 +98,76 @@ pub(super) fn text_record<'py>(
 }
 
 /// Append a record into the spare capacity of a caller-owned ASCII chunk.
-pub(super) fn append_batch_row(
-    py: Python<'_>,
-    row: &Bound<'_, PyAny>,
-    writer: &MinimalWriter,
-    chunk: &mut Vec<u8>,
-) -> PyResult<bool> {
-    if !row.is_exact_instance_of::<PyList>() && !row.is_exact_instance_of::<PyTuple>() {
-        return Ok(false);
+pub(super) fn append_batch_row(row: &Bound<'_, PyAny>, delimiter: u8, chunk: &mut Vec<u8>) -> bool {
+    // The authenticated batch target guarantees a classic GIL build. These
+    // borrowed slots are consumed before any Python call or sink write.
+    unsafe {
+        super::bulk::sequence(row.as_ptr())
+            .is_some_and(|items| append_batch(chunk, delimiter, items.iter().copied()))
     }
-    with_critical_section(row, || unsafe {
-        let n = ffi::PySequence_Fast_GET_SIZE(row.as_ptr()) as usize;
-        if n < 5 {
-            return Ok(false);
-        }
-        let items = std::slice::from_raw_parts(ffi::PySequence_Fast_ITEMS(row.as_ptr()), n);
-        append_batch_fields(py, items, writer, chunk)
-    })
 }
 
-// The caller holds the owning container while each field pointer is borrowed.
-pub(super) unsafe fn append_batch_fields(
-    py: Python<'_>,
-    items: &[*mut ffi::PyObject],
-    writer: &MinimalWriter,
+pub(super) unsafe fn append_batch(
     chunk: &mut Vec<u8>,
-) -> PyResult<bool> {
+    delimiter: u8,
+    items: impl ExactSizeIterator<Item = *mut ffi::PyObject>,
+) -> bool {
     unsafe {
-        let mut offset = chunk.len();
-        for &item in items {
-            if ffi::PyUnicode_CheckExact(item) == 0 {
-                return Ok(false);
+        let Some(length) = batch_record(chunk.spare_capacity_mut(), delimiter, items) else {
+            return false;
+        };
+        chunk.set_len(chunk.len() + length);
+        true
+    }
+}
+
+// Return only fully initialized records. On a miss the caller discards the
+// incomplete bytes and resumes through CPython before a callback can run.
+#[inline(always)]
+pub(super) unsafe fn batch_record(
+    storage: &mut [MaybeUninit<u8>],
+    delimiter: u8,
+    items: impl ExactSizeIterator<Item = *mut ffi::PyObject>,
+) -> Option<usize> {
+    let mut used = 0;
+    let n = items.len();
+    for item in items {
+        unsafe {
+            if item.is_null() || (*item).ob_type != &raw mut ffi::PyUnicode_Type {
+                return None;
             }
-            if ffi::PyUnicode_READY(item) != 0 {
-                return Err(PyErr::fetch(py));
-            }
-            let Some(field) = compact_ascii_bytes(item, writer.ascii_flags) else {
-                return Ok(false);
-            };
-            let space = chunk.capacity() - offset;
+            let field = compact_flag_bytes(item.cast())?;
+            let space = storage.len() - used;
             if space < 4 || field.len() > (space - 4) / 2 {
-                return Ok(false);
+                return None;
             }
-            let dst = chunk.as_mut_ptr().add(offset);
-            let size = if copy_plain(dst, field, writer.delimiter) {
+            let dst = storage.as_mut_ptr().cast::<u8>().add(used);
+            let size = if n == 1 && field.is_empty() {
+                dst.cast::<[u8; 2]>().write(*b"\"\"");
+                2
+            } else if copy_plain(dst, field, delimiter) {
                 field.len()
             } else {
-                // Each eligible write sees just CRLF in StringIO's newline
-                // decoder, even if a later allocation or cursor check fails.
+                // A batched cursor failure must see only the same CRLFs as
+                // individual writes, including in universal-newline modes.
                 if memchr::memchr2(b'\r', b'\n', field).is_some() {
-                    return Ok(false);
+                    return None;
                 }
                 copy_quoted(dst, field)
             };
-            dst.add(size).write(writer.delimiter);
-            offset += size + 1;
+            dst.add(size).write(delimiter);
+            used += size + 1;
         }
-        chunk.as_mut_ptr().add(offset - 1).write(b'\r');
-        chunk.as_mut_ptr().add(offset).write(b'\n');
-        chunk.set_len(offset + 1);
-        Ok(true)
     }
+    if n == 0 {
+        if storage.len() < 2 {
+            return None;
+        }
+        used = 1;
+    }
+    storage[used - 1].write(b'\r');
+    storage[used].write(b'\n');
+    Some(used + 1)
 }
 const CAPACITY: usize = 2048;
 
@@ -140,7 +188,7 @@ impl Record {
 
     // The caller must supply an ASCII field and delimiter. This allows finish
     // to allocate a compact ASCII string without scanning the encoded bytes.
-    #[inline]
+    #[inline(always)]
     pub(super) unsafe fn push(&mut self, field: &[u8], delimiter: u8) -> bool {
         // The worst case doubles every byte and adds two quotes, one field
         // separator and a spare byte for the final newline.
@@ -197,8 +245,8 @@ pub(super) fn append_field(record: &mut Vec<u8>, field: &[u8], delimiter: u8, si
 }
 
 // The caller provides space for two quotes and two bytes per source byte.
-#[inline]
-unsafe fn copy_quoted(dst: *mut u8, field: &[u8]) -> usize {
+#[inline(never)]
+pub(super) unsafe fn copy_quoted(dst: *mut u8, field: &[u8]) -> usize {
     unsafe {
         dst.write(b'"');
         let mut pos = 0;
@@ -223,7 +271,7 @@ unsafe fn copy_quoted(dst: *mut u8, field: &[u8]) -> usize {
 // fields with overlapping end loads keeps both loads inside the source.
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 #[inline(always)]
-unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
+pub(super) unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
     use std::arch::aarch64::{
         vceqq_u8, vcombine_u8, vcreate_u8, vdupq_n_u8, vld1_u8, vld1q_u8, vmaxvq_u8, vorrq_u8,
         vst1_u8, vst1q_u8,
@@ -246,15 +294,18 @@ unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
             let special = |b| b == delim || matches!(b, b'"' | b'\r' | b'\n');
             match *field {
                 [] => return true,
-                [a] if !special(a) => {
+                [a] if a > delim.max(b'"') || !special(a) => {
                     dst.write(a);
                     return true;
                 }
-                [a, b] if !special(a) && !special(b) => {
+                [a, b] if a.min(b) > delim.max(b'"') || (!special(a) && !special(b)) => {
                     dst.cast::<[u8; 2]>().write([a, b]);
                     return true;
                 }
-                [a, b, c] if !special(a) && !special(b) && !special(c) => {
+                [a, b, c]
+                    if a.min(b).min(c) > delim.max(b'"')
+                        || (!special(a) && !special(b) && !special(c)) =>
+                {
                     dst.cast::<[u8; 3]>().write([a, b, c]);
                     return true;
                 }
@@ -275,7 +326,9 @@ unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
         } else if len >= 16 {
             let a = vld1q_u8(field.as_ptr());
             let b = vld1q_u8(field.as_ptr().add(len - 16));
-            if vmaxvq_u8(vorrq_u8(test(a), test(b))) == 0 {
+            if std::arch::aarch64::vminvq_u8(std::arch::aarch64::vminq_u8(a, b)) > delim.max(b'"')
+                || vmaxvq_u8(vorrq_u8(test(a), test(b))) == 0
+            {
                 vst1q_u8(dst, a);
                 vst1q_u8(dst.add(len - 16), b);
                 return true;
@@ -283,7 +336,10 @@ unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
         } else if len >= 8 {
             let a = vld1_u8(field.as_ptr());
             let b = vld1_u8(field.as_ptr().add(len - 8));
-            if vmaxvq_u8(test(vcombine_u8(a, b))) == 0 {
+            let combined = vcombine_u8(a, b);
+            if std::arch::aarch64::vminvq_u8(combined) > delim.max(b'"')
+                || vmaxvq_u8(test(combined)) == 0
+            {
                 vst1_u8(dst, a);
                 vst1_u8(dst.add(len - 8), b);
                 return true;
@@ -292,7 +348,10 @@ unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
             let a = field.as_ptr().cast::<u32>().read_unaligned();
             let b = field.as_ptr().add(len - 4).cast::<u32>().read_unaligned();
             let both = vcreate_u8((a as u64) | ((b as u64) << 32));
-            if vmaxvq_u8(test(vcombine_u8(both, both))) == 0 {
+            let combined = vcombine_u8(both, both);
+            if std::arch::aarch64::vminvq_u8(combined) > delim.max(b'"')
+                || vmaxvq_u8(test(combined)) == 0
+            {
                 dst.cast::<u32>().write_unaligned(a);
                 dst.add(len - 4).cast::<u32>().write_unaligned(b);
                 return true;
@@ -304,7 +363,7 @@ unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
 
 #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
 #[inline]
-unsafe fn copy_plain(dst: *mut u8, field: &[u8], delimiter: u8) -> bool {
+pub(super) unsafe fn copy_plain(dst: *mut u8, field: &[u8], delimiter: u8) -> bool {
     if field
         .iter()
         .any(|&b| b == delimiter || matches!(b, b'"' | b'\r' | b'\n'))
