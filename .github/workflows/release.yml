@@ -3,23 +3,45 @@ name: Release
 on:
   push:
     branches:
-      - main
+      - master
+  workflow_dispatch:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
-  release:
-    name: Release
+  release-please:
+    name: Release Please
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      ts_release_created: ${{ steps.release.outputs['ts--release_created'] }}
+      ts_tag_name: ${{ steps.release.outputs['ts--tag_name'] }}
+      py_release_created: ${{ steps.release.outputs['py--release_created'] }}
+      py_tag_name: ${{ steps.release.outputs['py--tag_name'] }}
+    steps:
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  publish-ts:
+    name: Publish TypeScript (npm)
+    needs: release-please
+    if: ${{ needs.release-please.outputs.ts_release_created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
       id-token: write
     steps:
-      - name: Checkout Repo
+      - name: Checkout repo
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: ${{ needs.release-please.outputs.ts_tag_name }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -30,19 +52,111 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
-      - name: Install Dependencies
+      - name: Install dependencies
         working-directory: ts
         run: bun install --frozen-lockfile
 
-      - name: Run Checks
+      - name: Run checks and build
         working-directory: ts
         run: bun run typecheck && bun run build && bun test
 
-      - name: Create Release Pull Request or Publish to npm
-        uses: changesets/action@v2
-        with:
-          version: bun --cwd ts run version-packages
-          publish: bun --cwd ts run release
+      - name: Copy root LICENSE into ts/
+        run: cp LICENSE ts/LICENSE
+
+      - name: Publish to npm
+        working-directory: ts
+        run: npm publish --provenance --access public
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  build-py-wheels:
+    name: Build Python wheels (${{ matrix.target }})
+    needs: release-please
+    if: ${{ needs.release-please.outputs.py_release_created == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64
+            manylinux: auto
+          - os: ubuntu-24.04-arm
+            target: aarch64
+            manylinux: auto
+          - os: macos-15
+            target: aarch64
+          - os: macos-15-intel
+            target: x86_64
+          - os: windows-latest
+            target: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.py_tag_name }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: py
+          target: ${{ matrix.target }}
+          args: --release --out dist --find-interpreter
+          manylinux: ${{ matrix.manylinux || 'off' }}
+
+      - name: Upload wheels
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}-${{ matrix.target }}
+          path: py/dist
+
+  build-py-sdist:
+    name: Build Python sdist
+    needs: release-please
+    if: ${{ needs.release-please.outputs.py_release_created == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.py_tag_name }}
+
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: py
+          command: sdist
+          args: --out dist
+
+      - name: Upload sdist
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheels-sdist
+          path: py/dist
+
+  publish-py:
+    name: Publish Python (PyPI)
+    needs: [build-py-wheels, build-py-sdist]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/supacsv
+    permissions:
+      id-token: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          merge-multiple: true
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist

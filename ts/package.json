@@ -117,10 +117,7 @@
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
     "bench": "bun run build && bun run scripts/benchmark/speed.ts",
-    "gen:wasm": "bun run scripts/gen-wasm.ts",
-    "changeset": "changeset",
-    "version-packages": "changeset version",
-    "release": "bun run build && changeset publish"
+    "gen:wasm": "bun run scripts/gen-wasm.ts"
   },
   "repository": {
     "type": "git",
@@ -146,8 +143,6 @@
   },
   "homepage": "https://github.com/knrz/CSV.js",
   "devDependencies": {
-    "@changesets/changelog-github": "^2.0.0",
-    "@changesets/cli": "^3.1.0",
     "@std/csv": "npm:@jsr/std__csv@^1.0.6",
     "@types/bun": "latest",
     "@types/d3-dsv": "^3.0.7",
