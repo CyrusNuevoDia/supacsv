@@ -3,13 +3,62 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
   @just --list
 
+[working-directory("py")]
+py *args:
+  uv {{args}}
+
 build:
   bun run build
+
+build-py:
+  uv --directory py build
 
 check:
   bunx tsc --noEmit
   bun run build
   bun test
+
+check-py:
+  just py sync --reinstall-package supacsv
+  PYO3_PYTHON="$PWD/py/.venv/bin/python" cargo test --manifest-path py/Cargo.toml
+  just py run ruff check src tests
+  just py run ruff format --check src tests
+  just py run mypy src tests
+  just py run pyright src tests
+  just py run pytest
+
+fmt lang="*":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "py" ]; then
+    just py run ruff format src tests
+    cargo fmt --manifest-path py/Cargo.toml
+  fi
+
+lint lang="*":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "ts" ]; then
+    bunx tsc --noEmit
+  fi
+  if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "py" ]; then
+    just py run ruff check src tests
+    just py run ruff format --check src tests
+    just py run mypy src tests
+    just py run pyright src tests
+    cargo clippy --manifest-path py/Cargo.toml -- -D warnings
+  fi
+
+test lang="*":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "ts" ]; then
+    bun test
+  fi
+  if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "py" ]; then
+    PYO3_PYTHON="$PWD/py/.venv/bin/python" cargo test --manifest-path py/Cargo.toml
+    just py run pytest
+  fi
 
 benchmark runtime="all" *args="":
   #!/usr/bin/env bash

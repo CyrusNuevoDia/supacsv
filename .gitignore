@@ -3,3 +3,18 @@ node_modules
 dist
 scripts/datasets
 stats.txt
+
+# Python & Rust
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+*.whl
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+py/target/
+py/dist/
+py/build/
+*.egg-info/
