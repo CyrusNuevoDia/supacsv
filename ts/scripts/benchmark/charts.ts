@@ -835,7 +835,7 @@ function generateEncodeForChrome(chromeEncodeJsonPath: string): void {
 }
 
 function loadBenchmarkCsv(fileName: string): Record<string, any>[] {
-  const csvPath = path.resolve(import.meta.dir, "..", "..", "..", "benchmarks", fileName);
+  const csvPath = path.resolve(import.meta.dir, "..", "..", "benchmarks", fileName);
   return CSV.parse(fs.readFileSync(csvPath, "utf8"), { header: true, cast: true }) as Record<string, any>[];
 }
 

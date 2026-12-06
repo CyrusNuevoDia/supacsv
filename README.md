@@ -14,7 +14,7 @@ Zero dependencies, RFC 4180 CSV/TSV parsing, sync and async streaming, stringify
 | Streaming | **4.6×–62.4×** faster | **5.2×–42.5×** faster | **5.5×–25.8×** faster |
 | Encoding | **5.4×–20.3×** faster | **3.6×–15.0×** faster | **2.7×–9.1×** faster |
 
-See [benchmarks/README.md](benchmarks/README.md) for parsing and encoding charts across Bun `1.4.5`, Node `v26.14.0`, and Headless Chrome `158`, methodology, raw CSVs ([bun.csv](benchmarks/bun.csv), [node.csv](benchmarks/node.csv), [chrome.csv](benchmarks/chrome.csv)), and reproduction commands.
+See [ts/benchmarks/README.md](ts/benchmarks/README.md) for JavaScript/TypeScript charts across Bun `1.4.5`, Node `v26.14.0`, and Headless Chrome `158` ([bun.csv](ts/benchmarks/bun.csv), [node.csv](ts/benchmarks/node.csv), [chrome.csv](ts/benchmarks/chrome.csv)), and [py/benchmarks/README.md](py/benchmarks/README.md) for Python `3.14` charts and raw results ([python.csv](py/benchmarks/python.csv)).
 
 ## Installation
 

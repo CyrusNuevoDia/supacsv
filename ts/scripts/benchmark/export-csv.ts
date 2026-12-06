@@ -12,7 +12,7 @@ import type * as CSVType from "../../src/index";
 const benchDir = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(benchDir, "..", "..", "..");
 const DATASETS_DIR = path.join(benchDir, "..", "datasets");
-const BENCH_DIR = path.join(ROOT, "benchmarks");
+const BENCH_DIR = path.resolve(benchDir, "..", "..", "benchmarks");
 fs.mkdirSync(BENCH_DIR, { recursive: true });
 
 const distEntry = new URL("../../dist/index.mjs", import.meta.url).href;

@@ -14,17 +14,17 @@ Geometric-mean speedup ranges of `supacsv` over every library across all modes (
 
 ## Charts
 
-![](../assets/speed-vs-ram-bun.svg)
+![](../../assets/speed-vs-ram-bun.svg)
 
-![](../assets/encode-speed-vs-ram-bun.svg)
+![](../../assets/encode-speed-vs-ram-bun.svg)
 
-![](../assets/speed-vs-ram-node.svg)
+![](../../assets/speed-vs-ram-node.svg)
 
-![](../assets/encode-speed-vs-ram-node.svg)
+![](../../assets/encode-speed-vs-ram-node.svg)
 
-![](../assets/speed-vs-ram-chrome.svg)
+![](../../assets/speed-vs-ram-chrome.svg)
 
-![](../assets/encode-speed-vs-ram-chrome.svg)
+![](../../assets/encode-speed-vs-ram-chrome.svg)
 
 ## Methodology
 
