@@ -11,25 +11,46 @@ ts *args:
 py *args:
   uv {{args}}
 
-build:
-  just ts run build
+build dir="*":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  target="{{dir}}"
+  target="${target%/}"
+  if [ "$target" = "*" ] || [ "$target" = "ts" ]; then
+    just ts run build
+  fi
+  if [ "$target" = "*" ] || [ "$target" = "py" ]; then
+    uv --directory py build
+  fi
+  if [ "$target" != "*" ] && [ "$target" != "ts" ] && [ "$target" != "py" ]; then
+    echo "Unknown dir: {{dir}} (expected ts, py, or *)" >&2
+    exit 1
+  fi
 
-build-py:
-  uv --directory py build
-
-check:
-  just ts x tsc --noEmit
-  just ts run build
-  just ts test
-
-check-py:
-  just py sync --reinstall-package supacsv
-  PYO3_PYTHON="$PWD/py/.venv/bin/python" cargo test --manifest-path py/Cargo.toml
-  just py run ruff check src tests
-  just py run ruff format --check src tests
-  just py run mypy src tests
-  just py run pyright src tests
-  just py run pytest
+check dir="*":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  target="{{dir}}"
+  target="${target%/}"
+  if [ "$target" = "*" ] || [ "$target" = "ts" ]; then
+    just ts x tsc --noEmit
+    just ts run build
+    just ts test
+  fi
+  if [ "$target" = "*" ] || [ "$target" = "py" ]; then
+    just py sync --reinstall-package supacsv
+    PYO3_PYTHON="$PWD/py/.venv/bin/python" cargo test --manifest-path py/Cargo.toml
+    cargo clippy --manifest-path py/Cargo.toml -- -D warnings
+    just py run ruff check src tests
+    just py run ruff format --check src tests
+    just py run mypy src tests
+    just py run pyright src tests
+    just py run pytest
+  fi
+  if [ "$target" != "*" ] && [ "$target" != "ts" ] && [ "$target" != "py" ]; then
+    echo "Unknown dir: {{dir}} (expected ts, py, or *)" >&2
+    exit 1
+  fi
 
 fmt lang="*":
   #!/usr/bin/env bash
