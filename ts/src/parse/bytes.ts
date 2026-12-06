@@ -334,7 +334,7 @@ function applyWASMHeaderRow(st: WASMParseState, headers: string[]): unknown[] {
 
 // Batch readers write complete rows directly. All four scalar tails share
 // the same padding, scratch reuse and callback indexing rules.
-function emitWASMRow(st: WASMParseState, values: unknown[], count: number): unknown[] {
+function emitWASMRow(st: WASMParseState, values: unknown[], count: number, final?: boolean): unknown[] {
   const { rowBuilder, out, callback } = st;
   let row: unknown = values;
   if (rowBuilder !== null) {
@@ -346,7 +346,7 @@ function emitWASMRow(st: WASMParseState, values: unknown[], count: number): unkn
   }
   if (out !== null) out.push(row);
   else callback!(row, st.rowIndex++);
-  return rowBuilder === null ? new Array(st.expectedCols) : values;
+  return rowBuilder === null && !final ? new Array(st.expectedCols) : values;
 }
 
 function resetBatchCursor(st: WASMParseState, k: number, fieldStart: number, row: number): number[] | Int32Array {
@@ -364,6 +364,7 @@ function parseChunkUnquotedRawASCII(
   chunkEnd: number,
   eventCount: number
 ): void {
+  if (!eventCount) return;
   const { bytes, totalLen, tapeU32, out, callback } = st;
   const chunkStr = decodeASCIIChunk(bytes, chunkStart, chunkEnd);
 
@@ -644,6 +645,7 @@ function parseChunkQuotedRawASCII(
   chunkEnd: number,
   eventCount: number
 ): void {
+  if (!eventCount) return;
   const { bytes, totalLen, tapeU32, out, callback } = st;
   let needHeader = st.needHeader;
   let headerLen = st.headerLen;
@@ -660,7 +662,6 @@ function parseChunkQuotedRawASCII(
   let tailStart = st.tailStart;
   let hasEscaped = st.hasEscaped;
   let skipPos = st.skipPos;
-  let colRowStart = st.cellStart;
 
   for (let k = 0; k < eventCount; k++) {
     const ev = tapeU32[k]!;
@@ -861,7 +862,6 @@ function parseChunkQuotedCastASCII(
   let tailStart = st.tailStart;
   let hasEscaped = st.hasEscaped;
   let skipPos = st.skipPos;
-  let colRowStart = st.cellStart;
 
   for (let k = 0; k < eventCount; k++) {
     const ev = tapeU32[k]!;
@@ -1342,8 +1342,11 @@ function parseChunkGeneral(
           colKinds = recordSampledRowKinds(colKinds, activeRow, rowBuilder ? Math.min(col, headerLen) : col, sampleCount++);
         }
         if (columnar !== null) {
-          if (columnar.rowCount === 0) {
-            const rowBytes = Math.max(col * 4, nextCellStart - colRowStart);
+          if (!columnar.rowCount) {
+            // Sample complete records on larger inputs so an atypical first
+            // row doesn't overallocate every numeric column.
+            const sample = castBool && totalLen > WASM_CHUNK_SIZE && skipRowsBytesJS(bytes.subarray(colRowStart, colRowStart + 65536), 128);
+            const rowBytes = sample && !sample.remaining ? sample.offset / 128 : Math.max(col * 4, nextCellStart - colRowStart);
             columnar.setInitialRowEstimate(Math.ceil((totalLen / rowBytes) * 1.15));
           }
           columnar.pushRow(activeRow, col);
@@ -1619,18 +1622,24 @@ function processWASMRange(
   }
 }
 
+function isOmittedField(st: WASMParseState, casts: CompiledParseCastFn[] | null): boolean {
+  return !casts && st.keepMask !== null && !st.keepMask[st.col];
+}
+
 function finalizeWASMParseState(
   st: WASMParseState,
   castBool: boolean,
   compiledCasts: CompiledParseCastFn[] | null
 ): unknown {
-  const { bytes, totalLen, out, callback, columnar } = st;
-  let { activeRow, col } = st;
+  const { bytes, totalLen, out, columnar, activeRow } = st;
+  let { col } = st;
 
   if (st.state === STATE_CELL_START && st.cellStart >= totalLen && col === 0) {
     return columnar !== null ? columnar.finish() : (out ?? undefined);
   }
-  if (st.state === STATE_CELL_START && st.cellStart < totalLen && castBool && !st.needHeader) {
+  if (isOmittedField(st, compiledCasts)) {
+    col++;
+  } else if (st.state === STATE_CELL_START && st.cellStart < totalLen && castBool && !st.needHeader) {
     activeRow[col++] = castUnquotedBytes(bytes, st.cellStart, totalLen, decodeUTF8);
   } else {
     let raw = st.state === STATE_CELL_START
@@ -1654,18 +1663,7 @@ function finalizeWASMParseState(
     }
     return columnar.finish();
   }
-  if (st.needHeader) return out ?? undefined;
-  if (st.rowBuilder !== null) {
-    while (col < st.headerLen) activeRow[col++] = undefined;
-    const obj = st.rowBuilder(activeRow);
-    if (out !== null) out.push(obj);
-    else callback!(obj, st.rowIndex++);
-  } else {
-    if (col < st.expectedCols) activeRow.length = col;
-    if (out !== null) out.push(activeRow);
-    else callback!(activeRow, st.rowIndex++);
-  }
-
+  if (!st.needHeader) emitWASMRow(st, activeRow, col, true);
   return out ?? undefined;
 }
 
@@ -1745,7 +1743,9 @@ export function createWASMStreamParser(
 
     // Keep the unfinished field for decoding, but scan each event only once.
     const fieldStart = st.state === STATE_CELL_START ? st.cellStart : st.contentStart;
-    const keepFrom = Math.max(0, Math.min(fieldStart, end));
+    // Projection needs only the quote state and deferred lookahead byte of
+    // an omitted field. Its start still distinguishes an empty row at EOF.
+    const keepFrom = isOmittedField(st, compiledCasts) ? end : Math.max(0, Math.min(fieldStart, end));
     const keepLen = length - keepFrom;
     if (keepLen > 0) {
       if (bytes === pending) {

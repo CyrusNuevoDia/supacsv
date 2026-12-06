@@ -471,6 +471,14 @@ describe("CSV.stream sync and async compliance", () => {
     }
   });
 
+  test("projected byte streams discard fragmented fields through a closing quote or EOF", () => {
+    const text = 'id,skip,tag\r\n1,"' + 'café""\r\n'.repeat(5000) + '",ok\r\n2,' + "x".repeat(40000);
+    const source = chunkBytesSync(enc.encode(text), 2039);
+    expect([...CSV.stream.parse(source, { columns: ["id", "tag"] })]).toEqual([
+      { id: 1, tag: "ok" }, { id: 2, tag: undefined },
+    ]);
+  });
+
   test("array rows keep their own width and later cells retain their observed type", () => {
     const prefix = '1,true,"x,y"\n'.repeat(1100);
     const text = prefix + 'false,2\n"3",text,42,extra\n0,"false",end';

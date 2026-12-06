@@ -130,6 +130,12 @@ describe("cross-engine parity and seeded fuzzing", () => {
     );
   });
 
+  test("a field spanning scanner blocks retains its UTF-8 text and escaped quotes", () => {
+    const body = "x".repeat(262_140) + "🚀" + "y".repeat(300_000);
+    const source = enc.encode('1,"' + body + '""z",2\r\n');
+    expect(CSV.parse(source, { header: false, cast: false })).toEqual([["1", body + '"z', "2"]]);
+  });
+
   test("lossless round-trip CSV.parse(CSV.stringify(rows)) for typed arrays and objects", () => {
     const arrayData = [
       ["Alice", 30, true, "", -12.5],

@@ -356,6 +356,15 @@ def test_stream_record_boundaries_with_quotes_and_split_crlf() -> None:
     assert list(stream.parse(chunks, header=False, cast=False)) == expected
 
 
+def test_stream_last_escaped_quote_before_embedded_line_break() -> None:
+    prefix = b"x" * 6000
+    chunks = [prefix + b',"one ""two""\n', b'three"\r', b'\nlast,bare"quote\n']
+    assert list(stream.parse(chunks, header=False, cast=False)) == [
+        [prefix.decode(), 'one "two"\nthree'],
+        ["last", 'bare"quote'],
+    ]
+
+
 def test_stream_decodes_utf8_across_ascii_reads() -> None:
     padding = "x" * 5000
     raw = padding.encode()

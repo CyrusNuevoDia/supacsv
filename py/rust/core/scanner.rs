@@ -902,6 +902,17 @@ impl StreamSplitter {
         // A final CR might be the first byte of a CRLF split between chunks.
         let complete = buf.strip_suffix(b"\r").unwrap_or(buf);
         let end = memchr::memrchr2(b'\r', b'\n', complete)? + 1;
+        let Some(last_quote) = memchr::memrchr(b'"', &buf[..end]) else {
+            return Some(end);
+        };
+        // After ordinary field text this last quote can only be literal or
+        // closing. An escaped quote would have an adjacent quote on one side.
+        if last_quote > 0 {
+            let prev = buf[last_quote - 1];
+            if prev != delim && !matches!(prev, b'"' | b'\r' | b'\n') {
+                return Some(end);
+            }
+        }
         let mut in_quote = false;
         let mut escaped = None;
         for q in memchr::memchr_iter(b'"', &buf[..end]) {

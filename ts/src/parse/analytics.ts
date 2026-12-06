@@ -81,7 +81,7 @@ export class ColumnarCollector {
   /** @internal */
   setInitialRowEstimate(rows: number): void {
     if (rows > INITIAL_COL_CAP) {
-      this.initCap = rows < 262144 ? rows : 262144;
+      this.initCap = Math.min(rows, 262144);
     }
   }
 
