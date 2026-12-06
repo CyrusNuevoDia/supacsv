@@ -1,0 +1,43 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+default:
+  @just --list
+
+run *args:
+  uv run {{args}}
+
+build:
+  uv build
+
+fmt:
+  uv run ruff format src tests scripts
+  cargo fmt
+
+lint:
+  uv run ruff check src tests
+  uv run ruff format --check src tests
+  uv run mypy src tests
+  uv run pyright src tests
+  cargo clippy -- -D warnings
+
+test:
+  PYO3_PYTHON="$PWD/.venv/bin/python" cargo test
+  uv run pytest
+
+check:
+  uv sync --reinstall-package supacsv
+  PYO3_PYTHON="$PWD/.venv/bin/python" cargo test
+  cargo clippy -- -D warnings
+  uv run ruff check src tests
+  uv run ruff format --check src tests
+  uv run mypy src tests
+  uv run pyright src tests
+  uv run pytest
+
+benchmark *args="":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  (cd ../ts && bun run scripts/benchmark/datasets.ts)
+  uv sync --reinstall-package supacsv >/dev/null
+  uv run --with pyperf --with pandas --with polars --with pyarrow \
+    python scripts/benchmark/export_csv.py {{args}}
