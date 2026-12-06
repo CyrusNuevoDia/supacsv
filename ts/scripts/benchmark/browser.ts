@@ -4,7 +4,7 @@ import path from "node:path";
 
 const ROOT = path.resolve(import.meta.dir, "..", "..");
 const TMP_DIR = "/tmp/csvjs-client-bench";
-const DATASETS_DIR = path.join(ROOT, "scripts", "datasets");
+const DATASETS_DIR = path.resolve(ROOT, "..", "datasets");
 const CHROME_CANDIDATES = [
   process.env.CHROME_PATH,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -26,6 +26,9 @@ function findChromeBinary(): string {
 interface BenchMetric {
   dataset: string;
   sizeBytes: number;
+  operation?: "parse" | "encode";
+  header?: boolean;
+  cast?: boolean | null;
   mode: string;
   worker: boolean;
   wallMs: number;
@@ -178,12 +181,12 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
     import { d3CsvParse, d3TsvParse, d3CsvParseRows, d3TsvParseRows, d3CsvFormat, d3TsvFormat, d3AutoType, stdCsvParse, stdCsvStringify, csvSyncParse, csvSyncStringify } from "/competitors.mjs";
 
     const DATASETS = [
-      "iris.csv",
       "titanic.csv",
-      "diamonds.csv",
       "airports.csv",
-      "customers-100000.csv",
-      "customers-100000.tsv",
+      "i18n-catalog-utf8.csv",
+      "crm-multiline-crlf.csv",
+      "telemetry-wide-120cols.csv",
+      "iot-numeric-dense.csv",
     ];
 
     function nextFrame() {
@@ -281,31 +284,27 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
         const warmRuns = sizeBytes > 5 * 1024 * 1024 ? 3 : 5;
         const supaOpts = { header, cast, delimiter: delim };
 
-        // 1. supacsv/client (auto: inline < 3 MB, warm Web Worker pool >= 3 MB)
+        // 1. supacsv/client (auto: inline < 3 MB, warm Web Worker pool >= 3 MB — full materialization)
         if (libOn("supacsv")) {
           const usesWorker = sizeBytes >= 3 * 1024 * 1024;
-          if (!usesWorker) {
-            const warmups = sizeBytes < 100 * 1024 ? 30 : sizeBytes < 500 * 1024 ? 5 : 2;
-            for (let w = 0; w < warmups; w++) {
-              await parse(makeFile(), { ...supaOpts, worker: "auto" }); // JIT + WASM tier-up
-            }
-            const res = await runMedian(warmRuns, async () => {
-              const rows = await parse(makeFile(), { ...supaOpts, worker: "auto" });
-              return rows.length;
-            });
-            results.push({ dataset: name, sizeBytes, mode: "supacsv/client", worker: false, ...res });
-          } else {
-            // Warm worker pool once
-            await stream.parse(makeFile(), { ...supaOpts, worker: "auto" }, () => {});
-            const res = await runMedian(warmRuns, async () => {
-              let count = 0;
-              await stream.parse(makeFile(), { ...supaOpts, worker: "auto" }, () => {
-                count++;
-              });
-              return count;
-            });
-            results.push({ dataset: name, sizeBytes, mode: "supacsv/client (worker)", worker: true, ...res });
+          const warmups = sizeBytes < 100 * 1024 ? 30 : sizeBytes < 500 * 1024 ? 5 : usesWorker ? 1 : 2;
+          for (let w = 0; w < warmups; w++) {
+            await parse(makeFile(), { ...supaOpts, worker: "auto" }); // JIT + WASM + Worker tier-up
           }
+          const res = await runMedian(warmRuns, async () => {
+            const rows = await parse(makeFile(), { ...supaOpts, worker: "auto" });
+            return rows.length;
+          });
+          results.push({
+            dataset: name,
+            sizeBytes,
+            operation: "parse",
+            header,
+            cast,
+            mode: usesWorker ? "supacsv/client (worker)" : "supacsv/client",
+            worker: usesWorker,
+            ...res,
+          });
           terminateWorker();
         }
 
@@ -315,13 +314,13 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
             ? isTsv ? d3TsvParse : d3CsvParse
             : isTsv ? d3TsvParseRows : d3CsvParseRows;
           const conv = cast ? d3AutoType : undefined;
-          const warmups = sizeBytes < 100 * 1024 ? 30 : sizeBytes < 500 * 1024 ? 5 : 2;
+          const warmups = sizeBytes < 100 * 1024 ? 30 : sizeBytes < 500 * 1024 ? 5 : 1;
           for (let w = 0; w < warmups; w++) d3Parse(await makeFile().text(), conv);
           const d3Main = await runMedian(warmRuns, async () => {
             const rows = d3Parse(await makeFile().text(), conv);
             return rows.length;
           });
-          results.push({ dataset: name, sizeBytes, mode: "d3-dsv", worker: false, ...d3Main });
+          results.push({ dataset: name, sizeBytes, operation: "parse", header, cast, mode: "d3-dsv", worker: false, ...d3Main });
         }
 
         // 3. PapaParse (main thread) & 4. PapaParse (worker: true)
@@ -329,10 +328,10 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
           const warmups = sizeBytes < 500 * 1024 ? 3 : 1;
           for (let w = 0; w < warmups; w++) await parsePapa(makeFile(), false, delim, header, cast);
           const papaMain = await runMedian(warmRuns, () => parsePapa(makeFile(), false, delim, header, cast));
-          results.push({ dataset: name, sizeBytes, mode: "PapaParse (main)", worker: false, ...papaMain });
+          results.push({ dataset: name, sizeBytes, operation: "parse", header, cast, mode: "PapaParse (main)", worker: false, ...papaMain });
 
           const papaWorker = await runMedian(Math.min(warmRuns, 3), () => parsePapa(makeFile(), true, delim, header, cast));
-          results.push({ dataset: name, sizeBytes, mode: "PapaParse (worker)", worker: true, ...papaWorker });
+          results.push({ dataset: name, sizeBytes, operation: "parse", header, cast, mode: "PapaParse (worker)", worker: true, ...papaWorker });
         }
 
         // 5. @std/csv (main thread, string-only)
@@ -342,17 +341,17 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
             const rows = stdCsvParse(await makeFile().text(), { skipFirstRow: header, separator: delim });
             return rows.length;
           });
-          results.push({ dataset: name, sizeBytes, mode: "@std/csv", worker: false, ...stdMain });
+          results.push({ dataset: name, sizeBytes, operation: "parse", header, cast, mode: "@std/csv", worker: false, ...stdMain });
         }
 
         // 6. csv (csv-parse/browser/esm/sync, main thread)
         if (libOn("csv")) {
-          csvSyncParse(await makeFile().text(), { columns: header, delimiter: delim, cast }); // JIT warm
+          csvSyncParse(await makeFile().text(), { columns: header, delimiter: delim, cast, bom: true }); // JIT warm
           const csvSyncMain = await runMedian(Math.min(warmRuns, 3), async () => {
-            const rows = csvSyncParse(await makeFile().text(), { columns: header, delimiter: delim, cast });
+            const rows = csvSyncParse(await makeFile().text(), { columns: header, delimiter: delim, cast, bom: true });
             return rows.length;
           });
-          results.push({ dataset: name, sizeBytes, mode: "csv", worker: false, ...csvSyncMain });
+          results.push({ dataset: name, sizeBytes, operation: "parse", header, cast, mode: "csv", worker: false, ...csvSyncMain });
         }
       }
 
@@ -377,7 +376,7 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
         const rows = await parse(file, { header: true, cast: true, delimiter: delim, worker: false });
         const cols = Object.keys(rows[0]);
         const warmRuns = sizeBytes > 5 * 1024 * 1024 ? 3 : 5;
-        const warmups = sizeBytes < 100 * 1024 ? 30 : sizeBytes < 500 * 1024 ? 5 : 2;
+        const warmups = sizeBytes < 100 * 1024 ? 30 : sizeBytes < 500 * 1024 ? 5 : 1;
 
         // 1. supacsv/client stream.bytes() -> Blob (zero-copy worker Uint8Array chunks)
         if (libOn("supacsv")) {
@@ -393,7 +392,7 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
             const blob = new Blob(parts, { type: mime });
             return blob.size;
           });
-          results.push({ dataset: name, sizeBytes, mode: "supacsv/client", worker: usesWorker, ...res, rows: rows.length });
+          results.push({ dataset: name, sizeBytes, operation: "encode", header: true, cast: null, mode: "supacsv/client", worker: usesWorker, ...res, rows: rows.length });
           terminateWorker();
         }
 
@@ -405,31 +404,31 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
             const blob = new Blob([fmt(rows)], { type: mime });
             return blob.size;
           });
-          results.push({ dataset: name, sizeBytes, mode: "d3-dsv", worker: false, ...res, rows: rows.length });
+          results.push({ dataset: name, sizeBytes, operation: "encode", header: true, cast: null, mode: "d3-dsv", worker: false, ...res, rows: rows.length });
         }
 
         // 3. @std/csv (main thread + Blob wrap)
         if (libOn("stdcsv")) {
-          for (let w = 0; w < Math.min(warmups, 2); w++) {
+          for (let w = 0; w < Math.min(warmups, 1); w++) {
             new Blob([stdCsvStringify(rows, { columns: cols, separator: delim })], { type: mime });
           }
           const res = await runMedian(Math.min(warmRuns, 3), async () => {
             const blob = new Blob([stdCsvStringify(rows, { columns: cols, separator: delim })], { type: mime });
             return blob.size;
           });
-          results.push({ dataset: name, sizeBytes, mode: "@std/csv", worker: false, ...res, rows: rows.length });
+          results.push({ dataset: name, sizeBytes, operation: "encode", header: true, cast: null, mode: "@std/csv", worker: false, ...res, rows: rows.length });
         }
 
         // 4. PapaParse (main thread + Blob wrap)
         if (libOn("papa")) {
-          for (let w = 0; w < Math.min(warmups, 2); w++) {
+          for (let w = 0; w < Math.min(warmups, 1); w++) {
             new Blob([window.Papa.unparse(rows, { header: true, delimiter: delim, newline: "\\n" })], { type: mime });
           }
           const res = await runMedian(Math.min(warmRuns, 3), async () => {
             const blob = new Blob([window.Papa.unparse(rows, { header: true, delimiter: delim, newline: "\\n" })], { type: mime });
             return blob.size;
           });
-          results.push({ dataset: name, sizeBytes, mode: "PapaParse", worker: false, ...res, rows: rows.length });
+          results.push({ dataset: name, sizeBytes, operation: "encode", header: true, cast: null, mode: "PapaParse", worker: false, ...res, rows: rows.length });
         }
 
         // 5. csv (csv-stringify/browser/esm/sync, main thread + Blob wrap)
@@ -439,7 +438,7 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
             const blob = new Blob([csvSyncStringify(rows, { header: true, delimiter: delim })], { type: mime });
             return blob.size;
           });
-          results.push({ dataset: name, sizeBytes, mode: "csv", worker: false, ...res, rows: rows.length });
+          results.push({ dataset: name, sizeBytes, operation: "encode", header: true, cast: null, mode: "csv", worker: false, ...res, rows: rows.length });
         }
       }
 

@@ -42,7 +42,7 @@ def _bench_case(
     fast: bool,
 ) -> dict[str, Any]:
     size_bytes = (DATASETS_DIR / dataset).stat().st_size
-    size_mb = size_bytes / 1_000_000.0
+    size_mib = size_bytes / (1024.0 * 1024.0)
     is_large = size_bytes > 50_000_000
 
     with tempfile.TemporaryDirectory(prefix="supacsv-pyperf-") as tmpdir:
@@ -83,7 +83,7 @@ def _bench_case(
     median_s = float(bench.median())
     mean_s = float(bench.mean())
     stdev_s = float(bench.stdev()) if bench.get_nvalue() > 1 else 0.0
-    mb_s = size_mb / median_s
+    mib_s = size_mib / median_s
 
     return {
         "mode": mode,
@@ -93,7 +93,7 @@ def _bench_case(
         "median_ms": round(median_s * 1000.0, 3),
         "mean_ms": round(mean_s * 1000.0, 3),
         "stdev_ms": round(stdev_s * 1000.0, 3),
-        "mb_per_s": round(mb_s, 2),
+        "mib_per_s": round(mib_s, 2),
     }
 
 
@@ -151,8 +151,8 @@ def main() -> None:
         results.append(rec)
         if not quiet:
             print(
-                f"  {mode:13s} | {dataset:22s} | {lib:11s} | "
-                f"{rec['mb_per_s']:8.1f} MB/s | "
+                f"  {mode:13s} | {dataset:26s} | {lib:11s} | "
+                f"{rec['mib_per_s']:8.1f} MiB/s | "
                 f"{rec['median_ms']:8.2f} ms (±{rec['stdev_ms']:.2f} ms)"
             )
 

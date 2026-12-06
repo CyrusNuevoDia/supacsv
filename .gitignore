@@ -1,7 +1,8 @@
 .DS_Store
 node_modules
 dist
-ts/scripts/datasets
+datasets/*.csv
+datasets/*.tsv
 stats.txt
 
 # Python & Rust

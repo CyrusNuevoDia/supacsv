@@ -28,7 +28,7 @@ Geometric-mean speedup ranges of `supacsv` over every library across all modes (
 
 ## Methodology
 
-- **Throughput & memory:** In-memory speeds are `mitata` `p50` medians. Peak RSS Δ is measured in isolated subprocesses (one per dataset and library) after a 2-row init warmup and before full-file execution so V8/JSC arena retention cannot skew later measurements. Streaming (`1M` and `10M` rows) and columnar (`layout: "columns", packed: true` vs native DataFrame readers) run sequentially with adaptive sample counts.
+- **Throughput & memory:** In-memory speeds are `mitata` `p50` medians. Peak RSS Δ is measured in isolated subprocesses (one per dataset and library) after a 2-row init warmup and before full-file execution so V8/JSC arena retention cannot skew later measurements. Streaming (`1M` and `10M` rows) and columnar (`layout: "columns"` vs native DataFrame readers) run sequentially with adaptive sample counts.
 - **Browser measurements:** Headless Chrome `158` via CDP with `--enable-precise-memory-info --js-flags=--expose-gc`, recording median wall time, worst-case `requestAnimationFrame` delta (`> 16.7 ms` drops 60fps frames), and peak JS heap Δ across `File` inputs.
 - **Environment:** Apple M3 Max (`arm64`) · `Bun 1.4.5`, `Node v26.14.0`, `Headless Chrome 158` · `supacsv 1.0.0`, `papaparse 5.5.2`, `d3-dsv 3.0.1`, `@std/csv 1.0.6`, `csv 6.6.4`, `fast-csv 5.0.8`, `csv-parser 3.2.1`, `neat-csv 7.0.0`, and `nodejs-polars 0.26.2`.
 

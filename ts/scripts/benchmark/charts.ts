@@ -251,10 +251,10 @@ function renderPanel(
 
   // Axis labels
   out.push(
-    `<text x="${(plotX + plotW / 2).toFixed(1)}" y="${oy + ph - 5}" text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>`
+    `<text x="${(plotX + plotW / 2).toFixed(1)}" y="${oy + ph - 5}" text-anchor="middle" font-size="10" fill="#64748B">Speed (MiB/s · faster →)</text>`
   );
   out.push(
-    `<text x="${ox + 13}" y="${(plotY + plotH / 2).toFixed(1)}" text-anchor="middle" transform="rotate(-90 ${ox + 13} ${(plotY + plotH / 2).toFixed(1)})" font-size="10" fill="#64748B">${escXml(panel.yLabel ?? "Peak RSS Δ (MB) · leaner →")}</text>`
+    `<text x="${ox + 13}" y="${(plotY + plotH / 2).toFixed(1)}" text-anchor="middle" transform="rotate(-90 ${ox + 13} ${(plotY + plotH / 2).toFixed(1)})" font-size="10" fill="#64748B">${escXml(panel.yLabel ?? "Peak RSS Δ (MiB) · leaner →")}</text>`
   );
 
   // Map coordinates
@@ -842,15 +842,20 @@ function loadBenchmarkCsv(fileName: string): Record<string, any>[] {
 function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
   const rows = loadBenchmarkCsv(`${rt}.csv`);
   const pickPoints = (op: string, dataset: string, header: boolean, cast?: boolean): Point[] => {
-    const matched = rows.filter(
-      (r) =>
+    const matched = rows.filter((r) => {
+      const speedVal = r.mib_per_sec ?? r.mb_per_sec;
+      const rssVal = r.peak_rss_delta_mib ?? r.peak_rss_delta_mb;
+      return (
         r.operation === op &&
         r.dataset === dataset &&
         r.header === header &&
         (cast === undefined || r.cast === cast) &&
-        r.mb_per_sec !== "" &&
-        r.peak_rss_delta_mb !== ""
-    );
+        speedVal !== "" &&
+        speedVal !== undefined &&
+        rssVal !== "" &&
+        rssVal !== undefined
+      );
+    });
     const seen = new Set<string>();
     const pts: Point[] = [];
     for (const r of matched) {
@@ -858,11 +863,13 @@ function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
       if (seen.has(label)) continue;
       seen.add(label);
       const isOurs = label === "supacsv" || label === "supacsv/parallel";
+      const speedVal = r.mib_per_sec ?? r.mb_per_sec;
+      const rssVal = r.peak_rss_delta_mib ?? r.peak_rss_delta_mb;
       pts.push({
         key: label,
         label: isOurs ? "supacsv" : label,
-        speed: Number(r.mb_per_sec),
-        rss: Number(r.peak_rss_delta_mb),
+        speed: Number(speedVal),
+        rss: Number(rssVal),
         kind: isOurs ? "csvjs" : "other",
       });
     }
@@ -871,34 +878,34 @@ function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
 
   const parsePanels: PanelSpec[] = [
     {
-      title: "iris.csv (small)",
-      subtitle: "3.8 KB · 150 rows · objects (strings)",
-      points: pickPoints("parse", "iris.csv", true, false),
+      title: "airports.csv (real messy)",
+      subtitle: "12.2 MiB · 86,483 rows · objects (cast: true)",
+      points: pickPoints("parse", "airports.csv", true, true),
     },
     {
-      title: "diamonds.csv (medium)",
-      subtitle: "2.7 MB · 53,940 rows · objects (strings)",
-      points: pickPoints("parse", "diamonds.csv", true, false),
+      title: "i18n-catalog-utf8.csv (UTF-8 + quotes)",
+      subtitle: '15.9 MiB · 50,000 rows · 73% non-ASCII + 100k ""',
+      points: pickPoints("parse", "i18n-catalog-utf8.csv", true, false),
     },
     {
-      title: "customers-100k.csv (large)",
-      subtitle: "16.5 MB · 100,000 rows · objects (strings)",
-      points: pickPoints("parse", "customers-100000.csv", true, false),
+      title: "crm-multiline-crlf.csv (BOM + CRLF)",
+      subtitle: '14.9 MiB · 25,000 rows · 50k multiline + 550k ""',
+      points: pickPoints("parse", "crm-multiline-crlf.csv", true, false),
     },
     {
-      title: "customers-10M.csv (streamed)",
-      subtitle: "1.65 GB · 10M rows · streamed (d3-dsv & neat-csv OOM)",
+      title: "telemetry-wide-120cols.csv (120 cols)",
+      subtitle: "17.8 MiB · 20,000 rows · objects (cast: true)",
+      points: pickPoints("parse", "telemetry-wide-120cols.csv", true, true),
+    },
+    {
+      title: "iot-numeric-dense.csv (columnar)",
+      subtitle: "18.5 MiB · 200,000 rows · parallel columnar (cast: true)",
+      points: pickPoints("columnar", "iot-numeric-dense.csv", true, true),
+    },
+    {
+      title: "customers-10M.csv (streamed, scaled)",
+      subtitle: "1.65 GiB · 10M rows (100× scaled) · d3-dsv & neat-csv OOM",
       points: pickPoints("stream", "customers-10000000.csv", true, false),
-    },
-    {
-      title: "customers-100k.csv (columnar)",
-      subtitle: "16.5 MB · 100,000 rows · parallel columnar",
-      points: pickPoints("columnar", "customers-100000.csv", true, true),
-    },
-    {
-      title: "customers-1M.csv (columnar)",
-      subtitle: "165 MB · 1M rows · parallel columnar",
-      points: pickPoints("columnar", "customers-1000000.csv", true, true),
     },
   ];
 
@@ -914,24 +921,34 @@ function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
 
   const encodePanels: PanelSpec[] = [
     {
-      title: "iris.csv (small)",
-      subtitle: "3.8 KB · 150 rows · encode objects",
-      points: pickPoints("encode", "iris.csv", true),
-    },
-    {
       title: "titanic.csv (small, quoted)",
-      subtitle: "59 KB · 891 rows · encode objects",
+      subtitle: "59 KiB · 891 rows · encode objects",
       points: pickPoints("encode", "titanic.csv", true),
     },
     {
-      title: "diamonds.csv (medium)",
-      subtitle: "2.7 MB · 53,940 rows · encode objects",
-      points: pickPoints("encode", "diamonds.csv", true),
+      title: "airports.csv (real messy)",
+      subtitle: "12.2 MiB · 86,483 rows · encode objects",
+      points: pickPoints("encode", "airports.csv", true),
     },
     {
-      title: "customers-100k.csv (large)",
-      subtitle: "16.9 MB · 100,000 rows · encode objects",
-      points: pickPoints("encode", "customers-100000.csv", true),
+      title: "i18n-catalog-utf8.csv (UTF-8 + quotes)",
+      subtitle: "15.9 MiB · 50,000 rows · encode objects",
+      points: pickPoints("encode", "i18n-catalog-utf8.csv", true),
+    },
+    {
+      title: "crm-multiline-crlf.csv (BOM + CRLF)",
+      subtitle: "14.9 MiB · 25,000 rows · encode objects",
+      points: pickPoints("encode", "crm-multiline-crlf.csv", true),
+    },
+    {
+      title: "telemetry-wide-120cols.csv (120 cols)",
+      subtitle: "17.8 MiB · 20,000 rows · encode objects",
+      points: pickPoints("encode", "telemetry-wide-120cols.csv", true),
+    },
+    {
+      title: "iot-numeric-dense.csv (numeric dense)",
+      subtitle: "18.5 MiB · 200,000 rows · encode objects",
+      points: pickPoints("encode", "iot-numeric-dense.csv", true),
     },
   ];
 
@@ -947,29 +964,33 @@ function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
 }
 
 function generateFromChromeCsv(): void {
+  const chromeCsvPath = path.resolve(import.meta.dir, "..", "..", "benchmarks", "chrome.csv");
+  if (!fs.existsSync(chromeCsvPath)) return;
   const rows = loadBenchmarkCsv("chrome.csv");
+  const runtimeName = String(rows[0]?.runtime ?? "Chrome 158");
 
-  const parseMeta: Array<{ file: string; op: string; title: string; subtitle: string }> = [
-    { file: "iris.csv", op: "parse", title: "iris.csv (small)", subtitle: "3.8 KB · 150 rows · inline (< 3 MB)" },
-    { file: "titanic.csv", op: "parse", title: "titanic.csv (small, quoted)", subtitle: "59 KB · 891 rows · inline (< 3 MB)" },
-    { file: "diamonds.csv", op: "parse", title: "diamonds.csv (medium)", subtitle: "2.6 MB · 53,940 rows · inline (< 3 MB)" },
-    { file: "airports.csv", op: "stream", title: "airports.csv (UTF-8)", subtitle: "12.2 MB · 86,436 rows · Web Worker (>= 3 MB)" },
-    { file: "customers-100000.csv", op: "stream", title: "customers-100k.csv (large)", subtitle: "16.5 MB · 100,000 rows · Web Worker (>= 3 MB)" },
-    { file: "customers-100000.tsv", op: "stream", title: "customers-100k.tsv (large TSV)", subtitle: "16.4 MB · 100,000 rows · Web Worker (>= 3 MB)" },
+  const parseMeta: Array<{ file: string; cast: boolean; title: string; subtitle: string }> = [
+    { file: "titanic.csv", cast: false, title: "titanic.csv (small, quoted)", subtitle: "59 KiB · 891 rows · inline (< 3 MiB)" },
+    { file: "airports.csv", cast: true, title: "airports.csv (real messy)", subtitle: "12.2 MiB · 86,483 rows · Web Worker (cast: true)" },
+    { file: "i18n-catalog-utf8.csv", cast: false, title: "i18n-catalog-utf8.csv (UTF-8 + quotes)", subtitle: "15.9 MiB · 50,000 rows · Web Worker (>= 3 MiB)" },
+    { file: "crm-multiline-crlf.csv", cast: false, title: "crm-multiline-crlf.csv (BOM + CRLF)", subtitle: "14.9 MiB · 25,000 rows · Web Worker (>= 3 MiB)" },
+    { file: "telemetry-wide-120cols.csv", cast: true, title: "telemetry-wide-120cols.csv (120 cols)", subtitle: "17.8 MiB · 20,000 rows · Web Worker (cast: true)" },
+    { file: "iot-numeric-dense.csv", cast: true, title: "iot-numeric-dense.csv (numeric dense)", subtitle: "18.5 MiB · 200,000 rows · Web Worker (cast: true)" },
   ];
 
   const parsePanels: PanelSpec[] = parseMeta.map((m) => {
     const matched = rows.filter(
-      (r) => r.operation === m.op && r.dataset === m.file && r.header === true && r.cast === false
+      (r) => r.operation === "parse" && r.dataset === m.file && r.header === true && r.cast === m.cast
     );
     const points: Point[] = matched.map((r) => {
       const parser = String(r.parser);
       const isOurs = parser.startsWith("supacsv");
       const raf = Number(r.max_raf_ms);
+      const speedVal = r.mib_per_sec ?? r.mb_per_sec;
       return {
         key: parser,
         label: isOurs ? "supacsv/client" : parser,
-        speed: Number(r.mb_per_sec),
+        speed: Number(speedVal),
         rss: raf,
         kind: isOurs ? "csvjs" : "other",
         stalled: !isOurs && raf > 17.0,
@@ -985,8 +1006,8 @@ function generateFromChromeCsv(): void {
   });
 
   const parseSvg = renderGridSvg(
-    "Browser parsing: speed vs. UI frame stall (Chrome 158)",
-    "Apple M3 Max (arm64) · objects (strings) · Red points drop 60fps frames (> 16.7 ms max rAF)",
+    `Browser parsing: speed vs. UI frame stall (${runtimeName})`,
+    "Apple M3 Max (arm64) · full parse materialization · Red points drop 60fps frames (> 16.7 ms max rAF)",
     parsePanels,
     2,
     "↗ Top-right = faster & 60fps smooth"
@@ -996,12 +1017,12 @@ function generateFromChromeCsv(): void {
   console.log(`wrote ${parseOut}`);
 
   const encodeMeta: Array<{ file: string; title: string; subtitle: string }> = [
-    { file: "iris.csv", title: "iris.csv (small)", subtitle: "3.8 KB · 150 rows · inline" },
-    { file: "titanic.csv", title: "titanic.csv (small, quoted)", subtitle: "59 KB · 891 rows · inline" },
-    { file: "diamonds.csv", title: "diamonds.csv (medium)", subtitle: "2.6 MB · 53,940 rows · Web Worker pool" },
-    { file: "airports.csv", title: "airports.csv (UTF-8)", subtitle: "12.2 MB · 86,436 rows · Web Worker pool" },
-    { file: "customers-100000.csv", title: "customers-100k.csv (large)", subtitle: "16.5 MB · 100,000 rows · Web Worker pool" },
-    { file: "customers-100000.tsv", title: "customers-100k.tsv (large TSV)", subtitle: "16.4 MB · 100,000 rows · Web Worker pool" },
+    { file: "titanic.csv", title: "titanic.csv (small, quoted)", subtitle: "59 KiB · 891 rows · inline" },
+    { file: "airports.csv", title: "airports.csv (real messy)", subtitle: "12.2 MiB · 86,483 rows · Web Worker pool" },
+    { file: "i18n-catalog-utf8.csv", title: "i18n-catalog-utf8.csv (UTF-8 + quotes)", subtitle: "15.9 MiB · 50,000 rows · Web Worker pool" },
+    { file: "crm-multiline-crlf.csv", title: "crm-multiline-crlf.csv (BOM + CRLF)", subtitle: "14.9 MiB · 25,000 rows · Web Worker pool" },
+    { file: "telemetry-wide-120cols.csv", title: "telemetry-wide-120cols.csv (120 cols)", subtitle: "17.8 MiB · 20,000 rows · Web Worker pool" },
+    { file: "iot-numeric-dense.csv", title: "iot-numeric-dense.csv (numeric dense)", subtitle: "18.5 MiB · 200,000 rows · Web Worker pool" },
   ];
 
   const encodePanels: PanelSpec[] = encodeMeta.map((m) => {
@@ -1012,10 +1033,11 @@ function generateFromChromeCsv(): void {
       const parser = String(r.parser);
       const isOurs = parser.startsWith("supacsv");
       const raf = Number(r.max_raf_ms);
+      const speedVal = r.mib_per_sec ?? r.mb_per_sec;
       return {
         key: parser,
         label: isOurs ? "supacsv/client" : parser,
-        speed: Number(r.mb_per_sec),
+        speed: Number(speedVal),
         rss: raf,
         kind: isOurs ? "csvjs" : "other",
         stalled: !isOurs && raf > 17.0,
@@ -1031,7 +1053,7 @@ function generateFromChromeCsv(): void {
   });
 
   const encodeSvg = renderGridSvg(
-    "Browser encoding: speed vs. UI frame stall (Chrome 158)",
+    `Browser encoding: speed vs. UI frame stall (${runtimeName})`,
     "Apple M3 Max (arm64) · encode objects to Blob · Red points drop 60fps frames (> 16.7 ms max rAF)",
     encodePanels,
     2,
@@ -1043,7 +1065,8 @@ function generateFromChromeCsv(): void {
 }
 
 if (import.meta.main) {
-  generateFromRuntimeCsv("bun", "Bun 1.4.5");
-  generateFromRuntimeCsv("node", "Node v26.14.0");
-  generateFromChromeCsv();
+  const only = process.argv[2];
+  if (!only || only === "bun") generateFromRuntimeCsv("bun", "Bun 1.4.5");
+  if (!only || only === "node") generateFromRuntimeCsv("node", "Node v26.14.0");
+  if (!only || only === "chrome") generateFromChromeCsv();
 }

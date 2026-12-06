@@ -12,12 +12,15 @@ import neatCsv from "neat-csv";
 import pl from "nodejs-polars";
 import Papa from "papaparse";
 import type * as CSVType from "../../src/index";
+import type * as ParallelType from "../../src/parallel/threads";
 
 const distEntry = new URL("../../dist/index.mjs", import.meta.url).href;
 const CSV = (await import(distEntry)) as typeof CSVType;
+const parallelEntry = new URL("../../dist/parallel-threads.mjs", import.meta.url).href;
+const { parse: parallelParse, terminateWorkers } = (await import(parallelEntry)) as typeof ParallelType;
 
 const benchDir = path.dirname(fileURLToPath(import.meta.url));
-const datasetsDir = path.join(benchDir, "..", "datasets");
+const datasetsDir = path.resolve(benchDir, "..", "..", "..", "datasets");
 
 // Parse CLI args: [filter] [--lib a,b,c|*] [--json <path>] [--quiet]
 let filterArg: string | undefined;
@@ -42,6 +45,7 @@ for (let i = 0; i < rawArgs.length; i++) {
 
 const LIB_ALIASES: Record<string, string> = {
   supacsv: "supacsv",
+  "supacsv/parallel": "supacsv",
   csvjs: "supacsv",
   "csvjs-wasm": "supacsv",
   "csvjs-str": "supacsv",
@@ -63,6 +67,7 @@ const LIB_ALIASES: Record<string, string> = {
   "neat-csv": "neat-csv",
   polars: "nodejs-polars",
   "nodejs-polars": "nodejs-polars",
+  "nodejs-polars (torecords)": "nodejs-polars",
 };
 
 function normalizeLib(name: string): string {
@@ -163,7 +168,15 @@ function addParseGroup(
   );
 
   addTask(gName, "PapaParse", size, () =>
-    do_not_optimize(Papa.parse(text, { delimiter: delim, newline: nl, header: opts.header, dynamicTyping: opts.cast }))
+    do_not_optimize(
+      Papa.parse(text, {
+        delimiter: delim,
+        newline: nl,
+        header: opts.header,
+        dynamicTyping: opts.cast,
+        skipEmptyLines: true,
+      })
+    )
   );
 
   if (opts.header && !opts.cast) {
@@ -176,7 +189,7 @@ function addParseGroup(
     );
 
     addTask(gName, "csv (sync)", size, () =>
-      do_not_optimize(csvSyncParse(text, { columns: true, delimiter: delim }))
+      do_not_optimize(csvSyncParse(text, { columns: true, delimiter: delim, bom: true }))
     );
 
     addTask(gName, "fast-csv", size, async () =>
@@ -226,7 +239,7 @@ function addParseGroup(
     }
 
     addTask(gName, "csv (sync)", size, () =>
-      do_not_optimize(csvSyncParse(text, { columns: opts.header, delimiter: delim, cast: opts.cast }))
+      do_not_optimize(csvSyncParse(text, { columns: opts.header, delimiter: delim, cast: opts.cast, bom: true }))
     );
 
     addTask(gName, "nodejs-polars", size, () =>
@@ -286,51 +299,52 @@ function addEncodeGroup(label: string, text: string, bytes: Uint8Array, delim: "
   );
 }
 
-// Core datasets shown in BENCHMARKS.md & SVG charts
-const irisCsv = loadOptionalDataset("iris.csv");
-const titanicCsv = loadOptionalDataset("titanic.csv");
-const diamondsCsv = loadOptionalDataset("diamonds.csv");
-const diamondsTsv = loadOptionalDataset("diamonds.tsv");
-const customersCsv = loadOptionalDataset("customers-100000.csv");
-const customersTsv = loadOptionalDataset("customers-100000.tsv");
+function addColumnarGroup(label: string, bytes: Uint8Array, delim: "," | "\t") {
+  const gName = `${label} — columnar (cast: true)`;
+  if (!shouldRunGroup(gName)) return;
 
-if (!irisCsv || !titanicCsv || !diamondsCsv || !diamondsTsv || !customersCsv || !customersTsv) {
-  console.log("Note: some datasets in scripts/datasets/ are missing; run `bun run scripts/fetch-datasets.ts` first.");
+  const size = bytes.byteLength;
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+  addTask(gName, "supacsv/parallel", size, async () =>
+    do_not_optimize(await parallelParse(bytes, { delimiter: delim, layout: "columns", cast: true }))
+  );
+
+  addTask(gName, "nodejs-polars", size, () =>
+    do_not_optimize(pl.readCSV(buf, { sep: delim, hasHeader: true }))
+  );
 }
 
-if (irisCsv) {
-  addParseGroup("S1-CSV: iris.csv (3.8 KB)", irisCsv.text, irisCsv.bytes, ",", { header: false, cast: true });
-  addParseGroup("S1-CSV: iris.csv (3.8 KB)", irisCsv.text, irisCsv.bytes, ",", { header: true, cast: true });
-  addParseGroup("S1-CSV: iris.csv (3.8 KB)", irisCsv.text, irisCsv.bytes, ",", { header: true, cast: false });
-  addEncodeGroup("S1-CSV: iris.csv (3.8 KB)", irisCsv.text, irisCsv.bytes, ",");
-}
-if (titanicCsv) {
-  addParseGroup("S2-CSV: titanic.csv (59 KB)", titanicCsv.text, titanicCsv.bytes, ",", { header: false, cast: true });
-  addParseGroup("S2-CSV: titanic.csv (59 KB)", titanicCsv.text, titanicCsv.bytes, ",", { header: true, cast: true });
-  addParseGroup("S2-CSV: titanic.csv (59 KB)", titanicCsv.text, titanicCsv.bytes, ",", { header: true, cast: false });
-  addEncodeGroup("S2-CSV: titanic.csv (59 KB)", titanicCsv.text, titanicCsv.bytes, ",");
-}
-if (diamondsCsv) {
-  addParseGroup("M3-CSV: diamonds.csv (2.7 MB)", diamondsCsv.text, diamondsCsv.bytes, ",", { header: false, cast: true });
-  addParseGroup("M3-CSV: diamonds.csv (2.7 MB)", diamondsCsv.text, diamondsCsv.bytes, ",", { header: true, cast: true });
-  addParseGroup("M3-CSV: diamonds.csv (2.7 MB)", diamondsCsv.text, diamondsCsv.bytes, ",", { header: true, cast: false });
-  addEncodeGroup("M3-CSV: diamonds.csv (2.7 MB)", diamondsCsv.text, diamondsCsv.bytes, ",");
-}
-if (diamondsTsv) {
-  addParseGroup("M3-TSV: diamonds.tsv (2.4 MB)", diamondsTsv.text, diamondsTsv.bytes, "\t", { header: false, cast: true });
-  addParseGroup("M3-TSV: diamonds.tsv (2.4 MB)", diamondsTsv.text, diamondsTsv.bytes, "\t", { header: true, cast: true });
-  addParseGroup("M3-TSV: diamonds.tsv (2.4 MB)", diamondsTsv.text, diamondsTsv.bytes, "\t", { header: true, cast: false });
-}
-if (customersCsv) {
-  addParseGroup("L3-CSV: customers-100k (16.9 MB)", customersCsv.text, customersCsv.bytes, ",", { header: false, cast: true });
-  addParseGroup("L3-CSV: customers-100k (16.9 MB)", customersCsv.text, customersCsv.bytes, ",", { header: true, cast: true });
-  addParseGroup("L3-CSV: customers-100k (16.9 MB)", customersCsv.text, customersCsv.bytes, ",", { header: true, cast: false });
-  addEncodeGroup("L3-CSV: customers-100k (16.9 MB)", customersCsv.text, customersCsv.bytes, ",");
-}
-if (customersTsv) {
-  addParseGroup("L3-TSV: customers-100k (16.7 MB)", customersTsv.text, customersTsv.bytes, "\t", { header: false, cast: true });
-  addParseGroup("L3-TSV: customers-100k (16.7 MB)", customersTsv.text, customersTsv.bytes, "\t", { header: true, cast: true });
-  addParseGroup("L3-TSV: customers-100k (16.7 MB)", customersTsv.text, customersTsv.bytes, "\t", { header: true, cast: false });
+// Hardened benchmark roster shown in BENCHMARKS.md & SVG charts
+const datasets: Array<{
+  file: string;
+  label: string;
+  delim: "," | "\t";
+  columnar?: boolean;
+}> = [
+  { file: "titanic.csv", label: "titanic.csv (59 KiB)", delim: "," },
+  { file: "titanic.tsv", label: "titanic.tsv (57 KiB)", delim: "\t" },
+  { file: "airports.csv", label: "airports.csv (12.2 MiB)", delim: "," },
+  { file: "i18n-catalog-utf8.csv", label: "i18n-catalog-utf8.csv (15.9 MiB)", delim: "," },
+  { file: "crm-multiline-crlf.csv", label: "crm-multiline-crlf.csv (14.9 MiB)", delim: "," },
+  { file: "telemetry-wide-120cols.csv", label: "telemetry-wide-120cols.csv (17.8 MiB)", delim: "," },
+  { file: "iot-numeric-dense.csv", label: "iot-numeric-dense.csv (18.5 MiB)", delim: ",", columnar: true },
+];
+
+for (const ds of datasets) {
+  const loaded = loadOptionalDataset(ds.file);
+  if (!loaded) {
+    console.log(`Note: ${ds.file} in datasets/ is missing; run \`bun run datasets/prepare.ts\` first.`);
+    continue;
+  }
+  addParseGroup(ds.label, loaded.text, loaded.bytes, ds.delim, { header: true, cast: false });
+  addParseGroup(ds.label, loaded.text, loaded.bytes, ds.delim, { header: true, cast: true });
+  addParseGroup(ds.label, loaded.text, loaded.bytes, ds.delim, { header: false, cast: false });
+  addParseGroup(ds.label, loaded.text, loaded.bytes, ds.delim, { header: false, cast: true });
+  addEncodeGroup(ds.label, loaded.text, loaded.bytes, ds.delim);
+  if (ds.columnar) {
+    addColumnarGroup(ds.label, loaded.bytes, ds.delim);
+  }
 }
 
 const isBun = typeof (globalThis as Record<string, unknown>).Bun !== "undefined";
@@ -393,10 +407,12 @@ for (const task of tasks) {
     }
     const ms = stats.p50 / 1e6;
     console.log(
-      `  ${task.name.padEnd(26)} ${mbPerSec.toFixed(1).padStart(7)} MB/s  (${ms.toFixed(3).padStart(9)} ms p50)`
+      `  ${task.name.padEnd(26)} ${mbPerSec.toFixed(1).padStart(7)} MiB/s  (${ms.toFixed(3).padStart(9)} ms p50)`
     );
   }
 }
+
+await terminateWorkers();
 
 if (jsonOutPath) {
   fs.writeFileSync(jsonOutPath, JSON.stringify({ runtime: runtimeLabel, results: rows }, null, 2));

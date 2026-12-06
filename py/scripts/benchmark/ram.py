@@ -49,7 +49,7 @@ def main() -> None:
                 "size_bytes": size_bytes,
                 "library": lib,
                 "rows_or_bytes": rows_or_bytes,
-                "peak_rss_delta_mb": round(peak_rss_delta, 2),
+                "peak_rss_delta_mib": round(peak_rss_delta, 2),
             }
         )
     )

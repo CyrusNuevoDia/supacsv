@@ -1,11 +1,180 @@
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
+import fs from "node:fs";
 import { open } from "node:fs/promises";
-import { join } from "node:path";
+import path from "node:path";
+import * as CSV from "../ts/src/index";
+
+interface DatasetSpec {
+  name: string;
+  urls: string[];
+  description: string;
+  generateTSV?: boolean;
+  scaledMultipliers?: Array<{ name: string; multiplier: number }>;
+}
+
+const DATASETS: DatasetSpec[] = [
+  {
+    name: "iris.csv",
+    urls: ["https://raw.githubusercontent.com/mwaskom/seaborn-data/master/iris.csv"],
+    description: "Small (~3.9 KB, 150 rows, 5 cols)",
+    generateTSV: true,
+  },
+  {
+    name: "titanic.csv",
+    urls: ["https://raw.githubusercontent.com/datasciencedojo/datasets/master/titanic.csv"],
+    description: "Small messy (~59 KB, 891 rows, 12 cols, quoted names & empties)",
+    generateTSV: true,
+  },
+  {
+    name: "diamonds.csv",
+    urls: ["https://raw.githubusercontent.com/mwaskom/seaborn-data/master/diamonds.csv"],
+    description: "Medium (~2.7 MB, 53.9k rows, 10 cols)",
+    generateTSV: true,
+  },
+  {
+    name: "airports.csv",
+    urls: [
+      "https://davidmegginson.github.io/ourairports-data/airports.csv",
+      "https://raw.githubusercontent.com/davidmegginson/ourairports-data/main/airports.csv",
+    ],
+    description: "Large messy (~12.5 MB, ~86k rows, 18 cols, Unicode/URLs/quotes)",
+  },
+  {
+    name: "customers-100000.csv",
+    urls: [
+      "https://raw.githubusercontent.com/gakudo-ai/open-datasets/refs/heads/main/customers-100000.csv",
+    ],
+    description: "Big uDSV benchmark (~16.9 MB, 100k rows, 12 cols)",
+    generateTSV: true,
+    scaledMultipliers: [
+      { name: "customers-1000000.csv", multiplier: 10 },
+      { name: "customers-10000000.csv", multiplier: 100 },
+    ],
+  },
+];
+
+const outDir = import.meta.dir;
+
+function encodeMinimalTSVCell(cell: string): string {
+  if (
+    cell.includes("\t") ||
+    cell.includes('"') ||
+    cell.includes("\n") ||
+    cell.includes("\r")
+  ) {
+    return `"${cell.replace(/"/g, '""')}"`;
+  }
+  return cell;
+}
+
+function writeTSVCounterpart(csvPath: string): void {
+  const tsvName = path.basename(csvPath, ".csv") + ".tsv";
+  const tsvPath = path.join(path.dirname(csvPath), tsvName);
+  if (fs.existsSync(tsvPath) && fs.statSync(tsvPath).size > 0) {
+    const bytes = fs.statSync(tsvPath).size;
+    console.log(`cached  ${tsvName.padEnd(22)} ${(bytes / 1024).toFixed(1).padStart(9)} KB  (TSV)`);
+    return;
+  }
+
+  const csvText = fs.readFileSync(csvPath, "utf8");
+  const rows = CSV.parse(csvText, { delimiter: ",", header: false, cast: false }) as string[][];
+  const lines = new Array<string>(rows.length);
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r]!;
+    let line = encodeMinimalTSVCell(row[0] ?? "");
+    for (let c = 1; c < row.length; c++) {
+      line += "\t" + encodeMinimalTSVCell(row[c] ?? "");
+    }
+    lines[r] = line;
+  }
+  const tsvText = lines.join("\n") + "\n";
+  fs.writeFileSync(tsvPath, tsvText, "utf8");
+  const bytes = Buffer.byteLength(tsvText, "utf8");
+  console.log(`created ${tsvName.padEnd(22)} ${(bytes / 1024).toFixed(1).padStart(9)} KB  (${rows.length} lines, TSV)`);
+}
+
+function writeScaledCSV(sourcePath: string, outName: string, multiplier: number): void {
+  const outPath = path.join(path.dirname(sourcePath), outName);
+  const srcBytes = fs.readFileSync(sourcePath);
+  const nlPos = srcBytes.indexOf(10);
+  if (nlPos === -1) throw new Error(`Missing newline in ${sourcePath}`);
+
+  const header = srcBytes.subarray(0, nlPos + 1);
+  let body = srcBytes.subarray(nlPos + 1);
+  const needsTrailingNL = body[body.length - 1] !== 10;
+  const lineEndBytes = header[nlPos - 1] === 13 ? Buffer.from("\r\n") : Buffer.from("\n");
+  if (needsTrailingNL) {
+    body = Buffer.concat([body, lineEndBytes]);
+  }
+
+  const expectedBytes = header.length + body.length * multiplier;
+  if (fs.existsSync(outPath) && fs.statSync(outPath).size === expectedBytes) {
+    console.log(`cached  ${outName.padEnd(22)} ${(expectedBytes / 1048576).toFixed(1).padStart(9)} MB  (${multiplier}x)`);
+    return;
+  }
+
+  const fd = fs.openSync(outPath, "w");
+  try {
+    fs.writeSync(fd, header);
+    for (let i = 0; i < multiplier; i++) {
+      fs.writeSync(fd, body);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  console.log(`created ${outName.padEnd(22)} ${(expectedBytes / 1048576).toFixed(1).padStart(9)} MB  (${multiplier}x scaled CSV)`);
+}
+
+async function fetchDataset(spec: DatasetSpec): Promise<void> {
+  const outPath = path.join(outDir, spec.name);
+  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
+    const bytes = fs.statSync(outPath).size;
+    console.log(`cached  ${spec.name.padEnd(22)} ${(bytes / 1024).toFixed(1).padStart(9)} KB  (${spec.description})`);
+  } else {
+    let lastErr: unknown;
+    let fetched = false;
+    for (const url of spec.urls) {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} ${res.statusText}`);
+        }
+        const text = await res.text();
+        if (text.length === 0 || text.trimStart().startsWith("<!DOCTYPE") || text.trimStart().startsWith("<html")) {
+          throw new Error("Response looks like HTML instead of CSV");
+        }
+        fs.writeFileSync(outPath, text, "utf8");
+        const bytes = Buffer.byteLength(text, "utf8");
+        const lines = text.split(/\r?\n/).filter((l) => l.length > 0).length;
+        console.log(
+          `fetched ${spec.name.padEnd(22)} ${(bytes / 1024).toFixed(1).padStart(9)} KB  ~${lines} lines  (${spec.description})`
+        );
+        fetched = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!fetched) {
+      throw new Error(`Failed to fetch ${spec.name}: ${String(lastErr)}`);
+    }
+  }
+
+  if (spec.generateTSV) {
+    writeTSVCounterpart(outPath);
+  }
+  if (spec.scaledMultipliers) {
+    for (const scaled of spec.scaledMultipliers) {
+      writeScaledCSV(outPath, scaled.name, scaled.multiplier);
+    }
+  }
+}
+
+// ── Deterministic challenging datasets ───────────────────────────────────────
 
 type Random = (limit: number) => number;
 
-interface Dataset {
+interface ChallengingDataset {
   name: string;
   rows: number;
   header: string[];
@@ -46,7 +215,7 @@ const companies = ["Boreal Tools", "Pacific Cold Storage", "Foundry Supply", "Ce
 const contacts = ["Evan Ortiz", "Amelia Park", "Noor Ali", "Ruben Costa", "Mira Jain"];
 const topics = ["delivery address", "renewal terms", "installation schedule", "freight estimate"];
 
-const crm: Dataset = {
+const crm: ChallengingDataset = {
   name: "crm-multiline-crlf", seed: 0x42c1, rows: 25_000, bom: true, newline: "\r\n", sha256: "604a1496b0d6524a3e8d55ff7f3d1ac9cde7a6bb1428742b60a21168b0abe889",
   header: ["contact_id", "company", "contact", "email", "owner", "stage", "updated_at", "address",
     "notes", "activity_json", "follow_up", "segment", "licensed_seats", "contract_reference"],
@@ -68,7 +237,7 @@ const crm: Dataset = {
 };
 
 const metrics = ["temperature", "drift", "online", "spare", "sampled_at", "state", "pressure", "load"];
-const telemetry: Dataset = {
+const telemetry: ChallengingDataset = {
   name: "telemetry-wide-120cols", seed: 0xc01d, rows: 20_000, sha256: "212db5d6867af62cf7850056346537515a36d21c3c0f7829dfc181f486b098bc",
   header: Array.from({ length: 15 }, (_, i) =>
     metrics.map((metric) => `rack${String(i + 1).padStart(2, "0")}_${metric}`)).flat(),
@@ -94,7 +263,7 @@ const products = [
   ["ko-KR", "휴대용 조명", "가볍고 밝은 조명, 야외와 실내에서 사용할 수 있습니다.", "부산", "연두색"],
 ] as const;
 const icons = ["👩🏽‍🔧", "👨‍👩‍👧‍👦", "🧑🏼‍🚀", "👩‍💻"];
-const i18n: Dataset = {
+const i18n: ChallengingDataset = {
   name: "i18n-catalog-utf8", seed: 0xacce, rows: 50_000, sha256: "218b18f63fe513ca2644e46ebce21d616cb6b14d25980f79cbe6c303777ce3ba",
   header: ["sku", "locale", "product", "description", "warehouse", "color", "badge", "seller", "quantity", "search_terms"],
   row(i, random) {
@@ -105,7 +274,7 @@ const i18n: Dataset = {
   },
 };
 
-const ledger: Dataset = {
+const ledger: ChallengingDataset = {
   name: "ledger-financial-strict", seed: 0xf1ed, rows: 100_000, sha256: "64755ff29251dec95caa32c0ef930b9b9bd09284582e8dd093cb97a011185538",
   header: ["transaction_id", "branch_code", "posted_at", "account", "currency", "amount", "fx_delta",
     "settled", "approval", "batch", "reference", "memo"],
@@ -122,7 +291,7 @@ const ledger: Dataset = {
   },
 };
 
-const logs: Dataset = {
+const logs: ChallengingDataset = {
   name: "logs-semicolon-ragged", seed: 0x10a5, rows: 80_000, delimiter: ";", sha256: "0d70bc8236846f1b68fa03395e0a56134db7c138c94dfbf59eef56c7a92feeb1",
   header: ["time", "level", "service", "trace_id", "tenant", "host", "region", "zone", "retry", "message", "details"],
   row(i, random) {
@@ -144,7 +313,7 @@ const logs: Dataset = {
   },
 };
 
-const iot: Dataset = {
+const iot: ChallengingDataset = {
   name: "iot-numeric-dense", seed: 0x501d, rows: 200_000, sha256: "53869df8ce4b73c27d0ed772579697b9bd7a66b639c9e1ba9fb4cf24e74a9f8d",
   header: ["sequence", "sensor", "axis_x", "axis_y", "axis_z", "temperature", "humidity", "pressure",
     "voltage", "current", "counter", "gain", "residual", "channel", "flags", "samples"],
@@ -158,19 +327,17 @@ const iot: Dataset = {
   },
 };
 
-const directory = join(import.meta.dirname, "../datasets");
-
-async function fileHash(path: string): Promise<string> {
+async function fileHash(filePath: string): Promise<string> {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
   return hash.digest("hex");
 }
 
-async function generate(spec: Dataset): Promise<void> {
-  const path = join(directory, spec.name + ".csv");
+async function generateChallenging(spec: ChallengingDataset): Promise<void> {
+  const filePath = path.join(outDir, spec.name + ".csv");
   let status = "cached";
-  if (!existsSync(path) || await fileHash(path) !== spec.sha256) {
-    const temp = path + `.${process.pid}.tmp`;
+  if (!fs.existsSync(filePath) || await fileHash(filePath) !== spec.sha256) {
+    const temp = filePath + `.${process.pid}.tmp`;
     const file = await open(temp, "wx");
     try {
       const random = seededRandom(spec.seed);
@@ -187,15 +354,25 @@ async function generate(spec: Dataset): Promise<void> {
       if (chunk) await file.writeFile(chunk);
       const digest = await fileHash(temp);
       if (digest !== spec.sha256) throw new Error(`Unexpected SHA-256 for ${spec.name}: ${digest}`);
-      renameSync(temp, path);
+      fs.renameSync(temp, filePath);
       status = "created";
     } finally {
       await file.close();
-      if (existsSync(temp)) unlinkSync(temp);
+      if (fs.existsSync(temp)) fs.unlinkSync(temp);
     }
   }
-  console.log(`${status}  ${spec.name}.csv  ${spec.rows} rows  ${statSync(path).size} bytes`);
+  console.log(`${status}  ${spec.name}.csv  ${spec.rows} rows  ${fs.statSync(filePath).size} bytes`);
 }
 
-mkdirSync(directory, { recursive: true });
-for (const spec of [crm, telemetry, i18n, ledger, logs, iot]) await generate(spec);
+export async function ensureChallengingDatasets(): Promise<void> {
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const spec of [crm, telemetry, i18n, ledger, logs, iot]) await generateChallenging(spec);
+}
+
+if (import.meta.main) {
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const spec of DATASETS) {
+    await fetchDataset(spec);
+  }
+  await ensureChallengingDatasets();
+}

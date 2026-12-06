@@ -72,13 +72,14 @@ def main() -> None:
             "library": lib,
             "rows_or_bytes": ram_rec["rows_or_bytes"],
             "median_ms": speed_rec["median_ms"],
-            "mb_per_s": speed_rec["mb_per_s"],
-            "peak_rss_delta_mb": ram_rec["peak_rss_delta_mb"],
+            "mib_per_s": speed_rec["mib_per_s"],
+            "peak_rss_delta_mib": ram_rec["peak_rss_delta_mib"],
         }
         rows.append(rec)
         print(
-            f"  {mode:13s} | {dataset:22s} | {lib:11s} | "
-            f"{rec['mb_per_s']:8.1f} MB/s | RSS Δ {rec['peak_rss_delta_mb']:6.1f} MB"
+            f"  {mode:13s} | {dataset:26s} | {lib:11s} | "
+            f"{rec['mib_per_s']:8.1f} MiB/s | "
+            f"RSS Δ {rec['peak_rss_delta_mib']:6.1f} MiB"
         )
 
     if flt is None and lib_filter is None:
@@ -89,8 +90,8 @@ def main() -> None:
             "library",
             "rows_or_bytes",
             "median_ms",
-            "mb_per_s",
-            "peak_rss_delta_mb",
+            "mib_per_s",
+            "peak_rss_delta_mib",
         ]
         OUT_CSV.parent.mkdir(parents=True, exist_ok=True)
         with OUT_CSV.open("w", encoding="utf-8", newline="") as f:

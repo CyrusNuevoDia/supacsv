@@ -1,17 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parse as denoParse } from "@std/csv";
-import { parse as csvSyncParse } from "csv/sync";
-import * as d3 from "d3-dsv";
-import { do_not_optimize, measure } from "mitata";
-import pl from "nodejs-polars";
-import Papa from "papaparse";
 import type * as CSVType from "../../src/index";
 
 const benchDir = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(benchDir, "..", "..", "..");
-const DATASETS_DIR = path.join(benchDir, "..", "datasets");
+const DATASETS_DIR = path.resolve(benchDir, "..", "..", "..", "datasets");
 const BENCH_DIR = path.resolve(benchDir, "..", "..", "benchmarks");
 fs.mkdirSync(BENCH_DIR, { recursive: true });
 
@@ -20,11 +13,15 @@ const CSV = (await import(distEntry)) as typeof CSVType;
 
 const rt = process.argv[2] as "bun" | "node" | "chrome";
 const dataDirIdx = process.argv.indexOf("--data-dir");
-const DATA = dataDirIdx !== -1 && process.argv[dataDirIdx + 1] ? process.argv[dataDirIdx + 1]! : "/tmp/supacsv-bench";
+const DATA =
+  dataDirIdx !== -1 && process.argv[dataDirIdx + 1]
+    ? process.argv[dataDirIdx + 1]!
+    : "/tmp/supacsv-bench";
 
 function readJson<T>(p: string): T {
   return JSON.parse(fs.readFileSync(p, "utf8")) as T;
 }
+
 function readJsonl<T>(p: string): T[] {
   if (!fs.existsSync(p)) return [];
   return fs
@@ -37,6 +34,7 @@ function readJsonl<T>(p: string): T[] {
 
 const LIB_KEY_TO_NAME: Record<string, string> = {
   supacsv: "supacsv",
+  "supacsv/parallel": "supacsv/parallel",
   "csvjs-wasm": "supacsv",
   "csvjs-str": "supacsv",
   papa: "PapaParse",
@@ -51,6 +49,7 @@ const LIB_KEY_TO_NAME: Record<string, string> = {
 
 const MITATA_NAME_TO_CANON: Record<string, string> = {
   supacsv: "supacsv",
+  "supacsv/parallel": "supacsv/parallel",
   PapaParse: "PapaParse",
   "d3-dsv": "d3-dsv",
   "@std/csv": "@std/csv",
@@ -60,6 +59,7 @@ const MITATA_NAME_TO_CANON: Record<string, string> = {
   "csv-parser": "csv-parser",
   "neat-csv": "neat-csv",
   "nodejs-polars": "nodejs-polars",
+  "nodejs-polars (toRecords)": "nodejs-polars (toRecords)",
 };
 
 if (rt === "bun" || rt === "node") {
@@ -74,6 +74,8 @@ if (rt === "bun" || rt === "node") {
     file: string;
     lib: string;
     mode: string;
+    header?: boolean;
+    cast?: boolean | null;
     rows: number;
     elapsedMs?: number;
     mbPerSec?: number;
@@ -81,127 +83,96 @@ if (rt === "bun" || rt === "node") {
     peakHeapDeltaMB: number;
   }
 
-  const mitataPayload = readJson<{ runtime: string; results: MitataRow[] }>(path.join(DATA, `mitata-${rt}.json`));
+  const mitataPayload = readJson<{ runtime: string; results: MitataRow[] }>(
+    path.join(DATA, `mitata-${rt}.json`)
+  );
   const inmem = readJsonl<RamRow>(path.join(DATA, `ram-inmem-${rt}.jsonl`));
   const encRam = readJsonl<RamRow>(path.join(DATA, `ram-encode-${rt}.jsonl`));
+  const colRam = readJsonl<RamRow>(path.join(DATA, `ram-columnar-${rt}.jsonl`));
   const s1m = readJsonl<RamRow>(path.join(DATA, `ram-stream-${rt}.jsonl`));
   const s10m = readJsonl<RamRow>(path.join(DATA, `ram-10m-${rt}.jsonl`));
 
-  const groupToFile: Record<string, string> = {
-    "S1-CSV: iris.csv (3.8 KB)": "iris.csv",
-    "S2-CSV: titanic.csv (59 KB)": "titanic.csv",
-    "M3-CSV: diamonds.csv (2.7 MB)": "diamonds.csv",
-    "M3-TSV: diamonds.tsv (2.4 MB)": "diamonds.tsv",
-    "L3-CSV: customers-100k (16.9 MB)": "customers-100000.csv",
-    "L3-TSV: customers-100k (16.7 MB)": "customers-100000.tsv",
+  const outRows: Array<Record<string, unknown>> = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (row: Record<string, unknown>) => {
+    const key = [
+      row.dataset,
+      row.operation,
+      row.header,
+      row.cast,
+      row.parser,
+    ].join("|");
+    if (seenKeys.has(key)) {
+      throw new Error(`Duplicate benchmark CSV row key: ${key}`);
+    }
+    seenKeys.add(key);
+    outRows.push(row);
   };
 
-  const outRows: Array<Record<string, unknown>> = [];
-
-  // 1. Existing mitata results (header: true cast: false, header: true cast: true, encode)
+  // 1. Mitata results (parse header true/false × cast false/true, encode, columnar)
   for (const r of mitataPayload.results) {
-    const [prefix, modeRaw] = r.group.split(" — ");
-    const dataset = groupToFile[prefix!] ?? prefix!;
+    const [prefix = "", modeRaw = ""] = r.group.split(" — ");
+    const dataset = prefix.split(" ")[0]!;
     const parser = MITATA_NAME_TO_CANON[r.name] ?? r.name;
-    const isEncode = modeRaw?.includes("encode");
-    const isCast = modeRaw?.includes("cast: true");
-    const operation = isEncode ? "encode" : "parse";
-    const ramList = isEncode ? encRam : inmem;
-    const ramMatch = ramList.find((x) => x.file === dataset && LIB_KEY_TO_NAME[x.lib] === parser);
-    outRows.push({
+    const isEncode = modeRaw.includes("encode");
+    const isColumnar = modeRaw.includes("columnar");
+    const operation = isEncode ? "encode" : isColumnar ? "columnar" : "parse";
+    const header = isEncode || isColumnar ? true : modeRaw.includes("header: true");
+    const cast: boolean | "" = isEncode
+      ? ""
+      : isColumnar
+        ? true
+        : modeRaw.includes("cast: true");
+
+    let ramMatch: RamRow | undefined;
+    if (isEncode) {
+      ramMatch = encRam.find(
+        (x) => x.file === dataset && (LIB_KEY_TO_NAME[x.lib] ?? x.lib) === parser
+      );
+    } else if (isColumnar) {
+      ramMatch = colRam.find(
+        (x) => x.file === dataset && (LIB_KEY_TO_NAME[x.lib] ?? x.lib) === parser
+      );
+    } else {
+      ramMatch = inmem.find(
+        (x) =>
+          x.file === dataset &&
+          (LIB_KEY_TO_NAME[x.lib] ?? x.lib) === parser &&
+          (x.header ?? true) === header &&
+          Boolean(x.cast) === Boolean(cast)
+      );
+    }
+
+    pushUnique({
       runtime: mitataPayload.runtime,
       dataset,
       size_bytes: r.byteSize,
       operation,
-      header: true,
-      cast: isEncode ? "" : Boolean(isCast),
+      header,
+      cast,
       parser,
-      mb_per_sec: Number(r.mbPerSec.toFixed(1)),
+      mib_per_sec: Number(r.mbPerSec.toFixed(1)),
       p50_ms: Number((r.p50Ns / 1e6).toFixed(3)),
-      peak_rss_delta_mb: ramMatch && !isCast ? ramMatch.rssDeltaMB : "",
+      peak_rss_delta_mib: ramMatch ? ramMatch.rssDeltaMB : "",
     });
   }
 
-  // 2. Measure header: false (cast: false & cast: true) for parsers that support array-row output
-  const datasets = [
-    "iris.csv",
-    "titanic.csv",
-    "diamonds.csv",
-    "diamonds.tsv",
-    "customers-100000.csv",
-    "customers-100000.tsv",
-  ];
-  for (const f of datasets) {
-    const bytes = fs.readFileSync(path.join(DATASETS_DIR, f));
-    const text = bytes.toString("utf8");
-    const delim = f.endsWith(".tsv") ? "\t" : ",";
-    const isTsv = delim === "\t";
-    const nl = text.includes("\r\n") ? "\r\n" : "\n";
-    const size = bytes.byteLength;
-    const mb = size / (1024 * 1024);
-    const isLarge = size >= 1024 * 1024;
-    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-
-    for (const cast of [false, true]) {
-      const fns: Array<[string, () => unknown]> = [
-        ["supacsv", () => do_not_optimize(CSV.parse(bytes, { delimiter: delim, newline: nl, header: false, cast }))],
-        ["PapaParse", () => do_not_optimize(Papa.parse(text, { delimiter: delim, newline: nl, header: false, dynamicTyping: cast }))],
-        ["csv", () => do_not_optimize(csvSyncParse(text, { columns: false, delimiter: delim, cast }))],
-        [
-          "nodejs-polars",
-          () =>
-            do_not_optimize(
-              pl
-                .readCSV(buf, { sep: delim, hasHeader: false, ...(cast ? {} : { inferSchemaLength: 0 }) })
-                .toObject()
-            ),
-        ],
-      ];
-      if (!cast) {
-        fns.push(
-          ["d3-dsv", () => do_not_optimize(isTsv ? d3.tsvParseRows(text) : d3.csvParseRows(text))],
-          ["@std/csv", () => do_not_optimize(denoParse(text, { skipFirstRow: false, separator: delim }))]
-        );
-      }
-
-      for (const [parser, fn] of fns) {
-        const stats = await measure(fn, {
-          min_cpu_time: 140e6,
-          warmup_samples: 1,
-          min_samples: isLarge ? 4 : 8,
-          max_samples: isLarge ? 20 : 120,
-        });
-        outRows.push({
-          runtime: mitataPayload.runtime,
-          dataset: f,
-          size_bytes: size,
-          operation: "parse",
-          header: false,
-          cast,
-          parser,
-          mb_per_sec: Number((mb / (stats.p50 / 1e9)).toFixed(1)),
-          p50_ms: Number((stats.p50 / 1e6).toFixed(3)),
-          peak_rss_delta_mb: "",
-        });
-      }
-    }
-  }
-
-  // 3. Streaming 1M and 10M
+  // 2. Streaming 1M and 10M
   for (const row of [...s1m, ...s10m]) {
     const fullPath = path.join(DATASETS_DIR, row.file);
     const size = fs.existsSync(fullPath) ? fs.statSync(fullPath).size : 0;
-    outRows.push({
+    pushUnique({
       runtime: mitataPayload.runtime,
       dataset: row.file,
       size_bytes: size,
       operation: "stream",
-      header: true,
-      cast: false,
+      header: row.header ?? true,
+      cast: Boolean(row.cast),
       parser: LIB_KEY_TO_NAME[row.lib] ?? row.lib,
-      mb_per_sec: Number((row.mbPerSec ?? 0).toFixed(1)),
+      mib_per_sec: Number((row.mbPerSec ?? 0).toFixed(1)),
       p50_ms: Number((row.elapsedMs ?? 0).toFixed(1)),
-      peak_rss_delta_mb: row.rssDeltaMB,
+      peak_rss_delta_mib: row.rssDeltaMB,
     });
   }
 
@@ -213,6 +184,9 @@ if (rt === "bun" || rt === "node") {
   interface ChromeRow {
     dataset: string;
     sizeBytes: number;
+    operation?: "parse" | "encode";
+    header?: boolean;
+    cast?: boolean | null;
     mode: string;
     worker: boolean;
     wallMs: number;
@@ -220,25 +194,60 @@ if (rt === "bun" || rt === "node") {
     heapDeltaMB: number;
     rows: number;
   }
-  const payload = readJson<{ userAgent: string; results: ChromeRow[] }>(path.join(DATA, "chrome-bench.json"));
-  const outRows = payload.results.map((r) => {
-    const mb = r.sizeBytes / (1024 * 1024);
-    return {
-      runtime: "Chrome 158",
-      dataset: r.dataset,
-      size_bytes: r.sizeBytes,
-      operation: "parse",
-      header: true,
-      cast: false,
-      parser: r.mode,
-      worker: r.worker,
-      mb_per_sec: Number((mb / (r.wallMs / 1000)).toFixed(1)),
-      wall_ms: Number(r.wallMs.toFixed(2)),
-      max_raf_ms: Number(r.maxFrameDeltaMs.toFixed(1)),
-      peak_js_heap_delta_mb: r.heapDeltaMB,
-      rows: r.rows,
-    };
-  });
+
+  const candidateFiles = [
+    "chrome-parse-raw.json",
+    "chrome-parse-cast.json",
+    "chrome-encode.json",
+    "chrome-bench.json",
+  ]
+    .map((f) => path.join(DATA, f))
+    .filter((p) => fs.existsSync(p));
+
+  if (candidateFiles.length === 0) {
+    throw new Error(`No Chrome benchmark JSON files found in ${DATA}`);
+  }
+
+  const outRows: Array<Record<string, unknown>> = [];
+  const seenKeys = new Set<string>();
+  let chromeLabel = "Chrome 158";
+
+  for (const filePath of candidateFiles) {
+    const payload = readJson<{ userAgent: string; results: ChromeRow[] }>(filePath);
+    const verMatch = payload.userAgent.match(/Chrome\/(\d+)/);
+    if (verMatch?.[1]) chromeLabel = `Chrome ${verMatch[1]}`;
+
+    const inferredEncode = path.basename(filePath).includes("encode");
+    const inferredCast = path.basename(filePath).includes("cast");
+
+    for (const r of payload.results) {
+      const mb = r.sizeBytes / (1024 * 1024);
+      const operation = r.operation ?? (inferredEncode ? "encode" : "parse");
+      const header = r.header ?? true;
+      const cast =
+        operation === "encode" ? "" : r.cast !== undefined && r.cast !== null ? r.cast : inferredCast;
+      const key = [r.dataset, operation, header, cast, r.mode].join("|");
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      outRows.push({
+        runtime: chromeLabel,
+        dataset: r.dataset,
+        size_bytes: r.sizeBytes,
+        operation,
+        header,
+        cast,
+        parser: r.mode,
+        worker: r.worker,
+        mib_per_sec: Number((mb / (r.wallMs / 1000)).toFixed(1)),
+        wall_ms: Number(r.wallMs.toFixed(2)),
+        max_raf_ms: Number(r.maxFrameDeltaMs.toFixed(1)),
+        peak_js_heap_delta_mib: r.heapDeltaMB,
+        rows: r.rows,
+      });
+    }
+  }
+
   const csvOut = CSV.stringify(outRows, { header: true, newline: "\n" });
   const outPath = path.join(BENCH_DIR, "chrome.csv");
   fs.writeFileSync(outPath, csvOut + "\n", "utf8");

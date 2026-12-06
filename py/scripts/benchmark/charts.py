@@ -69,9 +69,10 @@ def _place_labels(
 ) -> list[tuple[Point, float, float, str, float]]:
     placed: list[tuple[Point, float, float, str, float]] = []
     used_boxes: list[Box] = []
-    # Reserve point markers so labels never sit on dots
+    # Reserve point markers (with wider clearance for supacsv diamond halo).
     for p in pts:
-        used_boxes.append(Box(p.px - 6, p.py - 6, p.px + 6, p.py + 6))
+        r = 10.0 if p.lib.startswith("supacsv") else 6.0
+        used_boxes.append(Box(p.px - r, p.py - r, p.px + r, p.py + r))
 
     # Place supacsv first so it gets prime label real estate
     order = sorted(
@@ -97,6 +98,12 @@ def _place_labels(
         (-22, 22, "end"),
         (0, -24, "middle"),
         (0, 30, "middle"),
+        (36, -24, "start"),
+        (36, -8, "start"),
+        (36, 8, "start"),
+        (36, 24, "start"),
+        (56, -24, "start"),
+        (56, 24, "start"),
     ]
 
     for p in order:
@@ -216,13 +223,13 @@ def _render_panel(
     out.append(
         f'<text x="{plot_x + plot_w / 2:.1f}" y="{plot_y + plot_h + 31:.1f}" '
         f'text-anchor="middle" font-size="10" fill="#64748B">'
-        f"Speed (MB/s · faster →)</text>"
+        f"Speed (MiB/s · faster →)</text>"
     )
     out.append(
         f'<text x="{plot_x - 44:.1f}" y="{plot_y + plot_h / 2:.1f}" '
         f'text-anchor="middle" transform="rotate(-90 {plot_x - 44:.1f} '
         f'{plot_y + plot_h / 2:.1f})" font-size="10" fill="#64748B">'
-        f"Peak RSS Δ (MB) · leaner →</text>"
+        f"Peak RSS Δ (MiB) · leaner →</text>"
     )
 
     for p in pts:
@@ -349,43 +356,45 @@ def main() -> None:
     with CSV_PATH.open("r", encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
             key = (row["mode"], row["dataset"])
+            speed_val = row.get("mib_per_s") or row["mb_per_s"]
+            rss_val = row.get("peak_rss_delta_mib") or row["peak_rss_delta_mb"]
             by_key.setdefault(key, []).append(
                 Point(
                     lib=row["library"],
-                    mb_s=float(row["mb_per_s"]),
-                    rss_mb=float(row["peak_rss_delta_mb"]),
+                    mb_s=float(speed_val),
+                    rss_mb=float(rss_val),
                 )
             )
 
     parse_panels = [
         (
-            "diamonds.csv (reader)",
-            "2.8 MB · 53,940 rows · list[list[str]]",
-            by_key[("reader", "diamonds.csv")],
-        ),
-        (
             "airports.csv (reader)",
-            "13.2 MB · 85k rows · quoted strings",
+            "12.2 MiB · 86,483 rows · list[list[str]]",
             by_key[("reader", "airports.csv")],
         ),
         (
-            "diamonds.csv (DictReader)",
-            "2.8 MB · 53,940 rows · list[dict]",
-            by_key[("dict_reader", "diamonds.csv")],
+            "i18n-catalog-utf8.csv (reader)",
+            '15.9 MiB · 50k rows · 73% non-ASCII + 100k ""',
+            by_key[("reader", "i18n-catalog-utf8.csv")],
         ),
         (
-            "customers-100000.csv (DictReader)",
-            "17.3 MB · 100k rows · list[dict]",
-            by_key[("dict_reader", "customers-100000.csv")],
+            "crm-multiline-crlf.csv (DictReader)",
+            "14.9 MiB · 25k rows · BOM + CRLF + multiline",
+            by_key[("dict_reader", "crm-multiline-crlf.csv")],
         ),
         (
-            "customers-1000000.csv (stream reader)",
-            "173 MB · 1M rows · constant-memory iterator",
+            "telemetry-wide-120cols.csv (DictReader)",
+            "17.8 MiB · 20k rows × 120 cols · list[dict]",
+            by_key[("dict_reader", "telemetry-wide-120cols.csv")],
+        ),
+        (
+            "customers-1M.csv (stream reader)",
+            "165 MiB · 1M rows (10× scaled) · constant-memory",
             by_key[("stream_reader", "customers-1000000.csv")],
         ),
         (
-            "customers-1000000.csv (stream DictReader)",
-            "173 MB · 1M rows · constant-memory dicts",
+            "customers-1M.csv (stream DictReader)",
+            "165 MiB · 1M rows (10× scaled) · constant-memory",
             by_key[("stream_dict", "customers-1000000.csv")],
         ),
     ]
@@ -399,24 +408,34 @@ def main() -> None:
 
     encode_panels = [
         (
-            "diamonds.csv (writer)",
-            "2.8 MB · 53,940 rows · writerows()",
-            by_key[("write_rows", "diamonds.csv")],
+            "airports.csv (writer)",
+            "12.2 MiB · 86,483 rows · writerows()",
+            by_key[("write_rows", "airports.csv")],
         ),
         (
-            "customers-100000.csv (writer)",
-            "17.3 MB · 100k rows · writerows()",
-            by_key[("write_rows", "customers-100000.csv")],
+            "i18n-catalog-utf8.csv (writer)",
+            "15.9 MiB · 50k rows · UTF-8 writerows()",
+            by_key[("write_rows", "i18n-catalog-utf8.csv")],
         ),
         (
-            "diamonds.csv (DictWriter)",
-            "2.8 MB · 53,940 rows · DictWriter.writerows()",
-            by_key[("write_dicts", "diamonds.csv")],
+            "crm-multiline-crlf.csv (DictWriter)",
+            "14.9 MiB · 25k rows · BOM + CRLF + multiline",
+            by_key[("write_dicts", "crm-multiline-crlf.csv")],
         ),
         (
-            "customers-100000.csv (DictWriter)",
-            "17.3 MB · 100k rows · DictWriter.writerows()",
-            by_key[("write_dicts", "customers-100000.csv")],
+            "iot-numeric-dense.csv (writer)",
+            "18.5 MiB · 200k rows · real int/float rows",
+            by_key[("write_rows", "iot-numeric-dense.csv")],
+        ),
+        (
+            "customers-1M.csv (writer)",
+            "165 MiB · 1M rows (10× scaled) · writerows()",
+            by_key[("write_rows", "customers-1000000.csv")],
+        ),
+        (
+            "customers-1M.csv (DictWriter)",
+            "165 MiB · 1M rows (10× scaled) · DictWriter.writerows()",
+            by_key[("write_dicts", "customers-1000000.csv")],
         ),
     ]
     _render_svg(

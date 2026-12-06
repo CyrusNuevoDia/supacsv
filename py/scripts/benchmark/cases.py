@@ -10,39 +10,65 @@ from typing import Any
 
 BENCH_SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_SCRIPTS_DIR.parents[2]
-DATASETS_DIR = REPO_ROOT / "ts" / "scripts" / "datasets"
+DATASETS_DIR = REPO_ROOT / "datasets"
 OUT_CSV = REPO_ROOT / "py" / "benchmarks" / "cpython.csv"
 ASSETS_DIR = REPO_ROOT / "assets"
 
 SUITE: list[tuple[str, str, list[str]]] = [
-    ("reader", "diamonds.csv", ["supacsv", "stdlib csv", "polars", "pandas"]),
     ("reader", "airports.csv", ["supacsv", "stdlib csv", "polars", "pandas"]),
-    ("dict_reader", "diamonds.csv", ["supacsv", "stdlib csv", "polars", "pandas"]),
     (
-        "dict_reader",
-        "customers-100000.csv",
+        "reader",
+        "i18n-catalog-utf8.csv",
         ["supacsv", "stdlib csv", "polars", "pandas"],
     ),
-    ("stream_reader", "customers-1000000.csv", ["supacsv", "stdlib csv", "pandas"]),
-    ("stream_dict", "customers-1000000.csv", ["supacsv", "stdlib csv", "pandas"]),
+    (
+        "dict_reader",
+        "crm-multiline-crlf.csv",
+        ["supacsv", "stdlib csv", "polars", "pandas"],
+    ),
+    (
+        "dict_reader",
+        "telemetry-wide-120cols.csv",
+        ["supacsv", "stdlib csv", "polars", "pandas"],
+    ),
+    (
+        "stream_reader",
+        "customers-1000000.csv",
+        ["supacsv", "stdlib csv", "polars", "pandas"],
+    ),
+    (
+        "stream_dict",
+        "customers-1000000.csv",
+        ["supacsv", "stdlib csv", "polars", "pandas"],
+    ),
     (
         "write_rows",
-        "diamonds.csv",
+        "airports.csv",
         ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
     ),
     (
         "write_rows",
-        "customers-100000.csv",
+        "i18n-catalog-utf8.csv",
         ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
     ),
     (
         "write_dicts",
-        "diamonds.csv",
+        "crm-multiline-crlf.csv",
+        ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
+    ),
+    (
+        "write_rows",
+        "iot-numeric-dense.csv",
+        ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
+    ),
+    (
+        "write_rows",
+        "customers-1000000.csv",
         ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
     ),
     (
         "write_dicts",
-        "customers-100000.csv",
+        "customers-1000000.csv",
         ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
     ),
 ]
@@ -90,7 +116,7 @@ def warmup_tiny(lib: str) -> None:
     tiny_bytes = tiny.encode("utf-8")
 
     if lib == "supacsv":
-        import supacsv as scsv
+        from supacsv import csv as scsv
 
         list(scsv.reader(io.StringIO(tiny)))
     elif lib == "stdlib csv":
@@ -111,17 +137,34 @@ def warmup_tiny(lib: str) -> None:
         raise ValueError(f"Unknown lib: {lib}")
 
 
+def _parse_numeric_cell(cell: str) -> int | float:
+    return float(cell) if ("." in cell or "e" in cell or "E" in cell) else int(cell)
+
+
+def _text_encoding(dataset: str) -> str:
+    return "utf-8-sig" if dataset == "crm-multiline-crlf.csv" else "utf-8"
+
+
 def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], int]]:
     """Preload any write inputs and return (size_bytes, run_once)."""
     path = DATASETS_DIR / dataset
     size_bytes = path.stat().st_size
+    enc = _text_encoding(dataset)
 
     write_payload: Any = None
     fieldnames: list[str] = []
     if mode == "write_rows":
         if lib in ("supacsv", "stdlib csv"):
-            with path.open("r", encoding="utf-8", newline="") as f:
-                write_payload = list(stdlib_csv.reader(f))
+            with path.open("r", encoding=enc, newline="") as f:
+                r = stdlib_csv.reader(f)
+                if dataset == "iot-numeric-dense.csv":
+                    header = next(r)
+                    write_payload = [
+                        header,
+                        *([_parse_numeric_cell(c) for c in row] for row in r),
+                    ]
+                else:
+                    write_payload = list(r)
         elif lib == "polars":
             import polars as pl
 
@@ -129,14 +172,17 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
         elif lib == "pyarrow":
             import pyarrow.csv as pa_csv
 
-            write_payload = pa_csv.read_csv(path)
+            write_payload = pa_csv.read_csv(
+                path,
+                parse_options=pa_csv.ParseOptions(newlines_in_values=True),
+            )
         elif lib == "pandas":
             import pandas as pd
 
             write_payload = pd.read_csv(path)
     elif mode == "write_dicts":
         if lib in ("supacsv", "stdlib csv"):
-            with path.open("r", encoding="utf-8", newline="") as f:
+            with path.open("r", encoding=enc, newline="") as f:
                 dr = stdlib_csv.DictReader(f)
                 fieldnames = list(dr.fieldnames or [])
                 write_payload = list(dr)
@@ -147,7 +193,10 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
         elif lib == "pyarrow":
             import pyarrow.csv as pa_csv
 
-            write_payload = pa_csv.read_csv(path)
+            write_payload = pa_csv.read_csv(
+                path,
+                parse_options=pa_csv.ParseOptions(newlines_in_values=True),
+            )
         elif lib == "pandas":
             import pandas as pd
 
@@ -155,17 +204,17 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     if mode == "reader":
         if lib == "supacsv":
-            import supacsv as scsv
+            from supacsv import csv as scsv
 
             def run_once() -> int:
-                with path.open("r", encoding="utf-8", newline="") as f:
+                with path.open("r", encoding=enc, newline="") as f:
                     return len(list(scsv.reader(f)))
 
             return size_bytes, run_once
         if lib == "stdlib csv":
 
             def run_once() -> int:
-                with path.open("r", encoding="utf-8", newline="") as f:
+                with path.open("r", encoding=enc, newline="") as f:
                     return len(list(stdlib_csv.reader(f)))
 
             return size_bytes, run_once
@@ -186,17 +235,17 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "dict_reader":
         if lib == "supacsv":
-            import supacsv as scsv
+            from supacsv import csv as scsv
 
             def run_once() -> int:
-                with path.open("r", encoding="utf-8", newline="") as f:
+                with path.open("r", encoding=enc, newline="") as f:
                     return len(list(scsv.DictReader(f)))
 
             return size_bytes, run_once
         if lib == "stdlib csv":
 
             def run_once() -> int:
-                with path.open("r", encoding="utf-8", newline="") as f:
+                with path.open("r", encoding=enc, newline="") as f:
                     return len(list(stdlib_csv.DictReader(f)))
 
             return size_bytes, run_once
@@ -217,18 +266,30 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "stream_reader":
         if lib == "supacsv":
-            import supacsv as scsv
+            from supacsv import csv as scsv
 
             def run_once() -> int:
-                with path.open("r", encoding="utf-8", newline="") as f:
+                with path.open("r", encoding=enc, newline="") as f:
                     return sum(1 for _ in scsv.reader(f))
 
             return size_bytes, run_once
         if lib == "stdlib csv":
 
             def run_once() -> int:
-                with path.open("r", encoding="utf-8", newline="") as f:
+                with path.open("r", encoding=enc, newline="") as f:
                     return sum(1 for _ in stdlib_csv.reader(f))
+
+            return size_bytes, run_once
+        if lib == "polars":
+            import polars as pl
+
+            def run_once() -> int:
+                total = 0
+                for df in pl.scan_csv(path, has_header=False).collect_batches(
+                    chunk_size=50_000
+                ):
+                    total += len(df.rows())
+                return total
 
             return size_bytes, run_once
         if lib == "pandas":
@@ -236,26 +297,36 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
             def run_once() -> int:
                 total = 0
-                for chunk in pd.read_csv(path, chunksize=50_000):
-                    total += len(chunk)
+                for chunk in pd.read_csv(path, header=None, chunksize=50_000):
+                    total += len(chunk.values.tolist())
                 return total
 
             return size_bytes, run_once
 
     elif mode == "stream_dict":
         if lib == "supacsv":
-            import supacsv as scsv
+            from supacsv import csv as scsv
 
             def run_once() -> int:
-                with path.open("r", encoding="utf-8", newline="") as f:
+                with path.open("r", encoding=enc, newline="") as f:
                     return sum(1 for _ in scsv.DictReader(f))
 
             return size_bytes, run_once
         if lib == "stdlib csv":
 
             def run_once() -> int:
-                with path.open("r", encoding="utf-8", newline="") as f:
+                with path.open("r", encoding=enc, newline="") as f:
                     return sum(1 for _ in stdlib_csv.DictReader(f))
+
+            return size_bytes, run_once
+        if lib == "polars":
+            import polars as pl
+
+            def run_once() -> int:
+                total = 0
+                for df in pl.scan_csv(path).collect_batches(chunk_size=50_000):
+                    total += len(df.to_dicts())
+                return total
 
             return size_bytes, run_once
         if lib == "pandas":
@@ -271,7 +342,7 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "write_rows":
         if lib == "supacsv":
-            import supacsv as scsv
+            from supacsv import csv as scsv
 
             def run_once() -> int:
                 buf = io.StringIO()
@@ -312,7 +383,7 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "write_dicts":
         if lib == "supacsv":
-            import supacsv as scsv
+            from supacsv import csv as scsv
 
             def run_once() -> int:
                 buf = io.StringIO()
