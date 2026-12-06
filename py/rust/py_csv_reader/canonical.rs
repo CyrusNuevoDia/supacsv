@@ -11,7 +11,20 @@ use super::{CodeUnit, CsvReader, Record};
     target_feature = "neon",
     target_endian = "little"
 ))]
-use crate::core::scanner::pack_byte_mask;
+#[inline]
+fn pack_byte_mask(matches: [std::arch::aarch64::uint8x16_t; 4]) -> u64 {
+    use std::arch::aarch64::*;
+    unsafe {
+        let weights = vld1q_u8([1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128].as_ptr());
+        let [a, b, c, d] = matches.map(|m| vandq_u8(m, weights));
+        let pairs = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(c, d));
+        vget_lane_u64::<0>(vreinterpret_u64_u8(vpadd_u8(
+            vget_low_u8(pairs),
+            vget_high_u8(pairs),
+        )))
+    }
+}
+
 use crate::py_csv_dict::{DictOwner, RegularDictRow, map_fields};
 use crate::py_util::OwnedPyVec;
 

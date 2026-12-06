@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import ast
+import csv as stdlib_csv
 import re
 from pathlib import Path
 
-from supacsv.types import AsyncRowStream
+import supacsv
 
 PY_ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,13 +48,7 @@ def test_python_310_ast_syntax_and_stdlib_compatibility() -> None:
                                 assert alias.name not in forbidden_typing_attrs
 
 
-def test_async_row_stream_subclass_inherits_iterator_identity() -> None:
-    class Rows(AsyncRowStream[int]):
-        async def __anext__(self) -> int:
-            raise StopAsyncIteration
-
-        async def aclose(self) -> None:
-            pass
-
-    rows = Rows()
-    assert aiter(rows) is rows
+def test_top_level_dropin_exports_match_stdlib_csv() -> None:
+    for name in stdlib_csv.__all__:
+        assert hasattr(supacsv, name), f"supacsv missing top-level export {name}"
+        assert hasattr(supacsv.csv, name), f"supacsv.csv missing export {name}"

@@ -14,7 +14,7 @@ use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::sync::critical_section::with_critical_section;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
-use crate::core::encode::write_quoted_bytes;
+use crate::py_writer::ascii::write_quoted_bytes;
 
 // Only encoded text escapes the borrow. A nested encode gets an independent
 // buffer and exceptionally wide records never pin thread-local storage.
@@ -181,7 +181,8 @@ fn append_python_float(
                 .slots
                 .resize(FLOAT_CACHE_SIZE, CachedFloatSpelling::default());
         }
-        let index = crate::core::float_slot::<FLOAT_CACHE_SIZE>(bits);
+        let index = (bits.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            >> (64 - FLOAT_CACHE_SIZE.trailing_zeros())) as usize;
         let slot = &mut cache.slots[index];
         if slot.length != 0 && slot.bits == bits {
             cache.misses = 0;

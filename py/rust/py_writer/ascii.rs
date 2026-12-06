@@ -193,7 +193,7 @@ pub(super) fn append_field(record: &mut Vec<u8>, field: &[u8], delimiter: u8, si
             }
         }
     }
-    crate::core::encode::write_quoted_bytes(record, field);
+    write_quoted_bytes(record, field);
 }
 
 // The caller provides space for two quotes and two bytes per source byte.
@@ -313,6 +313,111 @@ unsafe fn copy_plain(dst: *mut u8, field: &[u8], delimiter: u8) -> bool {
     }
     unsafe {
         std::ptr::copy_nonoverlapping(field.as_ptr(), dst, field.len());
+    }
+    true
+}
+
+/// Write a CSV string field enclosed in double quotes, doubling any internal `"` using `memchr` SIMD.
+#[inline]
+pub(crate) fn write_quoted_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    if bytes.len() < 16 {
+        let copied = match bytes.len() {
+            4..=7 => write_quote_free_words::<4>(out, bytes),
+            8..=15 => write_quote_free_words::<8>(out, bytes),
+            _ => false,
+        };
+        if copied {
+            return;
+        }
+        out.reserve(2 + 2 * bytes.len());
+        let start = out.len();
+        unsafe {
+            let dst = out.as_mut_ptr().add(start);
+            dst.write(b'"');
+            let mut used = 1;
+            for &byte in bytes {
+                dst.add(used).write(byte);
+                used += 1;
+                if byte == b'"' {
+                    dst.add(used).write(byte);
+                    used += 1;
+                }
+            }
+            dst.add(used).write(b'"');
+            out.set_len(start + used + 1);
+        }
+        return;
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    if bytes.len() <= 32 && write_short_unescaped(out, bytes) {
+        return;
+    }
+    out.push(b'"');
+    let mut start = 0usize;
+    while let Some(rel) = memchr::memchr(b'"', &bytes[start..]) {
+        let q = start + rel;
+        out.extend_from_slice(&bytes[start..q + 1]);
+        out.push(b'"');
+        start = q + 1;
+    }
+    out.extend_from_slice(&bytes[start..]);
+    out.push(b'"');
+}
+
+#[inline]
+fn write_quote_free_words<const N: usize>(out: &mut Vec<u8>, bytes: &[u8]) -> bool {
+    let last = bytes.len() - N;
+    let mut first_word = [0u8; 8];
+    let mut last_word = [0u8; 8];
+    first_word[..N].copy_from_slice(&bytes[..N]);
+    last_word[..N].copy_from_slice(&bytes[last..]);
+    let has_quote = |word| {
+        let x = u64::from_ne_bytes(word) ^ u64::from_ne_bytes([b'"'; 8]);
+        x.wrapping_sub(0x0101010101010101) & !x & 0x8080808080808080 != 0
+    };
+    if has_quote(first_word) || has_quote(last_word) {
+        return false;
+    }
+
+    let start = out.len();
+    out.reserve(bytes.len() + 2);
+    unsafe {
+        let dst = out.as_mut_ptr().add(start);
+        dst.write(b'"');
+        std::ptr::copy_nonoverlapping(first_word.as_ptr(), dst.add(1), N);
+        std::ptr::copy_nonoverlapping(last_word.as_ptr(), dst.add(1 + last), N);
+        dst.add(bytes.len() + 1).write(b'"');
+        out.set_len(start + bytes.len() + 2);
+    }
+    true
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[inline]
+fn write_short_unescaped(out: &mut Vec<u8>, bytes: &[u8]) -> bool {
+    use std::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vorrq_u8, vst1q_u8};
+
+    debug_assert!((16..=32).contains(&bytes.len()));
+    unsafe {
+        let last = bytes.len() - 16;
+        let first_block = vld1q_u8(bytes.as_ptr());
+        let last_block = vld1q_u8(bytes.as_ptr().add(last));
+        let quotes = vdupq_n_u8(b'"');
+        if vmaxvq_u8(vorrq_u8(
+            vceqq_u8(first_block, quotes),
+            vceqq_u8(last_block, quotes),
+        )) != 0
+        {
+            return false;
+        }
+        out.reserve(bytes.len() + 2);
+        let start = out.len();
+        let dst = out.as_mut_ptr().add(start);
+        dst.write(b'"');
+        vst1q_u8(dst.add(1), first_block);
+        vst1q_u8(dst.add(1 + last), last_block);
+        dst.add(1 + bytes.len()).write(b'"');
+        out.set_len(start + bytes.len() + 2);
     }
     true
 }
