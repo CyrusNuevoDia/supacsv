@@ -9,7 +9,7 @@ import pytest
 
 from supacsv import parse, stream
 
-DATASETS_DIR = Path("/Volumes/Code/CyrusNuevoDia/csv.js/scripts/datasets")
+DATASETS_DIR = Path(__file__).resolve().parents[2] / "ts" / "scripts" / "datasets"
 
 PARITY_DATASETS = [
     ("iris.csv", ","),

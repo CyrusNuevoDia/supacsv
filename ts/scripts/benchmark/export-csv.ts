@@ -10,7 +10,7 @@ import Papa from "papaparse";
 import type * as CSVType from "../../src/index";
 
 const benchDir = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(benchDir, "..", "..");
+const ROOT = path.resolve(benchDir, "..", "..", "..");
 const DATASETS_DIR = path.join(benchDir, "..", "datasets");
 const BENCH_DIR = path.join(ROOT, "benchmarks");
 fs.mkdirSync(BENCH_DIR, { recursive: true });

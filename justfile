@@ -3,20 +3,24 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
   @just --list
 
+[working-directory("ts")]
+ts *args:
+  bun {{args}}
+
 [working-directory("py")]
 py *args:
   uv {{args}}
 
 build:
-  bun run build
+  just ts run build
 
 build-py:
   uv --directory py build
 
 check:
-  bunx tsc --noEmit
-  bun run build
-  bun test
+  just ts x tsc --noEmit
+  just ts run build
+  just ts test
 
 check-py:
   just py sync --reinstall-package supacsv
@@ -39,7 +43,7 @@ lint lang="*":
   #!/usr/bin/env bash
   set -euo pipefail
   if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "ts" ]; then
-    bunx tsc --noEmit
+    just ts x tsc --noEmit
   fi
   if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "py" ]; then
     just py run ruff check src tests
@@ -53,7 +57,7 @@ test lang="*":
   #!/usr/bin/env bash
   set -euo pipefail
   if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "ts" ]; then
-    bun test
+    just ts test
   fi
   if [ "{{lang}}" = "*" ] || [ "{{lang}}" = "py" ]; then
     PYO3_PYTHON="$PWD/py/.venv/bin/python" cargo test --manifest-path py/Cargo.toml
@@ -63,6 +67,7 @@ test lang="*":
 benchmark runtime="all" *args="":
   #!/usr/bin/env bash
   set -euo pipefail
+  cd ts
   bun run scripts/benchmark/datasets.ts
   bun run build >/dev/null
 

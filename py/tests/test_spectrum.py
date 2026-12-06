@@ -7,7 +7,9 @@ import pytest
 
 from supacsv import parse, stream
 
-SPECTRUM_DIR = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "spectrum"
+SPECTRUM_DIR = (
+    Path(__file__).resolve().parents[2] / "ts" / "tests" / "fixtures" / "spectrum"
+)
 SPECTRUM_CASES = [
     "comma_in_quotes",
     "empty",

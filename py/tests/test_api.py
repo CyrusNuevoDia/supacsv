@@ -15,7 +15,9 @@ from supacsv import parse, stream, stringify
 from supacsv.bytes import bytes as subpath_bytes
 from supacsv.parse import detect_delimiter, detect_newline, parse_bytes, parse_str
 
-FIXTURES_DIR = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "historical"
+FIXTURES_DIR = (
+    Path(__file__).resolve().parents[2] / "ts" / "tests" / "fixtures" / "historical"
+)
 
 
 def load_historical(name: str) -> tuple[str, Any]:

@@ -42,7 +42,7 @@ interface PanelSpec {
 const args = process.argv.slice(2);
 const dataDirIdx = args.indexOf("--data-dir");
 const dataDir = dataDirIdx !== -1 && args[dataDirIdx + 1] ? args[dataDirIdx + 1]! : "/tmp";
-const outDir = path.resolve(import.meta.dir, "..", "..", "assets");
+const outDir = path.resolve(import.meta.dir, "..", "..", "..", "assets");
 fs.mkdirSync(outDir, { recursive: true });
 
 function readJson<T>(filePath: string): T {
@@ -835,7 +835,7 @@ function generateEncodeForChrome(chromeEncodeJsonPath: string): void {
 }
 
 function loadBenchmarkCsv(fileName: string): Record<string, any>[] {
-  const csvPath = path.resolve(import.meta.dir, "..", "..", "benchmarks", fileName);
+  const csvPath = path.resolve(import.meta.dir, "..", "..", "..", "benchmarks", fileName);
   return CSV.parse(fs.readFileSync(csvPath, "utf8"), { header: true, cast: true }) as Record<string, any>[];
 }
 
