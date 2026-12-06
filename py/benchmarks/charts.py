@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 
 BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parents[1]
-CSV_PATH = BENCH_DIR / "python.csv"
+CSV_PATH = BENCH_DIR / "cpython.csv"
 ASSETS_DIR = REPO_ROOT / "assets"
 
 
@@ -390,7 +390,7 @@ def main() -> None:
         "Apple M3 Max (arm64) · Median throughput · Peak RSS Δ from isolated subprocesses",
         parse_panels,
         cols=2,
-        out_path=ASSETS_DIR / "speed-vs-ram-python.svg",
+        out_path=ASSETS_DIR / "speed-vs-ram-cpython.svg",
     )
 
     encode_panels = [
@@ -410,7 +410,7 @@ def main() -> None:
         "Apple M3 Max (arm64) · Median throughput · Peak RSS Δ from isolated subprocesses",
         encode_panels,
         cols=2,
-        out_path=ASSETS_DIR / "encode-speed-vs-ram-python.svg",
+        out_path=ASSETS_DIR / "encode-speed-vs-ram-cpython.svg",
     )
 
 

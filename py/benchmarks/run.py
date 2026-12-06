@@ -27,7 +27,7 @@ from typing import Any
 BENCH_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_DIR.parents[1]
 DATASETS_DIR = REPO_ROOT / "ts" / "scripts" / "datasets"
-OUT_CSV = BENCH_DIR / "python.csv"
+OUT_CSV = BENCH_DIR / "cpython.csv"
 
 
 def _rss_mb() -> float:

@@ -21,9 +21,9 @@ Throughput and peak memory (RSS Δ) on Apple M3 Max (`arm64`, Python `3.14.10`):
 
 ## Charts
 
-![](../../assets/speed-vs-ram-python.svg)
+![](../../assets/speed-vs-ram-cpython.svg)
 
-![](../../assets/encode-speed-vs-ram-python.svg)
+![](../../assets/encode-speed-vs-ram-cpython.svg)
 
 ## Methodology
 
@@ -44,4 +44,4 @@ uv run python benchmarks/charts.py
 
 Full raw results are published right in this directory:
 
-- [python.csv](python.csv) — all 39 isolated-subprocess measurements (median ms, MB/s, and Peak RSS Δ)
+- [cpython.csv](cpython.csv) — all 39 isolated-subprocess measurements (median ms, MB/s, and Peak RSS Δ)
