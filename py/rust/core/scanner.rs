@@ -44,6 +44,22 @@ pub fn scan_csv<S: RowSink>(
     cfg: ScanConfig<'_>,
     sink: &mut S,
 ) -> Result<(), S::Error> {
+    scan_csv_opts::<S, false>(data, cfg, sink)
+}
+
+pub fn scan_csv_keep_empty<S: RowSink>(
+    data: &[u8],
+    cfg: ScanConfig<'_>,
+    sink: &mut S,
+) -> Result<(), S::Error> {
+    scan_csv_opts::<S, true>(data, cfg, sink)
+}
+
+fn scan_csv_opts<S: RowSink, const KEEP_EMPTY: bool>(
+    data: &[u8],
+    cfg: ScanConfig<'_>,
+    sink: &mut S,
+) -> Result<(), S::Error> {
     if data.is_empty() {
         return Ok(());
     }
@@ -61,12 +77,12 @@ pub fn scan_csv<S: RowSink>(
         && memchr::memchr(b'"', data).is_none()
     {
         if memchr::memchr(b'\r', data).is_none() {
-            return scan_unquoted_lf(data, delim[0], sink);
+            return scan_unquoted_lf::<S, KEEP_EMPTY>(data, delim[0], sink);
         }
-        return scan_unquoted_std(data, delim[0], sink);
+        return scan_unquoted_std::<S, KEEP_EMPTY>(data, delim[0], sink);
     }
 
-    scan_general(
+    scan_general::<S, KEEP_EMPTY>(
         data,
         delim,
         nl,
@@ -78,13 +94,23 @@ pub fn scan_csv<S: RowSink>(
 }
 
 #[inline(never)]
-fn scan_unquoted_lf<S: RowSink>(data: &[u8], delim: u8, sink: &mut S) -> Result<(), S::Error> {
+fn scan_unquoted_lf<S: RowSink, const KEEP_EMPTY: bool>(
+    data: &[u8],
+    delim: u8,
+    sink: &mut S,
+) -> Result<(), S::Error> {
     let len = data.len();
     let mut pos = 0usize;
 
     while pos < len {
         if data[pos] == b'\n' {
             pos += 1;
+            if KEEP_EMPTY {
+                sink.begin_row()?;
+                if sink.end_row(0)? == Control::Stop {
+                    break;
+                }
+            }
             continue;
         }
 
@@ -145,7 +171,11 @@ fn scan_unquoted_lf<S: RowSink>(data: &[u8], delim: u8, sink: &mut S) -> Result<
 }
 
 #[inline(never)]
-fn scan_unquoted_std<S: RowSink>(data: &[u8], delim: u8, sink: &mut S) -> Result<(), S::Error> {
+fn scan_unquoted_std<S: RowSink, const KEEP_EMPTY: bool>(
+    data: &[u8],
+    delim: u8,
+    sink: &mut S,
+) -> Result<(), S::Error> {
     let len = data.len();
     let mut pos = 0usize;
 
@@ -153,6 +183,12 @@ fn scan_unquoted_std<S: RowSink>(data: &[u8], delim: u8, sink: &mut S) -> Result
         let ch = data[pos];
         if ch == b'\n' {
             pos += 1;
+            if KEEP_EMPTY {
+                sink.begin_row()?;
+                if sink.end_row(0)? == Control::Stop {
+                    break;
+                }
+            }
             continue;
         }
         if ch == b'\r' {
@@ -161,6 +197,12 @@ fn scan_unquoted_std<S: RowSink>(data: &[u8], delim: u8, sink: &mut S) -> Result
             } else {
                 1
             };
+            if KEEP_EMPTY {
+                sink.begin_row()?;
+                if sink.end_row(0)? == Control::Stop {
+                    break;
+                }
+            }
             continue;
         }
 
@@ -237,7 +279,7 @@ fn scan_unquoted_std<S: RowSink>(data: &[u8], delim: u8, sink: &mut S) -> Result
 }
 
 #[inline(never)]
-fn scan_general<S: RowSink>(
+fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
     data: &[u8],
     delim: &[u8],
     nl: &[u8],
@@ -259,6 +301,12 @@ fn scan_general<S: RowSink>(
             let ch = data[pos];
             if ch == b'\n' {
                 pos += 1;
+                if KEEP_EMPTY {
+                    sink.begin_row()?;
+                    if sink.end_row(0)? == Control::Stop {
+                        break;
+                    }
+                }
                 continue;
             }
             if ch == b'\r' {
@@ -267,10 +315,22 @@ fn scan_general<S: RowSink>(
                 } else {
                     1
                 };
+                if KEEP_EMPTY {
+                    sink.begin_row()?;
+                    if sink.end_row(0)? == Control::Stop {
+                        break;
+                    }
+                }
                 continue;
             }
         } else if data[pos..].starts_with(nl) {
             pos += nl_len;
+            if KEEP_EMPTY {
+                sink.begin_row()?;
+                if sink.end_row(0)? == Control::Stop {
+                    break;
+                }
+            }
             continue;
         }
 
@@ -496,6 +556,7 @@ pub struct StreamSplitter {
     in_quote: bool,
     at_field_start: bool,
     seen_content: bool,
+    preserve_empty: bool,
 }
 
 impl StreamSplitter {
@@ -518,7 +579,16 @@ impl StreamSplitter {
             in_quote: false,
             at_field_start: true,
             seen_content: false,
+            preserve_empty: false,
         }
+    }
+
+    pub fn with_stdlib_compat(mut self, preserve_empty: bool, strip_bom: bool) -> Self {
+        self.preserve_empty = preserve_empty;
+        if !strip_bom {
+            self.bom_checked = true;
+        }
+        self
     }
 
     #[inline]
@@ -628,7 +698,7 @@ impl StreamSplitter {
     }
 
     fn drain_complete<S: RowSink>(&mut self, eof: bool, sink: &mut S) -> Result<(), S::Error> {
-        if !self.seen_content {
+        if !self.seen_content && !self.preserve_empty {
             if is_blank_ws(&self.buf) {
                 if eof {
                     self.buf.clear();
@@ -641,7 +711,11 @@ impl StreamSplitter {
 
         if eof {
             let cfg = self.resolved_config().unwrap();
-            let res = scan_csv(&self.buf, cfg, sink);
+            let res = if self.preserve_empty {
+                scan_csv_keep_empty(&self.buf, cfg, sink)
+            } else {
+                scan_csv(&self.buf, cfg, sink)
+            };
             self.buf.clear();
             self.scan_pos = 0;
             return res;
@@ -650,7 +724,11 @@ impl StreamSplitter {
         let complete_end = self.find_complete_end();
         if complete_end > 0 {
             let cfg = self.resolved_config().unwrap();
-            scan_csv(&self.buf[..complete_end], cfg, sink)?;
+            if self.preserve_empty {
+                scan_csv_keep_empty(&self.buf[..complete_end], cfg, sink)?;
+            } else {
+                scan_csv(&self.buf[..complete_end], cfg, sink)?;
+            }
             self.buf.drain(..complete_end);
             self.scan_pos -= complete_end;
         }

@@ -583,7 +583,7 @@ fn build_stream_components(
 }
 
 #[pyfunction]
-#[pyo3(signature = (source, *, mode="auto", delimiter=None, newline=None, header=None, cast=None, columns=None, skip=0, limit=None))]
+#[pyo3(signature = (source, *, mode="auto", delimiter=None, newline=None, header=None, cast=None, columns=None, skip=0, limit=None, preserve_empty=false, strip_bom=true))]
 #[allow(clippy::too_many_arguments)]
 pub fn create_stream_reader(
     py: Python<'_>,
@@ -596,9 +596,12 @@ pub fn create_stream_reader(
     columns: Option<&Bound<'_, PyAny>>,
     skip: isize,
     limit: Option<isize>,
+    preserve_empty: bool,
+    strip_bom: bool,
 ) -> PyResult<StreamReader> {
     let (splitter, state) =
         build_stream_components(py, delimiter, newline, header, cast, columns, skip, limit)?;
+    let splitter = splitter.with_stdlib_compat(preserve_empty, strip_bom);
 
     let sync_source = match mode {
         "str" => {

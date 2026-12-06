@@ -105,6 +105,8 @@ def create_stream_reader(
     columns: Sequence[str] | None = None,
     skip: int = 0,
     limit: int | None = None,
+    preserve_empty: bool = False,
+    strip_bom: bool = True,
 ) -> StreamReader: ...
 def create_async_stream_feed(
     *,
