@@ -9,7 +9,12 @@ import { DEFAULT_DESERIALIZE, POW10_F64 } from "../parse/cast";
 import { detectCellDelimiterBytes, detectLineDelimiterBytes } from "../parse/detect";
 import { parse as coreParse } from "../parse/index";
 import { getCompiledScannerModule, WASM_CHUNK_SIZE } from "../parse/wasm-simd";
-import { extractColumnarLayout, isColumnarInput, resolveEncodeOptions } from '../stringify';
+import {
+  extractColumnarLayout,
+  isColumnarInput,
+  resolveEncodeOptions,
+  stringify as coreStringify,
+} from '../stringify';
 import type { CSVEncodeInput, CSVOptions } from "../types";
 import { BooleanColumn } from "./boolean-column";
 import { createFileSlice, parseBytesPackedColumnar, unpackWorkerGroups, StringColumn } from './string-column';
@@ -31,8 +36,13 @@ import {
 } from "./shared-f64";
 import type { SharedF64LaneResult } from "./shared-f64";
 import type {
+  EncodeDiscardRequest,
+  EncodePreparedResponse,
   EncodeSliceRequest,
   EncodeSliceResponse,
+  EncodeStringResponse,
+  EncodeWriteRequest,
+  EncodeWriteResponse,
   MergeF64Request,
   MergeF64Response,
   ParseDirectResponse,
@@ -71,7 +81,7 @@ export type {
   StringColumnChunk,
 };
 
-const MAX_DEFAULT_WORKERS = 32;
+const SHARED_F64_MAX_LANES = 32;
 const PARALLEL_MIN_BYTES = 2 * 1024 * 1024;
 const MIN_SLICE_BYTES = 128 * 1024;
 const HEAD_SAMPLE_BYTES = 64 * 1024;
@@ -80,6 +90,7 @@ const INITIAL_PROBE_BYTES = 4096;
 const BOUNDARY_PROBE_BYTES = 64 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 10_000;
 const ENCODE_PARALLEL_MIN_ROWS = 20_000;
+const ENCODE_PARALLEL_MIN_OBJECT_ROWS = 100_000;
 
 interface PoolWorker {
   worker: Worker;
@@ -120,7 +131,7 @@ function getDefaultWorkerCount(): number {
       : os.cpus().length;
   // Reserve headroom for the main thread / OS I/O and avoid efficiency-core stragglers on hybrid CPUs.
   const target = cpus >= 12 ? Math.floor((cpus * 3) / 4) : Math.max(1, cpus - 1);
-  return Math.max(1, Math.min(MAX_DEFAULT_WORKERS, target));
+  return Math.max(1, target);
 }
 
 function resolveWorkerCount(opt: ParallelParseOptions["workers"]): number {
@@ -129,7 +140,7 @@ function resolveWorkerCount(opt: ParallelParseOptions["workers"]): number {
     return getDefaultWorkerCount();
   }
   if (typeof opt === "number" && Number.isFinite(opt)) {
-    return Math.max(1, Math.min(MAX_DEFAULT_WORKERS, Math.floor(opt)));
+    return Math.max(1, Math.floor(opt));
   }
   return getDefaultWorkerCount();
 }
@@ -210,7 +221,13 @@ function getPool(count: number, workerData?: WorkerModules): Array<PoolWorker> {
 
 function dispatchWorker<T extends ThreadWorkerResponse>(
   pw: PoolWorker,
-  msg: ParseSliceRequest | ParseSharedF64Request | EncodeSliceRequest | MergeF64Request,
+  msg:
+    | ParseSliceRequest
+    | ParseSharedF64Request
+    | EncodeSliceRequest
+    | EncodeWriteRequest
+    | EncodeDiscardRequest
+    | MergeF64Request,
   transfer: Array<ArrayBuffer> = []
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -931,9 +948,9 @@ export async function parse(
     const numericColumns = cast && (sourceIndices === null || sourceIndices.length >= 2) &&
       isFirstDataRowAllNumeric(headBytes, headerInfo.dataStart, headerInfo.delimCode, headerInfo.colCount);
     const useCaller = smallAuto || (autoWorkers && numericColumns);
-    const sliceFloor = autoWorkers ? 256 * 1024 : MIN_SLICE_BYTES;
+    const sliceFloor = autoWorkers ? (bodySize < 32 * 1024 * 1024 ? 4 * 1024 * 1024 : 256 * 1024) : MIN_SLICE_BYTES;
     const effectiveWorkers = bodySize < minParallelBytes ? 1 : Math.min(
-      maxWorkers, Math.max(1, Math.floor(bodySize / sliceFloor))
+      maxWorkers, Math.max(2, Math.ceil(bodySize / sliceFloor))
     );
 
     // Inline fast path for small inputs or workers === 1
@@ -988,7 +1005,7 @@ export async function parse(
       effectiveWorkers >= 4 &&
       !numericColumns;
     const targetTasks = useWorkSteal
-      ? Math.min(32, effectiveWorkers * 2)
+      ? effectiveWorkers * 2
       : effectiveWorkers;
 
     // Compute newline-aligned byte slices and per-slice row estimates across `targetTasks`
@@ -1162,7 +1179,7 @@ export async function parse(
         sharedPackerModule !== null &&
         typeof SharedArrayBuffer !== "undefined" &&
         slices.length >= 2 &&
-        slices.length <= MAX_DEFAULT_WORKERS &&
+        slices.length <= SHARED_F64_MAX_LANES &&
         headerInfo.colCount >= 2 &&
         headerInfo.colCount <= WASM_PACK_MAX_COLS
       ) {
@@ -1172,7 +1189,7 @@ export async function parse(
         const inputBase = WASM_SHARED_INPUT_OFFSET;
         // Leave >= 16 zero bytes after inputEnd (EOF sentinel) and align outputBase to 64 B.
         const outputBase = (inputBase + totalSpanLen + 16 + 63) & ~63;
-        const estRows = Math.ceil((totalSpanLen / avgRowBytes) * 1.25) + 4096;
+        const estRows = Math.ceil((totalSpanLen / avgRowBytes) * 1.05) + 256;
         const initBytes = outputBase + outColCount * estRows * 8;
         const initPages = Math.ceil(initBytes / 65_536);
         const maxPossibleRows = Math.ceil(totalSpanLen / (2 * headerInfo.colCount)) + 4096;
@@ -1448,6 +1465,93 @@ export async function parse(
   }
 }
 
+function dispatchEncodeSlice<T extends ThreadWorkerResponse>(
+  pw: PoolWorker,
+  data: CSVEncodeInput,
+  layout: ReturnType<typeof extractColumnarLayout> | null,
+  start: number,
+  end: number,
+  includeHeader: boolean,
+  coreOpts: CSVOptions,
+  mode: { asString?: boolean; stash?: boolean }
+) {
+  const id = nextReqId++;
+  if (layout !== null) {
+    const sliceCols = new Array<Float64Array | ReadonlyArray<unknown>>(layout.columns.length);
+    const transfer: Array<ArrayBuffer> = [];
+    for (let ci = 0; ci < layout.columns.length; ci++) {
+      const col = layout.columns[ci]!;
+      if (col instanceof Float64Array) {
+        if (col.buffer instanceof SharedArrayBuffer) {
+          sliceCols[ci] = col.subarray(start, end);
+        } else {
+          const sub = col.slice(start, end);
+          sliceCols[ci] = sub;
+          transfer.push(sub.buffer);
+        }
+      } else {
+        sliceCols[ci] = col.slice(start, end);
+      }
+    }
+    return {
+      reqId: id,
+      promise: dispatchWorker<T>(
+        pw,
+        {
+          id,
+          kind: "encode-slice",
+          columns: sliceCols,
+          keys: layout.keys,
+          rowCount: end - start,
+          includeHeader,
+          options: coreOpts,
+          asString: mode.asString,
+          stash: mode.stash,
+        },
+        transfer
+      ),
+    };
+  }
+  const rowsSlice = (data as ReadonlyArray<unknown>).slice(start, end);
+  return {
+    reqId: id,
+    promise: dispatchWorker<T>(pw, {
+      id,
+      kind: "encode-slice",
+      rows: rowsSlice,
+      includeHeader,
+      options: coreOpts,
+      asString: mode.asString,
+      stash: mode.stash,
+    }),
+  };
+}
+
+function prepareEncodePlan(data: CSVEncodeInput, options?: ParallelEncodeOptions) {
+  const maxWorkers = resolveWorkerCount(options?.workers);
+  const hasFnCast = Array.isArray(options?.cast);
+  if (maxWorkers <= 1 || hasFnCast) {return null;}
+
+  const isCol = isColumnarInput(data);
+  const resolved = resolveEncodeOptions(data, options);
+  const layout = isCol ? extractColumnarLayout(data, resolved.header) : null;
+  const totalRows = layout !== null ? layout.rowCount : Array.isArray(data) ? data.length : 0;
+  const minRows = layout !== null ? ENCODE_PARALLEL_MIN_ROWS : ENCODE_PARALLEL_MIN_OBJECT_ROWS;
+  if (totalRows < minRows) {return null;}
+
+  const rowsPerWorker = layout !== null ? 10_000 : 25_000;
+  const workerCount = Math.min(maxWorkers, Math.max(1, Math.floor(totalRows / rowsPerWorker)));
+  if (workerCount <= 1) {return null;}
+
+  const coreOpts: CSVOptions = {
+    header: resolved.header,
+    cast: options?.cast,
+    delimiter: resolved.cellDelimiter,
+    newline: resolved.lineDelimiter,
+  };
+  return { resolved, layout, totalRows, workerCount, coreOpts };
+}
+
 /**
  * Encodes tabular or columnar data to UTF-8 `Uint8Array` chunks in parallel across worker threads.
  */
@@ -1456,39 +1560,17 @@ async function* streamBytes(
   options?: ParallelEncodeOptions
 ): AsyncIterableIterator<Uint8Array> {
   throwIfAborted(options?.signal);
-  const maxWorkers = resolveWorkerCount(options?.workers);
-  const hasFnCast = Array.isArray(options?.cast);
-
-  if (maxWorkers <= 1 || hasFnCast) {
+  const plan = prepareEncodePlan(data, options);
+  if (plan === null) {
     const out = coreBytes(data, options);
     if (out.byteLength > 0) {yield out;}
     return;
   }
 
-  const isCol = isColumnarInput(data);
-  const totalRows = isCol
-    ? extractColumnarLayout(data, resolveEncodeOptions(data, options).header).rowCount
-    : Array.isArray(data)
-      ? data.length
-      : 0;
-
-  if (totalRows < ENCODE_PARALLEL_MIN_ROWS) {
-    const out = coreBytes(data, options);
-    if (out.byteLength > 0) {yield out;}
-    return;
-  }
-
-  const resolved = resolveEncodeOptions(data, options);
-  const workerCount = Math.min(maxWorkers, Math.max(1, Math.floor(totalRows / 10_000)));
+  const { resolved, layout, totalRows, workerCount, coreOpts } = plan;
   const workers = getPool(workerCount);
   const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const nlBytes = new TextEncoder().encode(resolved.lineDelimiter);
-  const coreOpts: CSVOptions = {
-    header: resolved.header,
-    cast: options?.cast,
-    delimiter: resolved.cellDelimiter,
-    newline: resolved.lineDelimiter,
-  };
 
   try {
     const promises: Array<Promise<EncodeSliceResponse>> = [];
@@ -1496,48 +1578,18 @@ async function* streamBytes(
       const start = Math.floor((totalRows * w) / workerCount);
       const end = Math.floor((totalRows * (w + 1)) / workerCount);
       if (end <= start) {continue;}
-      const id = nextReqId++;
-      if (isCol) {
-        const layout = extractColumnarLayout(data, resolved.header);
-        const sliceCols = new Array<Float64Array | ReadonlyArray<unknown>>(layout.columns.length);
-        const transfer: Array<ArrayBuffer> = [];
-        for (let ci = 0; ci < layout.columns.length; ci++) {
-          const col = layout.columns[ci]!;
-          if (col instanceof Float64Array) {
-            const sub = col.slice(start, end);
-            sliceCols[ci] = sub;
-            transfer.push(sub.buffer);
-          } else {
-            sliceCols[ci] = col.slice(start, end);
-          }
-        }
-        promises.push(
-          dispatchWorker<EncodeSliceResponse>(
-            workers[w]!,
-            {
-              id,
-              kind: "encode-slice",
-              columns: sliceCols,
-              keys: layout.keys,
-              rowCount: end - start,
-              includeHeader: w === 0,
-              options: coreOpts,
-            },
-            transfer
-          )
-        );
-      } else {
-        const rowsSlice = (data as ReadonlyArray<unknown>).slice(start, end);
-        promises.push(
-          dispatchWorker<EncodeSliceResponse>(workers[w]!, {
-            id,
-            kind: "encode-slice",
-            rows: rowsSlice,
-            includeHeader: w === 0,
-            options: coreOpts,
-          })
-        );
-      }
+      promises.push(
+        dispatchEncodeSlice<EncodeSliceResponse>(
+          workers[w]!,
+          data,
+          layout,
+          start,
+          end,
+          w === 0,
+          coreOpts,
+          {}
+        ).promise
+      );
     }
 
     const parts = await Promise.all(promises);
@@ -1559,21 +1611,169 @@ export async function bytes(
   data: CSVEncodeInput,
   options?: ParallelEncodeOptions
 ): Promise<Uint8Array> {
-  const chunks: Array<Uint8Array> = [];
-  let total = 0;
-  for await (const chunk of streamBytes(data, options)) {
-    chunks.push(chunk);
-    total += chunk.byteLength;
+  throwIfAborted(options?.signal);
+  const plan = prepareEncodePlan(data, options);
+  if (plan === null) {
+    return coreBytes(data, options);
   }
-  if (chunks.length === 0) {return new Uint8Array(0);}
-  if (chunks.length === 1) {return chunks[0]!;}
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (let i = 0; i < chunks.length; i++) {
-    out.set(chunks[i]!, offset);
-    offset += chunks[i]!.byteLength;
+
+  if (typeof SharedArrayBuffer === "undefined") {
+    const chunks: Array<Uint8Array> = [];
+    let total = 0;
+    for await (const chunk of streamBytes(data, options)) {
+      chunks.push(chunk);
+      total += chunk.byteLength;
+    }
+    if (chunks.length === 0) {return new Uint8Array(0);}
+    if (chunks.length === 1) {return chunks[0]!;}
+    const out = new Uint8Array(total);
+    let offset = 0;
+    for (let i = 0; i < chunks.length; i++) {
+      out.set(chunks[i]!, offset);
+      offset += chunks[i]!.byteLength;
+    }
+    return out;
   }
-  return out;
+
+  const { resolved, layout, totalRows, workerCount, coreOpts } = plan;
+  const workers = getPool(workerCount);
+  const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const nlBytes = new TextEncoder().encode(resolved.lineDelimiter);
+
+  const tasks: Array<{
+    pw: PoolWorker;
+    reqId: number;
+    promise: Promise<EncodePreparedResponse>;
+  }> = [];
+
+  let written = false;
+  try {
+    // Phase 1: each worker encodes its slice into worker-local memory and reports byteLength.
+    for (let w = 0; w < workerCount; w++) {
+      const start = Math.floor((totalRows * w) / workerCount);
+      const end = Math.floor((totalRows * (w + 1)) / workerCount);
+      if (end <= start) {continue;}
+      const pw = workers[w]!;
+      const { reqId, promise } = dispatchEncodeSlice<EncodePreparedResponse>(
+        pw,
+        data,
+        layout,
+        start,
+        end,
+        w === 0,
+        coreOpts,
+        { stash: true }
+      );
+      tasks.push({ pw, reqId, promise });
+    }
+
+    const prepared = await Promise.all(tasks.map((t) => t.promise));
+    throwIfAborted(options?.signal);
+
+    let totalBytes = 0;
+    const offsets = new Array<number>(tasks.length);
+    for (let i = 0; i < prepared.length; i++) {
+      offsets[i] = totalBytes;
+      if (i > 0) {totalBytes += nlBytes.byteLength;}
+      totalBytes += prepared[i]!.byteLength;
+    }
+
+    if (totalBytes === 0) {
+      written = true;
+      await Promise.all(
+        tasks.map((t) =>
+          dispatchWorker<EncodeWriteResponse>(t.pw, {
+            id: nextReqId++,
+            kind: "encode-discard",
+            prepId: t.reqId,
+          })
+        )
+      );
+      return new Uint8Array(0);
+    }
+
+    // Phase 2: allocate one shared output buffer and have every worker write its disjoint slice in parallel.
+    const outSab = new SharedArrayBuffer(totalBytes);
+    written = true;
+    await Promise.all(
+      tasks.map((t, i) =>
+        dispatchWorker<EncodeWriteResponse>(t.pw, {
+          id: nextReqId++,
+          kind: "encode-write",
+          prepId: t.reqId,
+          outSab,
+          offset: offsets[i]!,
+          nlBytes: i > 0 && nlBytes.byteLength > 0 ? nlBytes : undefined,
+        })
+      )
+    );
+    throwIfAborted(options?.signal);
+    return new Uint8Array(outSab);
+  } finally {
+    if (!written && tasks.length > 0) {
+      void Promise.allSettled(
+        tasks.map((t) =>
+          t.promise.then(
+            () =>
+              dispatchWorker<EncodeWriteResponse>(t.pw, {
+                id: nextReqId++,
+                kind: "encode-discard",
+                prepId: t.reqId,
+              }),
+            () => undefined
+          )
+        )
+      );
+    }
+    scheduleIdleTeardown(idleMs);
+  }
+}
+
+/** Encodes tabular or columnar data to a CSV/TSV string using worker threads for large inputs. */
+export async function stringify(
+  data: CSVEncodeInput,
+  options?: ParallelEncodeOptions
+): Promise<string> {
+  throwIfAborted(options?.signal);
+  const plan = prepareEncodePlan(data, options);
+  if (plan === null) {
+    return coreStringify(data, options);
+  }
+
+  const { resolved, layout, totalRows, workerCount, coreOpts } = plan;
+  const workers = getPool(workerCount);
+  const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+
+  try {
+    const promises: Array<Promise<EncodeStringResponse>> = [];
+    for (let w = 0; w < workerCount; w++) {
+      const start = Math.floor((totalRows * w) / workerCount);
+      const end = Math.floor((totalRows * (w + 1)) / workerCount);
+      if (end <= start) {continue;}
+      promises.push(
+        dispatchEncodeSlice<EncodeStringResponse>(
+          workers[w]!,
+          data,
+          layout,
+          start,
+          end,
+          w === 0,
+          coreOpts,
+          { asString: true }
+        ).promise
+      );
+    }
+
+    const parts = await Promise.all(promises);
+    throwIfAborted(options?.signal);
+    const out = new Array<string>(parts.length);
+    for (let i = 0; i < parts.length; i++) {
+      out[i] = parts[i]!.text;
+    }
+    return out.join(resolved.lineDelimiter);
+  } finally {
+    scheduleIdleTeardown(idleMs);
+  }
 }
 
 export const stream = {

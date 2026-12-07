@@ -3,6 +3,7 @@ export {
   bytes,
   parse,
   stream,
+  stringify,
   StringColumn,
   terminateWorkers,
   type BooleanColumnChunk,

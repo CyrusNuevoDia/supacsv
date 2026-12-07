@@ -2,8 +2,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
-import { bytes as coreBytes, parse as coreParse } from "../src/index";
-import { BooleanColumn, bytes as parallelBytes, parse as parallelParse, stream as parallelStream, StringColumn, terminateWorkers } from '../src/parallel/threads';
+import { bytes as coreBytes, parse as coreParse, stringify as coreStringify } from "../src/index";
+import {
+  BooleanColumn,
+  bytes as parallelBytes,
+  parse as parallelParse,
+  stream as parallelStream,
+  stringify as parallelStringify,
+  StringColumn,
+  terminateWorkers,
+} from '../src/parallel/threads';
 import type { ParallelColumnarResult } from '../src/parallel/threads';
 
 function makeLargeCSV(rowCount: number): Uint8Array {
@@ -656,5 +664,41 @@ describe("supacsv/parallel/threads", () => {
     expect(Array.isArray(actRagged.d)).toBe(true);
     expect((actRagged.d as Array<unknown>)[90_000]).toBeUndefined();
     expect((actRagged.d as Array<unknown>).length).toBe((expRagged.d as Array<unknown>).length);
+  });
+
+  test("parallel stringify() and SharedArrayBuffer-backed columnar bytes() match core byte-for-byte", async () => {
+    const rowCount = 24_000;
+    const sabA = new SharedArrayBuffer(rowCount * 8);
+    const sabB = new SharedArrayBuffer(rowCount * 8);
+    const colA = new Float64Array(sabA);
+    const colB = new Float64Array(sabB);
+    const colLabel = new Array<string>(rowCount);
+    for (let i = 0; i < rowCount; i++) {
+      colA[i] = i + 1;
+      colB[i] = Number((i * 0.25).toFixed(2));
+      colLabel[i] = i % 10 === 0 ? `quoted "item", ${i}` : `item_${i}`;
+    }
+    const cols = { a: colA, b: colB, label: colLabel };
+
+    const expectedBytes = coreBytes(cols, { newline: "\n" });
+    const actualBytes = await parallelBytes(cols, { newline: "\n", workers: 4 });
+    expect(new Uint8Array(actualBytes)).toEqual(new Uint8Array(expectedBytes));
+
+    const expectedStr = coreStringify(cols, { newline: "\n" });
+    const actualStr = await parallelStringify(cols, { newline: "\n", workers: 4 });
+    expect(actualStr).toBe(expectedStr);
+
+    // Row-object input + inline small input parity
+    const rows = Array.from({ length: 22_000 }, (_, i) => ({
+      id: i,
+      name: i % 7 === 0 ? `hello, "world" ${i}` : `row_${i}`,
+      flag: i % 2 === 0,
+    }));
+    expect(await parallelStringify(rows, { newline: "\r\n", workers: 4 })).toBe(
+      coreStringify(rows, { newline: "\r\n" })
+    );
+    expect(await parallelStringify(rows.slice(0, 5), { newline: "\n" })).toBe(
+      coreStringify(rows.slice(0, 5), { newline: "\n" })
+    );
   });
 });

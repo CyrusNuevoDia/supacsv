@@ -13,10 +13,10 @@ import type { PackedGroups, PackedInputReader, PackedSliceResult } from './strin
 import { runSharedF64Lane } from "./shared-f64";
 import { getCompiledPackerModule, getCompiledSharedPackerModule } from "./wasm-packer";
 
-const UTF8_ENCODER = new TextEncoder();
 const HAS_NODE_BUFFER = typeof Buffer !== "undefined";
 const MAX_CACHED_F64_SAB_BYTES = 12 * 1024 * 1024;
 let reusableF64Sab: SharedArrayBuffer | null = null;
+const stashedEncoded = new Map<number, Uint8Array>();
 
 export interface ParseSliceRequest {
   id: number;
@@ -65,6 +65,23 @@ export interface EncodeSliceRequest {
   rowCount?: number;
   includeHeader: boolean;
   options: CSVOptions;
+  asString?: boolean;
+  stash?: boolean;
+}
+
+export interface EncodeWriteRequest {
+  id: number;
+  kind: "encode-write";
+  prepId: number;
+  outSab: SharedArrayBuffer;
+  offset: number;
+  nlBytes?: Uint8Array;
+}
+
+export interface EncodeDiscardRequest {
+  id: number;
+  kind: "encode-discard";
+  prepId: number;
 }
 
 export interface MergeF64Request {
@@ -81,6 +98,8 @@ export type ThreadWorkerRequest =
   | ParseSliceRequest
   | ParseSharedF64Request
   | EncodeSliceRequest
+  | EncodeWriteRequest
+  | EncodeDiscardRequest
   | MergeF64Request;
 
 export interface ParseSliceResponse extends PackedSliceResult {
@@ -104,6 +123,23 @@ export interface EncodeSliceResponse {
   byteLength: number;
 }
 
+export interface EncodeStringResponse {
+  id: number;
+  kind: "encode-str-ok";
+  text: string;
+}
+
+export interface EncodePreparedResponse {
+  id: number;
+  kind: "encode-prepared";
+  byteLength: number;
+}
+
+export interface EncodeWriteResponse {
+  id: number;
+  kind: "encode-write-ok";
+}
+
 export interface MergeF64Response {
   id: number;
   kind: "merge-f64-ok";
@@ -123,6 +159,9 @@ export type ThreadWorkerResponse =
   | ParseSliceResponse
   | ParseDirectResponse
   | EncodeSliceResponse
+  | EncodeStringResponse
+  | EncodePreparedResponse
+  | EncodeWriteResponse
   | MergeF64Response
   | WorkerErrorResponse;
 
@@ -328,7 +367,33 @@ if (parentPort) {
       }
 
       if (msg.kind === "encode-slice") {
-        let text = "";
+        if (msg.asString) {
+          let text = "";
+          if (msg.columns && msg.keys && msg.rowCount !== undefined) {
+            const resolved = resolveEncodeOptions(msg.columns, msg.options);
+            const session = createColumnarEncodeSession(
+              msg.columns,
+              msg.keys,
+              msg.rowCount,
+              resolved,
+              DEFAULT_SERIALIZE
+            );
+            text = session.encodeRange(0, msg.rowCount, msg.includeHeader);
+          } else if (msg.rows) {
+            const resolved = resolveEncodeOptions(msg.rows, msg.options);
+            const session = createEncodeSession(msg.rows, resolved, DEFAULT_SERIALIZE);
+            text = session.encodeRange(0, msg.rows.length, msg.includeHeader);
+          }
+          const response: EncodeStringResponse = {
+            id: msg.id,
+            kind: "encode-str-ok",
+            text,
+          };
+          parentPort!.postMessage(response);
+          return;
+        }
+
+        let encoded: Uint8Array;
         if (msg.columns && msg.keys && msg.rowCount !== undefined) {
           const resolved = resolveEncodeOptions(msg.columns, msg.options);
           const session = createColumnarEncodeSession(
@@ -338,23 +403,82 @@ if (parentPort) {
             resolved,
             DEFAULT_SERIALIZE
           );
-          text = session.encodeRange(0, msg.rowCount, msg.includeHeader);
+          encoded = session.encodeRangeBytes(0, msg.rowCount, msg.includeHeader);
         } else if (msg.rows) {
           const resolved = resolveEncodeOptions(msg.rows, msg.options);
           const session = createEncodeSession(msg.rows, resolved, DEFAULT_SERIALIZE);
-          text = session.encodeRange(0, msg.rows.length, msg.includeHeader);
+          encoded = session.encodeRangeBytes(0, msg.rows.length, msg.includeHeader);
+        } else {
+          encoded = new Uint8Array(0);
         }
 
-        const encoded = UTF8_ENCODER.encode(text);
-        const buf = encoded.buffer;
+        if (msg.stash) {
+          stashedEncoded.set(msg.id, encoded);
+          const response: EncodePreparedResponse = {
+            id: msg.id,
+            kind: "encode-prepared",
+            byteLength: encoded.byteLength,
+          };
+          parentPort!.postMessage(response);
+          return;
+        }
+
+        const owned =
+          encoded.byteOffset === 0 &&
+          encoded.byteLength === encoded.buffer.byteLength &&
+          !(encoded.buffer instanceof SharedArrayBuffer)
+            ? encoded
+            : encoded.slice();
+        const buf = owned.buffer as ArrayBuffer;
         const response: EncodeSliceResponse = {
           id: msg.id,
           kind: "encode-ok",
           buffer: buf,
-          byteOffset: encoded.byteOffset,
-          byteLength: encoded.byteLength,
+          byteOffset: owned.byteOffset,
+          byteLength: owned.byteLength,
         };
         parentPort!.postMessage(response, [buf]);
+        return;
+      }
+
+      if (msg.kind === "encode-write") {
+        const encoded = stashedEncoded.get(msg.prepId);
+        stashedEncoded.delete(msg.prepId);
+        let pos = msg.offset;
+        if (msg.nlBytes && msg.nlBytes.byteLength > 0) {
+          if (HAS_NODE_BUFFER) {
+            Buffer.from(msg.nlBytes.buffer, msg.nlBytes.byteOffset, msg.nlBytes.byteLength).copy(
+              Buffer.from(msg.outSab, pos, msg.nlBytes.byteLength)
+            );
+          } else {
+            new Uint8Array(msg.outSab, pos, msg.nlBytes.byteLength).set(msg.nlBytes);
+          }
+          pos += msg.nlBytes.byteLength;
+        }
+        if (encoded && encoded.byteLength > 0) {
+          if (HAS_NODE_BUFFER) {
+            Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength).copy(
+              Buffer.from(msg.outSab, pos, encoded.byteLength)
+            );
+          } else {
+            new Uint8Array(msg.outSab, pos, encoded.byteLength).set(encoded);
+          }
+        }
+        const response: EncodeWriteResponse = {
+          id: msg.id,
+          kind: "encode-write-ok",
+        };
+        parentPort!.postMessage(response);
+        return;
+      }
+
+      if (msg.kind === "encode-discard") {
+        stashedEncoded.delete(msg.prepId);
+        const response: EncodeWriteResponse = {
+          id: msg.id,
+          kind: "encode-write-ok",
+        };
+        parentPort!.postMessage(response);
         return;
       }
 
