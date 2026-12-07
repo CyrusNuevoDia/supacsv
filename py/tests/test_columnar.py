@@ -141,3 +141,54 @@ def test_columnar_large_categorical_and_numeric() -> None:
     assert type(cols["cat"]) is tuple and len(cols["cat"]) == 2500
     assert cols["cat"][:4] == categories
     assert cols["cat"][-1] == categories[2499 % 4]
+
+
+def test_columnar_multipartition_pool_and_fast_numeric_parity() -> None:
+    """Exercise >2 MB pool partitioning, direct array.array fill, and fast parsers."""
+    # >2 MiB payload so scan_immutable spawns multiple pool partitions.
+    n = 80_000
+    lines = ["i,f,b,s"]
+    for idx in range(n):
+        sign = "-" if idx % 7 == 0 else ""
+        # Mix ints, decimals, -0.0, leading zeros, and scientific notation.
+        if idx == 40_000:
+            f_val = "-0.0"
+        elif idx == 40_001:
+            f_val = "1.25e2"
+        elif idx == 40_002:
+            f_val = "42"
+        else:
+            f_val = f"{sign}{idx % 997}.{(idx * 13) % 1000:03d}"
+        i_val = f"{sign}00{idx}" if idx % 10_000 == 5 else f"{sign}{idx}"
+        b_val = "true" if idx % 2 == 0 else "false"
+        lines.append(f"{i_val},{f_val},{b_val},sensor_{idx % 8:02d}")
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    assert len(payload) > 2 * 1024 * 1024
+
+    cols: Any = supacsv.loads(payload, layout="columns")
+    assert isinstance(cols["i"], array.array) and cols["i"].typecode == "q"
+    assert isinstance(cols["f"], array.array) and cols["f"].typecode == "d"
+    assert len(cols["i"]) == n
+    assert len(cols["f"]) == n
+    assert len(cols["b"]) == n
+    assert len(cols["s"]) == n
+    assert cols["i"][0] == 0
+    assert cols["i"][5] == 5
+    assert cols["i"][7] == -7
+    assert cols["i"][-1] == -(n - 1) if (n - 1) % 7 == 0 else (n - 1)
+    # -0.0 normalizes to +0.0 (matching autocast_unquoted)
+    assert cols["f"][40_000] == 0.0 and str(cols["f"][40_000]) == "0.0"
+    assert cols["f"][40_001] == 125.0
+    assert cols["f"][40_002] == 42.0
+    assert cols["b"][0] is True and cols["b"][1] is False
+    assert cols["s"][0] == "sensor_00"
+
+    # Late promotion in a later partition (NaN/string in float col, BigInt in int col)
+    # must bail cleanly to the serial fallback and match row-mode autocast.
+    lines[50_000] = "99999999999999999999,NaN,true,sensor_00"
+    promoted_payload = ("\n".join(lines) + "\n").encode("utf-8")
+    promoted: Any = supacsv.loads(promoted_payload, layout="columns")
+    assert type(promoted["i"]) is tuple
+    assert promoted["i"][49_999] == 99999999999999999999
+    assert type(promoted["f"]) is tuple
+    assert promoted["f"][49_999] == "NaN"

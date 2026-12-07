@@ -93,9 +93,54 @@ pub fn scan_csv_keep_empty<S: RowSink>(
     scan_csv_opts::<S, true>(data, cfg, sink)
 }
 
+pub fn scan_csv_with_flags<S: RowSink>(
+    data: &[u8],
+    cfg: ScanConfig<'_>,
+    has_quote: bool,
+    has_cr: bool,
+    sink: &mut S,
+) -> Result<(), S::Error> {
+    scan_csv_opts_with_flags::<S, false>(data, cfg, has_quote, has_cr, sink)
+}
+
+pub fn scan_csv_keep_empty_with_flags<S: RowSink>(
+    data: &[u8],
+    cfg: ScanConfig<'_>,
+    has_quote: bool,
+    has_cr: bool,
+    sink: &mut S,
+) -> Result<(), S::Error> {
+    scan_csv_opts_with_flags::<S, true>(data, cfg, has_quote, has_cr, sink)
+}
+
 fn scan_csv_opts<S: RowSink, const KEEP_EMPTY: bool>(
     data: &[u8],
     cfg: ScanConfig<'_>,
+    sink: &mut S,
+) -> Result<(), S::Error> {
+    if data.is_empty() {
+        return Ok(());
+    }
+
+    let delim = cfg.delim;
+    let can_fast_unquoted = delim.len() == 1
+        && cfg.standard_newline
+        && delim[0] != b'"'
+        && delim[0] != b'\n'
+        && delim[0] != b'\r';
+    if can_fast_unquoted && memchr::memchr(b'"', data).is_none() {
+        let has_cr = memchr::memchr(b'\r', data).is_some();
+        return scan_csv_opts_with_flags::<S, KEEP_EMPTY>(data, cfg, false, has_cr, sink);
+    }
+
+    scan_csv_opts_with_flags::<S, KEEP_EMPTY>(data, cfg, true, true, sink)
+}
+
+fn scan_csv_opts_with_flags<S: RowSink, const KEEP_EMPTY: bool>(
+    data: &[u8],
+    cfg: ScanConfig<'_>,
+    has_quote: bool,
+    has_cr: bool,
     sink: &mut S,
 ) -> Result<(), S::Error> {
     if data.is_empty() {
@@ -113,9 +158,9 @@ fn scan_csv_opts<S: RowSink, const KEEP_EMPTY: bool>(
         && delim[0] != b'"'
         && delim[0] != b'\n'
         && delim[0] != b'\r'
-        && memchr::memchr(b'"', data).is_none()
+        && !has_quote
     {
-        if memchr::memchr(b'\r', data).is_none() {
+        if !has_cr {
             return scan_unquoted_lf::<S, KEEP_EMPTY>(data, delim[0], sink);
         }
         return scan_unquoted_std::<S, KEEP_EMPTY>(data, delim[0], sink);
@@ -140,6 +185,7 @@ fn scan_unquoted_lf<S: RowSink, const KEEP_EMPTY: bool>(
 ) -> Result<(), S::Error> {
     let len = data.len();
     let mut pos = 0usize;
+    let mut scanner = UnquotedMask::default();
 
     while pos < len {
         if data[pos] == b'\n' {
@@ -159,10 +205,8 @@ fn scan_unquoted_lf<S: RowSink, const KEEP_EMPTY: bool>(
         let mut col = 0usize;
 
         loop {
-            let hit_rel = memchr::memchr2(delim, b'\n', &data[pos..]);
-            match hit_rel {
-                Some(rel) => {
-                    let hit = pos + rel;
+            match scanner.next_lf(data, pos, delim) {
+                Some(hit) => {
                     if need_hdr || sink.keep_col(col) {
                         sink.cell(col, &data[pos..hit], false)?;
                     }
@@ -179,6 +223,9 @@ fn scan_unquoted_lf<S: RowSink, const KEEP_EMPTY: bool>(
                             pos += eol_rel + 1;
                         } else {
                             pos = len;
+                        }
+                        if pos >= scanner.base + 64 {
+                            scanner.mask = 0;
                         }
                         break;
                     }
@@ -217,6 +264,7 @@ fn scan_unquoted_std<S: RowSink, const KEEP_EMPTY: bool>(
 ) -> Result<(), S::Error> {
     let len = data.len();
     let mut pos = 0usize;
+    let mut scanner = UnquotedMask::default();
 
     while pos < len {
         let ch = data[pos];
@@ -251,10 +299,8 @@ fn scan_unquoted_std<S: RowSink, const KEEP_EMPTY: bool>(
         let mut col = 0usize;
 
         loop {
-            let hit_rel = memchr::memchr3(delim, b'\n', b'\r', &data[pos..]);
-            match hit_rel {
-                Some(rel) => {
-                    let hit = pos + rel;
+            match scanner.next_std(data, pos, delim) {
+                Some(hit) => {
                     if need_hdr || sink.keep_col(col) {
                         sink.cell(col, &data[pos..hit], false)?;
                     }
@@ -278,6 +324,9 @@ fn scan_unquoted_std<S: RowSink, const KEEP_EMPTY: bool>(
                                     };
                             } else {
                                 pos = len;
+                            }
+                            if pos >= scanner.base + 64 {
+                                scanner.mask = 0;
                             }
                             break;
                         }
@@ -317,6 +366,106 @@ fn scan_unquoted_std<S: RowSink, const KEEP_EMPTY: bool>(
     Ok(())
 }
 
+#[derive(Default)]
+struct UnquotedMask {
+    base: usize,
+    mask: u64,
+}
+
+impl UnquotedMask {
+    #[inline(always)]
+    fn next_lf(&mut self, data: &[u8], pos: usize, delim: u8) -> Option<usize> {
+        #[cfg(any(
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
+            target_arch = "x86_64"
+        ))]
+        {
+            while self.mask != 0 {
+                let hit = self.base + self.mask.trailing_zeros() as usize;
+                self.mask &= self.mask - 1;
+                if hit >= pos {
+                    return Some(hit);
+                }
+            }
+            let mut p = pos;
+            let len = data.len();
+            while p + 64 <= len {
+                let block = unsafe { &*(data.as_ptr().add(p) as *const [u8; 64]) };
+                let m = unquoted_lf_mask(block, delim);
+                if m != 0 {
+                    self.base = p;
+                    self.mask = m & (m - 1);
+                    return Some(p + m.trailing_zeros() as usize);
+                }
+                p += 64;
+            }
+            memchr::memchr2(delim, b'\n', &data[p..]).map(|rel| p + rel)
+        }
+        #[cfg(not(any(
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
+            target_arch = "x86_64"
+        )))]
+        {
+            let _ = (&self.base, &self.mask);
+            memchr::memchr2(delim, b'\n', &data[pos..]).map(|rel| pos + rel)
+        }
+    }
+
+    #[inline(always)]
+    fn next_std(&mut self, data: &[u8], pos: usize, delim: u8) -> Option<usize> {
+        #[cfg(any(
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
+            target_arch = "x86_64"
+        ))]
+        {
+            while self.mask != 0 {
+                let hit = self.base + self.mask.trailing_zeros() as usize;
+                self.mask &= self.mask - 1;
+                if hit >= pos {
+                    return Some(hit);
+                }
+            }
+            let mut p = pos;
+            let len = data.len();
+            while p + 64 <= len {
+                let block = unsafe { &*(data.as_ptr().add(p) as *const [u8; 64]) };
+                let m = unquoted_std_mask(block, delim);
+                if m != 0 {
+                    self.base = p;
+                    self.mask = m & (m - 1);
+                    return Some(p + m.trailing_zeros() as usize);
+                }
+                p += 64;
+            }
+            memchr::memchr3(delim, b'\n', b'\r', &data[p..]).map(|rel| p + rel)
+        }
+        #[cfg(not(any(
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
+            target_arch = "x86_64"
+        )))]
+        {
+            let _ = (&self.base, &self.mask);
+            memchr::memchr3(delim, b'\n', b'\r', &data[pos..]).map(|rel| pos + rel)
+        }
+    }
+}
+
 // A window starts at a known field boundary. A prefix XOR of the quote bits
 // masks out separators inside quotes, including newlines. Only keep fields
 // before the first ambiguous quote so escaped quotes and permissive CSV syntax
@@ -343,13 +492,7 @@ impl CanonicalFields {
         let (quotes, separators) = classify_window(block, delim);
         let mut ends = separators;
         if quotes != 0 {
-            let mut inside = quotes;
-            inside ^= inside << 1;
-            inside ^= inside << 2;
-            inside ^= inside << 4;
-            inside ^= inside << 8;
-            inside ^= inside << 16;
-            inside ^= inside << 32;
+            let inside = prefix_xor(quotes);
 
             let open = quotes & inside;
             let close = quotes & !inside;
@@ -364,6 +507,83 @@ impl CanonicalFields {
         self.ends = ends & (ends - 1);
         Some(start + ends.trailing_zeros() as usize)
     }
+}
+
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "aarch64", target_feature = "aes"),
+        all(target_arch = "x86_64", target_feature = "pclmulqdq"),
+    ))
+))]
+#[inline(always)]
+fn prefix_xor_scalar(mut inside: u64) -> u64 {
+    inside ^= inside << 1;
+    inside ^= inside << 2;
+    inside ^= inside << 4;
+    inside ^= inside << 8;
+    inside ^= inside << 16;
+    inside ^= inside << 32;
+    inside
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+#[inline(always)]
+fn prefix_xor(mask: u64) -> u64 {
+    // 1-instruction carry-less multiply by all-ones computes prefix-XOR over GF(2).
+    unsafe { std::arch::aarch64::vmull_p64(mask, !0u64) as u64 }
+}
+
+#[cfg(all(target_arch = "aarch64", not(target_feature = "aes")))]
+#[inline(always)]
+fn prefix_xor(mask: u64) -> u64 {
+    #[target_feature(enable = "aes")]
+    unsafe fn pmull_xor(mask: u64) -> u64 {
+        std::arch::aarch64::vmull_p64(mask, !0u64) as u64
+    }
+    if std::arch::is_aarch64_feature_detected!("pmull") {
+        unsafe { pmull_xor(mask) }
+    } else {
+        prefix_xor_scalar(mask)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+#[inline(always)]
+fn prefix_xor(mask: u64) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        _mm_cvtsi128_si64(_mm_clmulepi64_si128(
+            _mm_set_epi64x(0, mask as i64),
+            _mm_set1_epi8(-1),
+            0,
+        )) as u64
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "pclmulqdq")))]
+#[inline(always)]
+fn prefix_xor(mask: u64) -> u64 {
+    #[target_feature(enable = "pclmulqdq")]
+    unsafe fn pclmul_xor(mask: u64) -> u64 {
+        use std::arch::x86_64::*;
+        _mm_cvtsi128_si64(_mm_clmulepi64_si128(
+            _mm_set_epi64x(0, mask as i64),
+            _mm_set1_epi8(-1),
+            0,
+        )) as u64
+    }
+    if std::arch::is_x86_feature_detected!("pclmulqdq") {
+        unsafe { pclmul_xor(mask) }
+    } else {
+        prefix_xor_scalar(mask)
+    }
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[inline(always)]
+fn prefix_xor(mask: u64) -> u64 {
+    prefix_xor_scalar(mask)
 }
 
 #[cfg(all(
@@ -391,29 +611,207 @@ pub(crate) fn pack_byte_mask(matches: [std::arch::aarch64::uint8x16_t; 4]) -> u6
     target_endian = "little"
 ))]
 #[inline]
+fn unquoted_lf_mask(block: &[u8; 64], delim: u8) -> u64 {
+    use std::arch::aarch64::*;
+    unsafe {
+        let v_delim = vdupq_n_u8(delim);
+        let v_lf = vdupq_n_u8(b'\n');
+        let bytes: [_; 4] = std::array::from_fn(|i| vld1q_u8(block.as_ptr().add(i * 16)));
+        pack_byte_mask(bytes.map(|x| vorrq_u8(vceqq_u8(x, v_delim), vceqq_u8(x, v_lf))))
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
+fn unquoted_std_mask(block: &[u8; 64], delim: u8) -> u64 {
+    use std::arch::aarch64::*;
+    unsafe {
+        let v_delim = vdupq_n_u8(delim);
+        let v_lf = vdupq_n_u8(b'\n');
+        let v_cr = vdupq_n_u8(b'\r');
+        let bytes: [_; 4] = std::array::from_fn(|i| vld1q_u8(block.as_ptr().add(i * 16)));
+        pack_byte_mask(bytes.map(|x| {
+            vorrq_u8(
+                vorrq_u8(vceqq_u8(x, v_delim), vceqq_u8(x, v_lf)),
+                vceqq_u8(x, v_cr),
+            )
+        }))
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
 fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
     use std::arch::aarch64::*;
 
     // Each 16-byte load is inside the window. Pairwise sums pack the selected
     // weights in each eight lanes into one byte of the result.
     unsafe {
+        let v_quote = vdupq_n_u8(b'"');
+        let v_cr = vdupq_n_u8(b'\r');
+        let v_lf = vdupq_n_u8(b'\n');
+        let v_delim = vdupq_n_u8(delim);
         let bytes: [_; 4] = std::array::from_fn(|i| vld1q_u8(block.as_ptr().add(i * 16)));
-        let quotes = pack_byte_mask(bytes.map(|x| vceqq_u8(x, vdupq_n_u8(b'"'))));
+        let quotes = pack_byte_mask(bytes.map(|x| vceqq_u8(x, v_quote)));
         let separators = pack_byte_mask(bytes.map(|x| {
-            let newline = vorrq_u8(
-                vceqq_u8(x, vdupq_n_u8(b'\r')),
-                vceqq_u8(x, vdupq_n_u8(b'\n')),
-            );
-            vorrq_u8(newline, vceqq_u8(x, vdupq_n_u8(delim)))
+            vorrq_u8(
+                vorrq_u8(vceqq_u8(x, v_cr), vceqq_u8(x, v_lf)),
+                vceqq_u8(x, v_delim),
+            )
         }));
         (quotes, separators)
     }
 }
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_feature = "neon",
-    target_endian = "little"
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[inline]
+fn unquoted_lf_mask(block: &[u8; 64], delim: u8) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v_delim = _mm256_set1_epi8(delim as i8);
+        let v_lf = _mm256_set1_epi8(b'\n' as i8);
+        let a = _mm256_loadu_si256(block.as_ptr().cast());
+        let b = _mm256_loadu_si256(block.as_ptr().add(32).cast());
+        let ma = _mm256_movemask_epi8(_mm256_or_si256(
+            _mm256_cmpeq_epi8(a, v_delim),
+            _mm256_cmpeq_epi8(a, v_lf),
+        )) as u32 as u64;
+        let mb = _mm256_movemask_epi8(_mm256_or_si256(
+            _mm256_cmpeq_epi8(b, v_delim),
+            _mm256_cmpeq_epi8(b, v_lf),
+        )) as u32 as u64;
+        ma | (mb << 32)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+#[inline]
+fn unquoted_lf_mask(block: &[u8; 64], delim: u8) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v_delim = _mm_set1_epi8(delim as i8);
+        let v_lf = _mm_set1_epi8(b'\n' as i8);
+        let mut mask = 0u64;
+        for i in 0..4 {
+            let v = _mm_loadu_si128(block.as_ptr().add(i * 16).cast());
+            let m = _mm_movemask_epi8(_mm_or_si128(
+                _mm_cmpeq_epi8(v, v_delim),
+                _mm_cmpeq_epi8(v, v_lf),
+            )) as u32 as u64;
+            mask |= m << (i * 16);
+        }
+        mask
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[inline]
+fn unquoted_std_mask(block: &[u8; 64], delim: u8) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v_delim = _mm256_set1_epi8(delim as i8);
+        let v_lf = _mm256_set1_epi8(b'\n' as i8);
+        let v_cr = _mm256_set1_epi8(b'\r' as i8);
+        let a = _mm256_loadu_si256(block.as_ptr().cast());
+        let b = _mm256_loadu_si256(block.as_ptr().add(32).cast());
+        let ma = _mm256_movemask_epi8(_mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(a, v_delim), _mm256_cmpeq_epi8(a, v_lf)),
+            _mm256_cmpeq_epi8(a, v_cr),
+        )) as u32 as u64;
+        let mb = _mm256_movemask_epi8(_mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(b, v_delim), _mm256_cmpeq_epi8(b, v_lf)),
+            _mm256_cmpeq_epi8(b, v_cr),
+        )) as u32 as u64;
+        ma | (mb << 32)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+#[inline]
+fn unquoted_std_mask(block: &[u8; 64], delim: u8) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v_delim = _mm_set1_epi8(delim as i8);
+        let v_lf = _mm_set1_epi8(b'\n' as i8);
+        let v_cr = _mm_set1_epi8(b'\r' as i8);
+        let mut mask = 0u64;
+        for i in 0..4 {
+            let v = _mm_loadu_si128(block.as_ptr().add(i * 16).cast());
+            let m = _mm_movemask_epi8(_mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(v, v_delim), _mm_cmpeq_epi8(v, v_lf)),
+                _mm_cmpeq_epi8(v, v_cr),
+            )) as u32 as u64;
+            mask |= m << (i * 16);
+        }
+        mask
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[inline]
+fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v_q = _mm256_set1_epi8(b'"' as i8);
+        let v_d = _mm256_set1_epi8(delim as i8);
+        let v_lf = _mm256_set1_epi8(b'\n' as i8);
+        let v_cr = _mm256_set1_epi8(b'\r' as i8);
+        let a = _mm256_loadu_si256(block.as_ptr().cast());
+        let b = _mm256_loadu_si256(block.as_ptr().add(32).cast());
+        let qa = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, v_q)) as u32 as u64;
+        let qb = _mm256_movemask_epi8(_mm256_cmpeq_epi8(b, v_q)) as u32 as u64;
+        let sa = _mm256_movemask_epi8(_mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(a, v_cr), _mm256_cmpeq_epi8(a, v_lf)),
+            _mm256_cmpeq_epi8(a, v_d),
+        )) as u32 as u64;
+        let sb = _mm256_movemask_epi8(_mm256_or_si256(
+            _mm256_or_si256(_mm256_cmpeq_epi8(b, v_cr), _mm256_cmpeq_epi8(b, v_lf)),
+            _mm256_cmpeq_epi8(b, v_d),
+        )) as u32 as u64;
+        (qa | (qb << 32), sa | (sb << 32))
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+#[inline]
+fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v_q = _mm_set1_epi8(b'"' as i8);
+        let v_d = _mm_set1_epi8(delim as i8);
+        let v_lf = _mm_set1_epi8(b'\n' as i8);
+        let v_cr = _mm_set1_epi8(b'\r' as i8);
+        let mut quotes = 0u64;
+        let mut separators = 0u64;
+        for i in 0..4 {
+            let v = _mm_loadu_si128(block.as_ptr().add(i * 16).cast());
+            let q = _mm_movemask_epi8(_mm_cmpeq_epi8(v, v_q)) as u32 as u64;
+            let s = _mm_movemask_epi8(_mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(v, v_cr), _mm_cmpeq_epi8(v, v_lf)),
+                _mm_cmpeq_epi8(v, v_d),
+            )) as u32 as u64;
+            quotes |= q << (i * 16);
+            separators |= s << (i * 16);
+        }
+        (quotes, separators)
+    }
+}
+
+#[cfg(not(any(
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
+    target_arch = "x86_64"
 )))]
 #[inline]
 fn classify_window(_block: &[u8; 64], _delim: u8) -> (u64, u64) {
@@ -1144,6 +1542,38 @@ mod tests {
         fn end_row(&mut self, _cols_seen: usize) -> Result<Control, ()> {
             self.rows.push(std::mem::take(&mut self.cur));
             Ok(Control::Continue)
+        }
+    }
+
+    #[test]
+    fn prefix_xor_matches_scalar_exhaustively() {
+        let mut cases = vec![
+            0u64,
+            1,
+            2,
+            1 << 63,
+            !0u64,
+            0x5555_5555_5555_5555,
+            0xaaaa_aaaa_aaaa_aaaa,
+            0x0101_0101_0101_0101,
+            0x8000_0000_0000_0001,
+        ];
+        for bit in 0..64 {
+            cases.push(1u64 << bit);
+        }
+        let mut rng: u64 = 0xdead_beef_cafe_babe;
+        for _ in 0..10_000 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            cases.push(rng);
+        }
+        for mask in cases {
+            assert_eq!(
+                prefix_xor(mask),
+                prefix_xor_scalar(mask),
+                "prefix_xor mismatch for {mask:#018x}"
+            );
         }
     }
 

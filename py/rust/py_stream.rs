@@ -3,13 +3,12 @@ use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Condvar, Mutex};
 
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
-use pyo3::sync::MutexExt;
 use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList, PyMapping, PyMemoryView, PyString};
 
 use crate::core::scanner::{Control, RowSink, StreamSplitter};
@@ -35,28 +34,31 @@ thread_local! {
     static THREAD_TAG: u8 = const { 0 };
 }
 
+const CONTENDED_BIT: usize = 1;
+const ANON_OWNER: usize = 2; // Fallback non-zero tag (shifted) when TLS is unavailable
+
 #[inline]
-fn current_thread_tag() -> usize {
-    THREAD_TAG
-        .try_with(|tag| std::ptr::from_ref(tag) as usize)
-        .unwrap_or(0)
+fn current_thread_word() -> usize {
+    let tag = THREAD_TAG
+        .try_with(|t| std::ptr::from_ref(t) as usize)
+        .unwrap_or(0);
+    let shifted = tag << 1;
+    if shifted == 0 { ANON_OWNER } else { shifted }
 }
 
 struct LockedState<T> {
-    lock: Mutex<()>,
-    value: UnsafeCell<T>,
     owner: AtomicUsize,
-    busy: AtomicBool,
+    wait_lock: Mutex<()>,
+    wait_cvar: Condvar,
+    value: UnsafeCell<T>,
 }
 
 unsafe impl<T: Send> Send for LockedState<T> {}
 unsafe impl<T: Send> Sync for LockedState<T> {}
 
 struct StateGuard<'a, T> {
-    _guard: MutexGuard<'a, ()>,
+    lock: &'a LockedState<T>,
     value: &'a mut T,
-    owner: &'a AtomicUsize,
-    busy: &'a AtomicBool,
 }
 
 impl<T> std::ops::Deref for StateGuard<'_, T> {
@@ -76,25 +78,36 @@ impl<T> std::ops::DerefMut for StateGuard<'_, T> {
 }
 
 impl<T> Drop for StateGuard<'_, T> {
+    #[inline]
     fn drop(&mut self) {
-        self.owner.store(0, Ordering::Release);
-        self.busy.store(false, Ordering::Release);
+        let prev = self.lock.owner.swap(0, Ordering::Release);
+        if (prev & CONTENDED_BIT) != 0 {
+            self.lock.wake_waiters();
+        }
+    }
+}
+
+impl<T> LockedState<T> {
+    #[cold]
+    fn wake_waiters(&self) {
+        let _guard = self.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.wait_cvar.notify_all();
     }
 }
 
 impl<T: Send> LockedState<T> {
     fn new(value: T) -> Self {
         Self {
-            lock: Mutex::new(()),
-            value: UnsafeCell::new(value),
             owner: AtomicUsize::new(0),
-            busy: AtomicBool::new(false),
+            wait_lock: Mutex::new(()),
+            wait_cvar: Condvar::new(),
+            value: UnsafeCell::new(value),
         }
     }
 
     #[inline(always)]
     fn is_busy(&self) -> bool {
-        self.busy.load(Ordering::Relaxed)
+        self.owner.load(Ordering::Relaxed) != 0
     }
 
     /// Safety: caller must hold the GIL on a non-free-threaded build, verify `!is_busy()`,
@@ -105,44 +118,83 @@ impl<T: Send> LockedState<T> {
         unsafe { &mut *self.value.get() }
     }
 
+    #[inline]
     fn try_lock(&self) -> Option<StateGuard<'_, T>> {
-        let guard = self.lock.try_lock().ok()?;
-        self.busy.store(true, Ordering::Release);
+        self.owner
+            .compare_exchange(0, ANON_OWNER, Ordering::Acquire, Ordering::Relaxed)
+            .ok()?;
         let value = unsafe { &mut *self.value.get() };
-        Some(StateGuard {
-            _guard: guard,
-            value,
-            owner: &self.owner,
-            busy: &self.busy,
-        })
+        Some(StateGuard { lock: self, value })
     }
 
+    #[inline]
     fn lock(&self, py: Python<'_>, label: &str) -> PyResult<StateGuard<'_, T>> {
-        let me = current_thread_tag();
-        if me != 0 && self.owner.load(Ordering::Acquire) == me {
+        let me = current_thread_word();
+        match self
+            .owner
+            .compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed)
+        {
+            Ok(_) => {
+                let value = unsafe { &mut *self.value.get() };
+                Ok(StateGuard { lock: self, value })
+            }
+            Err(cur) => self.lock_contended(py, label, me, cur),
+        }
+    }
+
+    #[cold]
+    fn lock_contended(
+        &self,
+        py: Python<'_>,
+        label: &str,
+        me: usize,
+        initial: usize,
+    ) -> PyResult<StateGuard<'_, T>> {
+        if me != ANON_OWNER && (initial & !CONTENDED_BIT) == me {
             return Err(PyValueError::new_err(format!("{label} already executing")));
         }
-        let guard = match self.lock.try_lock() {
-            Ok(g) => g,
-            Err(TryLockError::WouldBlock) => {
-                // Release the GIL while waiting so blocking File I/O in another thread cannot deadlock.
-                self.lock
-                    .lock_py_attached(py)
-                    .map_err(|_| PyRuntimeError::new_err(format!("{label} state poisoned")))?
+        // Release the GIL while waiting so blocking File I/O in another thread cannot deadlock.
+        let acquired = py.detach(|| -> Result<(), bool> {
+            let mut guard = self.wait_lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                let cur = self.owner.load(Ordering::Acquire);
+                if cur == 0 {
+                    if self
+                        .owner
+                        .compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed)
+                        .is_ok()
+                    {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                if me != ANON_OWNER && (cur & !CONTENDED_BIT) == me {
+                    return Err(true);
+                }
+                if (cur & CONTENDED_BIT) == 0
+                    && self
+                        .owner
+                        .compare_exchange(
+                            cur,
+                            cur | CONTENDED_BIT,
+                            Ordering::Relaxed,
+                            Ordering::Relaxed,
+                        )
+                        .is_err()
+                {
+                    continue;
+                }
+                guard = self
+                    .wait_cvar
+                    .wait(guard)
+                    .unwrap_or_else(|e| e.into_inner());
             }
-            Err(TryLockError::Poisoned(_)) => {
-                return Err(PyRuntimeError::new_err(format!("{label} state poisoned")));
-            }
-        };
-        self.busy.store(true, Ordering::Release);
-        self.owner.store(me, Ordering::Release);
+        });
+        if acquired.is_err() {
+            return Err(PyValueError::new_err(format!("{label} already executing")));
+        }
         let value = unsafe { &mut *self.value.get() };
-        Ok(StateGuard {
-            _guard: guard,
-            value,
-            owner: &self.owner,
-            busy: &self.busy,
-        })
+        Ok(StateGuard { lock: self, value })
     }
 }
 
@@ -170,6 +222,7 @@ struct StreamParseState {
     dict_template: Option<Py<PyAny>>,
     projection: Option<ColumnProjection>,
     proj_keys: Vec<Py<PyAny>>,
+    proj_hashes: Vec<ffi::Py_hash_t>,
 }
 
 impl StreamParseState {
@@ -202,6 +255,7 @@ impl StreamParseState {
             dict_template: None,
             projection: None,
             proj_keys: Vec::new(),
+            proj_hashes: Vec::new(),
         };
         if let HeaderMode::Explicit(hdrs) = header_mode {
             st.init_headers(py, hdrs)?;
@@ -214,11 +268,16 @@ impl StreamParseState {
         if let Some(ref req) = self.requested_columns {
             let proj = ColumnProjection::from_headers(&self.headers, req);
             let mut pkeys = Vec::with_capacity(proj.names.len());
+            let mut phashes = Vec::with_capacity(proj.names.len());
             for name in &proj.names {
                 let ptr = unsafe { new_py_str_hashed(py, name)? };
+                phashes.push(unsafe { ffi::PyObject_Hash(ptr) });
                 pkeys.push(unsafe { py_from_owned_ptr(py, ptr) });
             }
+            self.dict_template =
+                Some(unsafe { new_row_template(py, pkeys.iter().map(Py::as_ptr))? });
             self.proj_keys = pkeys;
+            self.proj_hashes = phashes;
             self.projection = Some(proj);
         } else {
             let mut hkeys = Vec::with_capacity(self.headers.len());
@@ -235,6 +294,24 @@ impl StreamParseState {
         }
         self.need_header = false;
         Ok(())
+    }
+
+    #[inline(always)]
+    fn active_keys(&self) -> &[Py<PyAny>] {
+        if self.projection.is_some() {
+            &self.proj_keys
+        } else {
+            &self.header_keys
+        }
+    }
+
+    #[inline(always)]
+    fn active_hashes(&self) -> &[ffi::Py_hash_t] {
+        if self.projection.is_some() {
+            &self.proj_hashes
+        } else {
+            &self.header_hashes
+        }
     }
 
     #[inline]
@@ -267,6 +344,7 @@ impl StreamParseState {
         self.header_keys.clear();
         self.header_hashes.clear();
         self.proj_keys.clear();
+        self.proj_hashes.clear();
         self.dict_template = None;
         self.frozen_dict = None;
     }
@@ -461,17 +539,17 @@ impl RowSink for StreamBatchSink<'_, '_> {
             self.header_buf.clear();
             return Ok(());
         }
-        if let Some(template) = &self.state.dict_template {
+        if self.state.projection.is_some() {
+            self.cur_cells.items.clear();
+            self.cur_cells
+                .items
+                .resize(self.state.headers.len(), std::ptr::null_mut());
+        } else if let Some(template) = &self.state.dict_template {
             let d = unsafe { ffi::PyDict_Copy(template.as_ptr()) };
             if d.is_null() {
                 return Err(PyErr::fetch(self.py));
             }
             self.cur_dict = d;
-        } else if self.state.projection.is_some() {
-            self.cur_cells.items.clear();
-            self.cur_cells
-                .items
-                .resize(self.state.headers.len(), std::ptr::null_mut());
         } else {
             self.cur_cells.items.clear();
         }
@@ -485,15 +563,15 @@ impl RowSink for StreamBatchSink<'_, '_> {
             return Ok(());
         }
         let val = self.cast_cell(col, bytes, quoted)?;
-        if self.state.dict_template.is_some() {
+        if self.state.projection.is_some() {
+            self.cur_cells.items[col] = val;
+        } else if self.state.dict_template.is_some() {
             let key = self.state.header_keys[col].as_ptr();
             let rc = unsafe { ffi::PyDict_SetItem(self.cur_dict, key, val) };
             unsafe { ffi::Py_DECREF(val) };
             if rc != 0 {
                 return Err(PyErr::fetch(self.py));
             }
-        } else if self.state.projection.is_some() {
-            self.cur_cells.items[col] = val;
         } else {
             self.cur_cells.push(val);
         }
@@ -664,6 +742,7 @@ struct StreamReaderInner {
     // `close()` and `Drop` always join `fast` before clearing `fast_owner`.
     fast_owner: Option<Py<PyAny>>,
     source: SyncSource,
+    read_buf: Vec<u8>,
     splitter: StreamSplitter,
     state: StreamParseState,
     batch: Option<Py<PyAny>>,
@@ -687,6 +766,8 @@ impl StreamReaderInner {
         self.fast = None;
         self.fast_owner = None;
         self.source = SyncSource::Done;
+        self.read_buf.clear();
+        self.read_buf.shrink_to_fit();
         self.batch = None;
         self.batch_len = 0;
         self.cursor = 0;
@@ -732,8 +813,8 @@ impl StreamReaderInner {
                 self.state.has_header,
                 self.state.frozen,
                 self.state.frozen_dict.as_ref(),
-                &self.state.header_keys,
-                &self.state.header_hashes,
+                self.state.active_keys(),
+                self.state.active_hashes(),
                 self.state.dict_template.as_ref(),
             )?;
             if !ptr.is_null() {
@@ -756,8 +837,8 @@ impl StreamReaderInner {
                         self.state.has_header,
                         self.state.frozen,
                         self.state.frozen_dict.as_ref(),
-                        &self.state.header_keys,
-                        &self.state.header_hashes,
+                        self.state.active_keys(),
+                        self.state.active_hashes(),
                         self.state.dict_template.as_ref(),
                     )?;
                     if !ptr.is_null() {
@@ -771,8 +852,8 @@ impl StreamReaderInner {
                     self.state.has_header,
                     self.state.frozen,
                     self.state.frozen_dict.as_ref(),
-                    &self.state.header_keys,
-                    &self.state.header_hashes,
+                    self.state.active_keys(),
+                    self.state.active_hashes(),
                     self.state.dict_template.as_ref(),
                 )?;
                 if !ptr.is_null() {
@@ -857,8 +938,11 @@ impl StreamReaderInner {
                     }
                 }
                 SyncSource::File(reader) => {
-                    let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
-                    let n = py.detach(|| reader.read(&mut buf)).map_err(PyErr::from)?;
+                    if self.read_buf.len() < STREAM_CHUNK_SIZE {
+                        self.read_buf.resize(STREAM_CHUNK_SIZE, 0);
+                    }
+                    let buf = &mut self.read_buf[..STREAM_CHUNK_SIZE];
+                    let n = py.detach(|| reader.read(buf)).map_err(PyErr::from)?;
                     if closed.load(Ordering::Acquire) {
                         drop(sink);
                         self.close();
@@ -867,7 +951,7 @@ impl StreamReaderInner {
                     if n == 0 {
                         true
                     } else {
-                        self.splitter.push_chunk(&buf[..n], &mut sink)?;
+                        self.splitter.push_chunk(&self.read_buf[..n], &mut sink)?;
                         false
                     }
                 }
@@ -1257,7 +1341,6 @@ pub fn create_stream_reader(
     let can_use_fast = !finished
         && !preserve_empty
         && state.compiled_casts.is_none()
-        && state.requested_columns.is_none()
         && state.limit.is_none_or(|l| l > 64)
         && is_standard_stream_config(delimiter, newline);
 
@@ -1271,8 +1354,14 @@ pub fn create_stream_reader(
         skip: usize::try_from(skip.max(0)).unwrap_or(0),
         strip_bom,
         need_header: state.need_header,
-        header_width: (!state.need_header && state.has_header).then_some(state.header_keys.len()),
+        header_width: (!state.need_header && state.has_header && state.requested_columns.is_none())
+            .then_some(state.header_keys.len()),
         cast_auto: state.cast_auto,
+        requested_columns: state.requested_columns.clone(),
+        explicit_headers: (!state.need_header
+            && state.has_header
+            && state.requested_columns.is_some())
+        .then(|| state.headers.clone()),
     };
 
     let mut fast: Option<BlockStreamConsumer> = None;
@@ -1415,6 +1504,7 @@ pub fn create_stream_reader(
             fast,
             fast_owner,
             source: sync_source,
+            read_buf: Vec::new(),
             splitter,
             state,
             batch: None,

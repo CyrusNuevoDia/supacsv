@@ -25,6 +25,290 @@ mod worker_strings;
 
 use field_strings::{StringColumnCache, field_bucket, sample_has_repeated_fields};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BlockFlags {
+    pub(crate) has_quote: bool,
+    pub(crate) has_cr: bool,
+    pub(crate) is_ascii: bool,
+}
+
+/// Fused single-pass SIMD pre-scan: detects quotes (`"`), carriage returns (`\r`),
+/// and non-ASCII bytes in one 64B-stride pass. Lazily allocates/fills `out` on the
+/// first non-ASCII byte with 1 bit per 16-byte chunk (4 bits per 64B stride).
+/// Pure-ASCII inputs leave `out` empty (zero bitmap memory).
+pub(crate) fn prescan_block_16b(bytes: &[u8], out: &mut Vec<u64>) -> BlockFlags {
+    out.clear();
+    if bytes.is_empty() {
+        return BlockFlags {
+            has_quote: false,
+            has_cr: false,
+            is_ascii: true,
+        };
+    }
+
+    let num_words = bytes.len().div_ceil(16).div_ceil(64);
+    let full_blocks = bytes.len() / 64;
+    let ptr = bytes.as_ptr();
+
+    let (mut has_quote, mut has_cr) = {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        unsafe {
+            use std::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8, vorrq_u8};
+            let v_q = vdupq_n_u8(b'"');
+            let v_cr = vdupq_n_u8(b'\r');
+            let mut acc_q = vdupq_n_u8(0);
+            let mut acc_cr = vdupq_n_u8(0);
+            for blk in 0..full_blocks {
+                let p = ptr.add(blk * 64);
+                let a = vld1q_u8(p);
+                let b = vld1q_u8(p.add(16));
+                let c = vld1q_u8(p.add(32));
+                let d = vld1q_u8(p.add(48));
+
+                acc_q = vorrq_u8(
+                    acc_q,
+                    vorrq_u8(
+                        vorrq_u8(vceqq_u8(a, v_q), vceqq_u8(b, v_q)),
+                        vorrq_u8(vceqq_u8(c, v_q), vceqq_u8(d, v_q)),
+                    ),
+                );
+                acc_cr = vorrq_u8(
+                    acc_cr,
+                    vorrq_u8(
+                        vorrq_u8(vceqq_u8(a, v_cr), vceqq_u8(b, v_cr)),
+                        vorrq_u8(vceqq_u8(c, v_cr), vceqq_u8(d, v_cr)),
+                    ),
+                );
+
+                let or_all = vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, d));
+                if (vmaxvq_u8(or_all) & 0x80) != 0 {
+                    if out.is_empty() {
+                        out.resize(num_words, 0);
+                    }
+                    let mut nibble = 0u64;
+                    if (vmaxvq_u8(a) & 0x80) != 0 {
+                        nibble |= 1;
+                    }
+                    if (vmaxvq_u8(b) & 0x80) != 0 {
+                        nibble |= 2;
+                    }
+                    if (vmaxvq_u8(c) & 0x80) != 0 {
+                        nibble |= 4;
+                    }
+                    if (vmaxvq_u8(d) & 0x80) != 0 {
+                        nibble |= 8;
+                    }
+                    out[blk >> 4] |= nibble << ((blk & 15) << 2);
+                }
+            }
+            (vmaxvq_u8(acc_q) != 0, vmaxvq_u8(acc_cr) != 0)
+        }
+        #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+        unsafe {
+            use std::arch::x86_64::{
+                _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_or_si256,
+                _mm256_set1_epi8, _mm256_setzero_si256,
+            };
+            let v_q = _mm256_set1_epi8(b'"' as i8);
+            let v_cr = _mm256_set1_epi8(b'\r' as i8);
+            let mut acc_q = _mm256_setzero_si256();
+            let mut acc_cr = _mm256_setzero_si256();
+            for blk in 0..full_blocks {
+                let p = ptr.add(blk * 64);
+                let lo = _mm256_loadu_si256(p.cast());
+                let hi = _mm256_loadu_si256(p.add(32).cast());
+
+                acc_q = _mm256_or_si256(
+                    acc_q,
+                    _mm256_or_si256(_mm256_cmpeq_epi8(lo, v_q), _mm256_cmpeq_epi8(hi, v_q)),
+                );
+                acc_cr = _mm256_or_si256(
+                    acc_cr,
+                    _mm256_or_si256(_mm256_cmpeq_epi8(lo, v_cr), _mm256_cmpeq_epi8(hi, v_cr)),
+                );
+
+                let or_all = _mm256_or_si256(lo, hi);
+                if _mm256_movemask_epi8(or_all) != 0 {
+                    if out.is_empty() {
+                        out.resize(num_words, 0);
+                    }
+                    let m_lo = _mm256_movemask_epi8(lo) as u32;
+                    let m_hi = _mm256_movemask_epi8(hi) as u32;
+                    let mut nibble = 0u64;
+                    if (m_lo & 0xFFFF) != 0 {
+                        nibble |= 1;
+                    }
+                    if (m_lo >> 16) != 0 {
+                        nibble |= 2;
+                    }
+                    if (m_hi & 0xFFFF) != 0 {
+                        nibble |= 4;
+                    }
+                    if (m_hi >> 16) != 0 {
+                        nibble |= 8;
+                    }
+                    out[blk >> 4] |= nibble << ((blk & 15) << 2);
+                }
+            }
+            (
+                _mm256_movemask_epi8(acc_q) != 0,
+                _mm256_movemask_epi8(acc_cr) != 0,
+            )
+        }
+        #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+        unsafe {
+            use std::arch::x86_64::{
+                _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8,
+                _mm_setzero_si128,
+            };
+            let v_q = _mm_set1_epi8(b'"' as i8);
+            let v_cr = _mm_set1_epi8(b'\r' as i8);
+            let mut acc_q = _mm_setzero_si128();
+            let mut acc_cr = _mm_setzero_si128();
+            for blk in 0..full_blocks {
+                let p = ptr.add(blk * 64);
+                let a = _mm_loadu_si128(p.cast());
+                let b = _mm_loadu_si128(p.add(16).cast());
+                let c = _mm_loadu_si128(p.add(32).cast());
+                let d = _mm_loadu_si128(p.add(48).cast());
+
+                acc_q = _mm_or_si128(
+                    acc_q,
+                    _mm_or_si128(
+                        _mm_or_si128(_mm_cmpeq_epi8(a, v_q), _mm_cmpeq_epi8(b, v_q)),
+                        _mm_or_si128(_mm_cmpeq_epi8(c, v_q), _mm_cmpeq_epi8(d, v_q)),
+                    ),
+                );
+                acc_cr = _mm_or_si128(
+                    acc_cr,
+                    _mm_or_si128(
+                        _mm_or_si128(_mm_cmpeq_epi8(a, v_cr), _mm_cmpeq_epi8(b, v_cr)),
+                        _mm_or_si128(_mm_cmpeq_epi8(c, v_cr), _mm_cmpeq_epi8(d, v_cr)),
+                    ),
+                );
+
+                let or_all = _mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d));
+                if _mm_movemask_epi8(or_all) != 0 {
+                    if out.is_empty() {
+                        out.resize(num_words, 0);
+                    }
+                    let mut nibble = 0u64;
+                    if _mm_movemask_epi8(a) != 0 {
+                        nibble |= 1;
+                    }
+                    if _mm_movemask_epi8(b) != 0 {
+                        nibble |= 2;
+                    }
+                    if _mm_movemask_epi8(c) != 0 {
+                        nibble |= 4;
+                    }
+                    if _mm_movemask_epi8(d) != 0 {
+                        nibble |= 8;
+                    }
+                    out[blk >> 4] |= nibble << ((blk & 15) << 2);
+                }
+            }
+            (
+                _mm_movemask_epi8(acc_q) != 0,
+                _mm_movemask_epi8(acc_cr) != 0,
+            )
+        }
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_feature = "neon"),
+            target_arch = "x86_64"
+        )))]
+        unsafe {
+            #[inline(always)]
+            fn swar_has_byte(word: u64, byte: u8) -> u64 {
+                let x = word ^ u64::from_ne_bytes([byte; 8]);
+                x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080
+            }
+            let mut acc_q = 0u64;
+            let mut acc_cr = 0u64;
+            for blk in 0..full_blocks {
+                let p = ptr.add(blk * 64);
+                let mut nibble = 0u64;
+                for sub in 0..4usize {
+                    let w0 = p.add(sub * 16).cast::<u64>().read_unaligned();
+                    let w1 = p.add(sub * 16 + 8).cast::<u64>().read_unaligned();
+                    acc_q |= swar_has_byte(w0, b'"') | swar_has_byte(w1, b'"');
+                    acc_cr |= swar_has_byte(w0, b'\r') | swar_has_byte(w1, b'\r');
+                    if ((w0 | w1) & 0x8080_8080_8080_8080) != 0 {
+                        nibble |= 1u64 << sub;
+                    }
+                }
+                if nibble != 0 {
+                    if out.is_empty() {
+                        out.resize(num_words, 0);
+                    }
+                    out[blk >> 4] |= nibble << ((blk & 15) << 2);
+                }
+            }
+            (acc_q != 0, acc_cr != 0)
+        }
+    };
+
+    let tail_start = full_blocks * 64;
+    for (i, &byte) in bytes[tail_start..].iter().enumerate() {
+        has_quote |= byte == b'"';
+        has_cr |= byte == b'\r';
+        if byte >= 0x80 {
+            if out.is_empty() {
+                out.resize(num_words, 0);
+            }
+            let chunk16 = (tail_start + i) >> 4;
+            out[chunk16 >> 6] |= 1u64 << (chunk16 & 63);
+        }
+    }
+
+    BlockFlags {
+        has_quote,
+        has_cr,
+        is_ascii: out.is_empty(),
+    }
+}
+
+/// Returns `true` iff every 16-byte stride intersecting `[start, end)` is pure ASCII.
+#[inline(always)]
+pub(crate) fn is_range_ascii(bits: &[u64], start: usize, end: usize) -> bool {
+    if start >= end {
+        return true;
+    }
+    let b0 = start >> 4;
+    let b1 = (end - 1) >> 4;
+    if b0 == b1 {
+        return ((bits[b0 >> 6] >> (b0 & 63)) & 1) == 0;
+    }
+    let w0 = b0 >> 6;
+    let w1 = b1 >> 6;
+    if w0 == w1 {
+        let shift = b0 & 63;
+        let count = b1 - b0 + 1;
+        let mask = if count == 64 {
+            u64::MAX
+        } else {
+            ((1u64 << count) - 1) << shift
+        };
+        return (bits[w0] & mask) == 0;
+    }
+    let first_mask = u64::MAX << (b0 & 63);
+    if (bits[w0] & first_mask) != 0 {
+        return false;
+    }
+    for &w in &bits[w0 + 1..w1] {
+        if w != 0 {
+            return false;
+        }
+    }
+    let last_bits = (b1 & 63) + 1;
+    let last_mask = if last_bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << last_bits) - 1
+    };
+    (bits[w1] & last_mask) == 0
+}
+
 // ---------------------------------------------------------------------------
 // Python FFI / buffer / cast / frozen-dict helpers
 // ---------------------------------------------------------------------------
@@ -407,11 +691,44 @@ pub(crate) fn extract_buffer_bytes(obj: &Bound<'_, PyAny>) -> PyResult<VecOrBorr
     ))
 }
 
+type PyFrozenDictNewFn = unsafe extern "C" fn(*mut ffi::PyObject) -> *mut ffi::PyObject;
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn resolve_py_frozendict_new() -> Option<PyFrozenDictNewFn> {
+    use std::ffi::{c_char, c_void};
+    use std::sync::OnceLock;
+
+    unsafe extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    static CACHED: OnceLock<Option<PyFrozenDictNewFn>> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        let handle = (-2isize) as *mut c_void;
+        #[cfg(target_os = "linux")]
+        let handle = std::ptr::null_mut();
+
+        let sym = unsafe { dlsym(handle, c"PyFrozenDict_New".as_ptr()) };
+        if sym.is_null() {
+            None
+        } else {
+            Some(unsafe { std::mem::transmute::<*mut c_void, PyFrozenDictNewFn>(sym) })
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn resolve_py_frozendict_new() -> Option<PyFrozenDictNewFn> {
+    None
+}
+
 /// Resolves the `frozendict` constructor once per parse call:
-/// - Python 3.15+: native PEP 814 `builtins.frozendict`
+/// - Python 3.15+: native PEP 814 `builtins.frozendict` (via `PyFrozenDict_New` C API when available)
 /// - Python < 3.15: optional `frozendict.frozendict` if installed, else `None` (falls back to `dict`)
 pub(crate) struct FrozenDictFactory {
     cls: Py<PyAny>,
+    new_fn: Option<PyFrozenDictNewFn>,
 }
 
 impl FrozenDictFactory {
@@ -422,11 +739,15 @@ impl FrozenDictFactory {
         let v = py.version_info();
         if (v.major, v.minor) >= (3, 15) {
             let cls = py.import("builtins")?.getattr("frozendict")?.unbind();
-            return Ok(Some(Self { cls }));
+            return Ok(Some(Self {
+                cls,
+                new_fn: resolve_py_frozendict_new(),
+            }));
         }
         match py.import("frozendict") {
             Ok(m) => Ok(Some(Self {
                 cls: m.getattr("frozendict")?.unbind(),
+                new_fn: None,
             })),
             Err(err) if err.is_instance_of::<pyo3::exceptions::PyImportError>(py) => Ok(None),
             Err(err) => Err(err),
@@ -437,6 +758,7 @@ impl FrozenDictFactory {
     pub(crate) fn clone_ref(&self, py: Python<'_>) -> Self {
         Self {
             cls: self.cls.clone_ref(py),
+            new_fn: self.new_fn,
         }
     }
 
@@ -448,7 +770,11 @@ impl FrozenDictFactory {
         py: Python<'_>,
         dict_ptr: *mut ffi::PyObject,
     ) -> PyResult<*mut ffi::PyObject> {
-        let frozen = unsafe { ffi::PyObject_CallOneArg(self.cls.as_ptr(), dict_ptr) };
+        let frozen = if let Some(f) = self.new_fn {
+            unsafe { f(dict_ptr) }
+        } else {
+            unsafe { ffi::PyObject_CallOneArg(self.cls.as_ptr(), dict_ptr) }
+        };
         unsafe { ffi::Py_DECREF(dict_ptr) };
         if frozen.is_null() {
             return Err(PyErr::fetch(py));
@@ -463,7 +789,11 @@ impl FrozenDictFactory {
         py: Python<'_>,
         dict_ptr: *mut ffi::PyObject,
     ) -> PyResult<*mut ffi::PyObject> {
-        let frozen = unsafe { ffi::PyObject_CallOneArg(self.cls.as_ptr(), dict_ptr) };
+        let frozen = if let Some(f) = self.new_fn {
+            unsafe { f(dict_ptr) }
+        } else {
+            unsafe { ffi::PyObject_CallOneArg(self.cls.as_ptr(), dict_ptr) }
+        };
         if frozen.is_null() {
             return Err(PyErr::fetch(py));
         }
@@ -1985,6 +2315,18 @@ pub(crate) fn parse_raw_slice(
     let nl = nl_bytes.unwrap_or_else(|| detect_newline(data).as_bytes());
     let delim = delim_bytes.unwrap_or_else(|| detect_delimiter(data).as_bytes());
     let cfg = crate::core::scanner::ScanConfig::new(delim, nl);
+    if immutable_for_detach
+        && data.len() >= 2 * 1024 * 1024
+        && compiled_casts.is_none()
+        && requested_columns.is_none()
+        && limit.is_none()
+        && cfg.standard_newline
+        && delim.len() == 1
+        && !matches!(delim[0], b'"' | b'\n' | b'\r')
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+    {
+        return row_blocks::parse(py, data, cfg, header_mode, cast_auto, frozen, frozen_dict);
+    }
     let cached = data.len() >= 65_536
         && limit.is_none_or(|n| n >= 128)
         && compiled_casts.is_none()
@@ -1997,32 +2339,6 @@ pub(crate) fn parse_raw_slice(
         && compiled_casts.is_none()
         && data.len() >= 4096
         && data.is_ascii();
-    if immutable_for_detach
-        && data.len() >= 2 * 1024 * 1024
-        && compiled_casts.is_none()
-        && requested_columns.is_none()
-        && limit.is_none()
-        && cfg.standard_newline
-        && delim.len() == 1
-        && !matches!(delim[0], b'"' | b'\n' | b'\r')
-        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
-    {
-        let parse = if cached {
-            row_blocks::parse::<true>
-        } else {
-            row_blocks::parse::<false>
-        };
-        return parse(
-            py,
-            data,
-            cfg,
-            header_mode,
-            cast_auto,
-            source_is_ascii,
-            frozen,
-            frozen_dict,
-        );
-    }
     if !cached && matches!(header_mode, HeaderMode::None) && !cast_auto && compiled_casts.is_none()
     {
         let mut sink = RawRows {
@@ -2245,6 +2561,44 @@ pub fn parse_path(
     let limit_n = limit.map(|l| usize::try_from(l.max(0)).unwrap_or(0));
     let packed = packed.unwrap_or(true);
 
+    let delim_std = match delimiter.filter(|s| !s.is_empty()) {
+        None => true,
+        Some(d) => {
+            let b = d.as_bytes();
+            b.len() == 1 && !matches!(b[0], b'"' | b'\r' | b'\n')
+        }
+    };
+    let nl_std = match newline.filter(|s| !s.is_empty()) {
+        None => true,
+        Some(n) => matches!(n.as_bytes(), b"\n" | b"\r\n" | b"\r"),
+    };
+    if !layout_columns
+        && compiled_casts.is_none()
+        && req_cols.is_none()
+        && limit_n.is_none()
+        && delim_std
+        && nl_std
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+    {
+        let file = py
+            .detach(|| std::fs::File::open(&path))
+            .map_err(PyErr::from)?;
+        let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if file_len >= 2 * 1024 * 1024 {
+            return stream_blocks::parse_file_to_list(
+                py,
+                file,
+                file_len as usize,
+                delimiter,
+                newline,
+                header_mode,
+                cast_auto,
+                skip_n,
+                frozen,
+            );
+        }
+    }
+
     let bytes = py.detach(|| std::fs::read(&path)).map_err(PyErr::from)?;
 
     parse_raw_slice(
@@ -2283,4 +2637,78 @@ pub fn detect_newline_py(source: &Bound<'_, PyAny>) -> PyResult<&'static str> {
     }
     let buf = extract_buffer_bytes(source)?;
     Ok(detect_newline(buf.as_slice()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BlockFlags, is_range_ascii, prescan_block_16b};
+
+    #[test]
+    fn test_non_ascii_blocks_bitset() {
+        // Pure-ASCII input must leave bitmap empty and detect quote/CR flags.
+        let mut ascii_buf = vec![b'a'; 16 * 130 + 17];
+        let mut bits = vec![123u64];
+        assert_eq!(
+            prescan_block_16b(&ascii_buf, &mut bits),
+            BlockFlags {
+                has_quote: false,
+                has_cr: false,
+                is_ascii: true,
+            }
+        );
+        assert!(bits.is_empty());
+
+        ascii_buf[70] = b'"';
+        ascii_buf[16 * 130 + 5] = b'\r';
+        assert_eq!(
+            prescan_block_16b(&ascii_buf, &mut bits),
+            BlockFlags {
+                has_quote: true,
+                has_cr: true,
+                is_ascii: true,
+            }
+        );
+        assert!(bits.is_empty());
+
+        // 16B granularity: mark chunk 0, chunk 2 (within same 64B block as chunk 0),
+        // chunk 63, chunk 64, and tail chunk 131 as non-ASCII.
+        let mut buf = vec![b'a'; 16 * 130 + 17];
+        buf[5] = 0xC3;
+        buf[2 * 16 + 3] = 0xD0;
+        buf[63 * 16 + 10] = 0xE2;
+        buf[64 * 16] = 0x80;
+        buf[130 * 16 + 16] = 0xFF;
+        buf[16 + 2] = b'"';
+
+        let flags = prescan_block_16b(&buf, &mut bits);
+        assert_eq!(
+            flags,
+            BlockFlags {
+                has_quote: true,
+                has_cr: false,
+                is_ascii: false,
+            }
+        );
+        // 16 * 130 + 17 = 2097 bytes => 132 16B chunks => 3 u64 words.
+        assert_eq!(bits.len(), 3);
+
+        // Single-chunk checks (16B precision inside a 64B stride)
+        assert!(!is_range_ascii(&bits, 0, 10));
+        assert!(is_range_ascii(&bits, 16, 32));
+        assert!(!is_range_ascii(&bits, 32, 48));
+        assert!(is_range_ascii(&bits, 48, 64));
+        assert!(is_range_ascii(&bits, 62 * 16, 63 * 16));
+        assert!(!is_range_ascii(&bits, 63 * 16, 63 * 16 + 1));
+        assert!(!is_range_ascii(&bits, 64 * 16, 64 * 16 + 1));
+        assert!(is_range_ascii(&bits, 65 * 16, 131 * 16));
+        assert!(!is_range_ascii(&bits, 131 * 16, 131 * 16 + 1));
+
+        // Cross-chunk and cross-word checks
+        assert!(is_range_ascii(&bits, 48, 63 * 16));
+        assert!(!is_range_ascii(&bits, 48, 63 * 16 + 1));
+        assert!(!is_range_ascii(&bits, 62 * 16, 65 * 16));
+        assert!(is_range_ascii(&bits, 65 * 16 + 5, 131 * 16));
+        assert!(!is_range_ascii(&bits, 65 * 16 + 5, 131 * 16 + 1));
+        assert!(is_range_ascii(&bits, 100, 100));
+    }
 }

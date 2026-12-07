@@ -1,10 +1,10 @@
-use std::thread;
+use std::sync::Arc;
 
 use super::worker_strings::{SourcePartition, WorkerStrings};
 
-use super::{ColStorage, ColumnarSink, HeaderMode, StringColumn, field_bucket};
+use super::{ColStorage, ColumnarSink, HeaderMode, StringColumn, field_bucket, prescan_block_16b};
 use crate::core::cast::{AutoCast, autocast_unquoted};
-use crate::core::scanner::{Control, RowSink, ScanConfig, scan_csv};
+use crate::core::scanner::{Control, RowSink, ScanConfig, scan_csv, scan_csv_with_flags};
 use crate::py_parse::{new_py_bool, new_py_f64, new_py_i64, new_py_none, set_seq_item_unchecked};
 use crate::py_util::{new_field_str, new_py_str};
 use pyo3::{ffi, prelude::*};
@@ -12,9 +12,7 @@ use pyo3::{ffi, prelude::*};
 impl ColumnarSink {
     pub(super) fn scan_immutable(&mut self, data: &[u8], cfg: ScanConfig<'_>) {
         const MIN_PER_WORKER: usize = 1024 * 1024;
-        // Large partitions can occupy additional cores without multiplying threads on small calls.
-        let cap = (data.len() / (8 * MIN_PER_WORKER)).clamp(8, 12);
-        let max_workers = (data.len() / MIN_PER_WORKER).min(cap);
+        let max_workers = data.len() / MIN_PER_WORKER;
         if max_workers >= 2
             && self.has_header
             && self.requested_columns.is_none()
@@ -23,7 +21,7 @@ impl ColumnarSink {
             && cfg.delim.len() == 1
             && !matches!(cfg.delim[0], b'"' | b'\n' | b'\r')
         {
-            let workers = crate::core::worker_budget(cap, max_workers);
+            let workers = crate::core::worker_budget(usize::MAX, max_workers);
             if workers >= 2 && self.scan_chunks(data, cfg, 32 * 1024, workers) {
                 return;
             }
@@ -72,58 +70,51 @@ impl ColumnarSink {
                 .iter()
                 .zip(repeated)
                 .any(|(col, distinct)| matches!(col, ColStorage::Str(_)) && distinct.is_none());
-            let parts = thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(chunks.len());
-                for (i, &bytes) in chunks.iter().enumerate() {
-                    let last = i + 1 == chunks.len();
-                    let handle = thread::Builder::new().spawn_scoped(scope, move || {
-                        // LF count is only a capacity hint. Embedded or blank
-                        // lines cannot cause disproportionate preallocation.
-                        let rows = (memchr::memchr_iter(b'\n', bytes).count() + 1)
-                            .min(bytes.len().saturating_mul(2) / row_width.max(1));
-                        let partition = SourcePartition {
-                            // Addresses only classify scanner fields. Materialization
-                            // indexes the original, live source slice by offset.
-                            address: bytes.as_ptr() as usize,
-                            offset: bytes.as_ptr() as usize - data.as_ptr() as usize,
-                            length: bytes.len(),
-                            ascii: uses_source && bytes.is_ascii(),
-                        };
-                        let cols = columns
-                            .iter()
-                            .zip(repeated)
-                            .map(|(c, &distinct)| c.empty_partition(rows, distinct, partition))
-                            .collect();
-                        let mut sink = UniformPartition {
-                            cols,
-                            open_quote: false,
-                        };
-                        scan_csv(bytes, cfg, &mut sink).ok()?;
-                        (last || !sink.open_quote).then_some(sink.cols)
-                    });
-                    match handle {
-                        Ok(handle) => handles.push(handle),
-                        Err(_) => break,
-                    }
+            let mut results: Vec<Option<Vec<ColStorage>>> =
+                (0..chunks.len()).map(|_| None).collect();
+            let data_addr = data.as_ptr() as usize;
+            let last_idx = chunks.len() - 1;
+            crate::core::pool::run_mut_slice(&mut results, |i, slot| {
+                let bytes = chunks[i];
+                let last = i == last_idx;
+                // LF count is only a capacity hint. Embedded or blank
+                // lines cannot cause disproportionate preallocation.
+                let rows = (memchr::memchr_iter(b'\n', bytes).count() + 1)
+                    .min(bytes.len().saturating_mul(2) / row_width.max(1));
+                let mut bits = Vec::new();
+                let flags = prescan_block_16b(bytes, &mut bits);
+                let ascii = uses_source && flags.is_ascii;
+                let non_ascii_blocks = if uses_source && !flags.is_ascii {
+                    Some(Arc::<[u64]>::from(bits))
+                } else {
+                    None
+                };
+                let partition = SourcePartition {
+                    // Addresses only classify scanner fields. Materialization
+                    // indexes the original, live source slice by offset.
+                    address: bytes.as_ptr() as usize,
+                    offset: bytes.as_ptr() as usize - data_addr,
+                    length: bytes.len(),
+                    ascii,
+                    non_ascii_blocks,
+                };
+                let cols = columns
+                    .iter()
+                    .zip(repeated)
+                    .map(|(c, &distinct)| c.empty_partition(rows, distinct, &partition))
+                    .collect();
+                let mut sink = UniformPartition {
+                    cols,
+                    open_quote: false,
+                };
+                if scan_csv_with_flags(bytes, cfg, flags.has_quote, flags.has_cr, &mut sink).is_ok()
+                    && (last || !sink.open_quote)
+                {
+                    *slot = Some(sink.cols);
                 }
-                // Join even after an invalid cut or worker failure. Unjoined
-                // worker panics would otherwise be rethrown by thread::scope.
-                let mut complete = handles.len() == chunks.len();
-                let mut parts = Vec::with_capacity(handles.len());
-                for handle in handles {
-                    let Some(part) = handle.join().ok().flatten() else {
-                        complete = false;
-                        parts.clear();
-                        continue;
-                    };
-                    if complete {
-                        parts.push(part);
-                    }
-                }
-                complete.then_some(parts)
             });
-            if let Some(parts) = parts {
-                self.parts = parts;
+            if results.iter().all(Option::is_some) {
+                self.parts = results.into_iter().map(Option::unwrap).collect();
                 return true;
             }
         }
@@ -157,28 +148,45 @@ impl RowSink for UniformPartition {
         self.open_quote = true;
     }
 
-    #[inline]
+    #[inline(always)]
     fn cell(&mut self, col: usize, bytes: &[u8], quoted: bool) -> Result<(), ()> {
-        let column = &mut self.cols[col];
-        if let ColStorage::Str(strings) = column {
-            strings.push(bytes);
-            return Ok(());
-        }
-        if quoted {
-            return Err(());
-        }
-        match (column, autocast_unquoted(bytes)) {
-            (ColStorage::Int(values), AutoCast::Int(n)) => values.push(n),
-            (ColStorage::Float(values), AutoCast::Float(n)) => values.push(n),
-            (ColStorage::Float(values), AutoCast::Int(n))
-                if n.unsigned_abs() <= super::MAX_SAFE_INTEGER =>
-            {
-                values.push(n as f64)
+        match &mut self.cols[col] {
+            ColStorage::Str(strings) => {
+                strings.push(bytes);
+                Ok(())
             }
-            (ColStorage::Bool(values), AutoCast::Bool(b)) => values.push(u8::from(b)),
-            _ => return Err(()),
+            ColStorage::Int(values) => {
+                if quoted {
+                    return Err(());
+                }
+                let n = parse_i64_fast(bytes).ok_or(())?;
+                values.push(n);
+                Ok(())
+            }
+            ColStorage::Float(values) => {
+                if quoted {
+                    return Err(());
+                }
+                let f = parse_f64_fast(bytes).ok_or(())?;
+                values.push(f);
+                Ok(())
+            }
+            ColStorage::Bool(values) => {
+                if quoted {
+                    return Err(());
+                }
+                let b = if bytes == b"true" {
+                    1u8
+                } else if bytes == b"false" {
+                    0u8
+                } else {
+                    return Err(());
+                };
+                values.push(b);
+                Ok(())
+            }
+            _ => unreachable!("only uniform columns can be partitioned"),
         }
-        Ok(())
     }
 
     fn end_row(&mut self, width: usize) -> Result<Control, ()> {
@@ -189,6 +197,109 @@ impl RowSink for UniformPartition {
             strings.push_none();
         }
         Ok(Control::Continue)
+    }
+}
+
+const POW10: [f64; 16] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+];
+
+#[inline(always)]
+fn parse_i64_fast(bytes: &[u8]) -> Option<i64> {
+    let &first = bytes.first()?;
+    let negative = first == b'-';
+    let digits = if negative || first == b'+' {
+        &bytes[1..]
+    } else {
+        bytes
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    if digits.len() <= 18 {
+        let mut value = 0i64;
+        for &b in digits {
+            let d = b.wrapping_sub(b'0');
+            if d > 9 {
+                return None;
+            }
+            value = value * 10 + i64::from(d);
+        }
+        return Some(if negative { -value } else { value });
+    }
+    match autocast_unquoted(bytes) {
+        AutoCast::Int(n) => Some(n),
+        _ => None,
+    }
+}
+
+#[inline(always)]
+fn parse_f64_fast(bytes: &[u8]) -> Option<f64> {
+    let &first = bytes.first()?;
+    let negative = first == b'-';
+    let digits = if negative || first == b'+' {
+        &bytes[1..]
+    } else {
+        bytes
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    if digits.len() <= 16 {
+        let mut n = 0usize;
+        let mut value = 0i64;
+        while n < digits.len() {
+            let d = digits[n].wrapping_sub(b'0');
+            if d > 9 {
+                break;
+            }
+            value = value * 10 + i64::from(d);
+            n += 1;
+        }
+        if n == digits.len() {
+            if n <= 15 {
+                let f = value as f64;
+                return Some(if negative && value != 0 { -f } else { f });
+            }
+            return match autocast_unquoted(bytes) {
+                AutoCast::Int(v) if v.unsigned_abs() <= super::MAX_SAFE_INTEGER => Some(v as f64),
+                _ => None,
+            };
+        }
+        if digits[n] == b'.' {
+            if digits.len() == 1 {
+                return None;
+            }
+            let fraction = &digits[n + 1..];
+            let mut mantissa = value;
+            for &b in fraction {
+                let d = b.wrapping_sub(b'0');
+                if d > 9 {
+                    if matches!(b, b'e' | b'E') {
+                        return match autocast_unquoted(bytes) {
+                            AutoCast::Float(f) => Some(f),
+                            _ => None,
+                        };
+                    }
+                    return None;
+                }
+                mantissa = mantissa * 10 + i64::from(d);
+            }
+            let f = mantissa as f64 / POW10[fraction.len()];
+            return Some(if negative && mantissa != 0 { -f } else { f });
+        }
+        if matches!(digits[n], b'e' | b'E') {
+            return match autocast_unquoted(bytes) {
+                AutoCast::Float(f) => Some(f),
+                _ => None,
+            };
+        }
+        return None;
+    }
+    match autocast_unquoted(bytes) {
+        AutoCast::Float(f) => Some(f),
+        AutoCast::Int(v) if v.unsigned_abs() <= super::MAX_SAFE_INTEGER => Some(v as f64),
+        _ => None,
     }
 }
 
@@ -236,7 +347,7 @@ impl ColStorage {
         &self,
         rows: usize,
         distinct: Option<usize>,
-        partition: SourcePartition,
+        partition: &SourcePartition,
     ) -> Self {
         match self {
             Self::Int(_) => Self::Int(Vec::with_capacity(rows)),
@@ -291,8 +402,54 @@ impl ColStorage {
                 .checked_mul(8)
                 .filter(|&n| n <= isize::MAX as usize)
                 .ok_or_else(|| pyo3::exceptions::PyOverflowError::new_err("array is too large"))?;
-            // The constructor may run arbitrary Python. Only expose an owning
-            // Python bytes object, never a view over temporary Rust allocations.
+            let array = match array_ctor {
+                Some(ctor) => ctor,
+                None => {
+                    let ctor = py.import("array")?.getattr("array")?;
+                    array_ctor.insert(ctor)
+                }
+            };
+            if len == 0 {
+                return Ok(array.call1((typecode,))?.into_ptr());
+            }
+            // Allocate the final array.array directly and copy each partition's
+            // slice into its writable buffer, avoiding a full-size PyBytes copy.
+            let seed = array.call1((typecode, &b"\0\0\0\0\0\0\0\0"[..]))?;
+            let arr = unsafe {
+                Bound::<PyAny>::from_owned_ptr_or_err(
+                    py,
+                    ffi::PySequence_Repeat(seed.as_ptr(), len as ffi::Py_ssize_t),
+                )?
+            };
+            let mut view = std::mem::MaybeUninit::<ffi::Py_buffer>::zeroed();
+            let got_buf = unsafe {
+                ffi::PyObject_GetBuffer(arr.as_ptr(), view.as_mut_ptr(), ffi::PyBUF_WRITABLE) == 0
+            };
+            if got_buf {
+                let mut view = unsafe { view.assume_init() };
+                let valid = view.len == bytes as isize
+                    && !view.buf.is_null()
+                    && view.readonly == 0
+                    && unsafe { ffi::PyBuffer_IsContiguous(&view, b'C' as _) != 0 };
+                if valid {
+                    let mut offset = 0usize;
+                    let dst = view.buf.cast::<u8>();
+                    for part in columns {
+                        let raw = part.numeric_bytes();
+                        debug_assert!(offset + raw.len() <= bytes);
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(raw.as_ptr(), dst.add(offset), raw.len());
+                        }
+                        offset += raw.len();
+                    }
+                    unsafe { ffi::PyBuffer_Release(&mut view) };
+                    return Ok(arr.into_ptr());
+                }
+                unsafe { ffi::PyBuffer_Release(&mut view) };
+            } else {
+                unsafe { ffi::PyErr_Clear() };
+            }
+            // Fallback if `array.array` was monkeypatched with a non-buffer type.
             let raw = pyo3::types::PyBytes::new_with(py, bytes, |mut dest| {
                 for part in columns {
                     let raw = part.numeric_bytes();
@@ -302,13 +459,6 @@ impl ColStorage {
                 }
                 Ok(())
             })?;
-            let array = match array_ctor {
-                Some(ctor) => ctor,
-                None => {
-                    let ctor = py.import("array")?.getattr("array")?;
-                    array_ctor.insert(ctor)
-                }
-            };
             return Ok(array.call1((typecode, raw))?.into_ptr());
         }
 

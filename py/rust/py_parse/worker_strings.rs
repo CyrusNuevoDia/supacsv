@@ -1,6 +1,8 @@
+use std::sync::Arc;
+
 use super::StringColumn;
-use crate::py_parse::{new_py_none, set_seq_item_unchecked};
-use crate::py_util::{new_field_str, new_py_str};
+use crate::py_parse::{is_range_ascii, new_py_none, set_seq_item_unchecked};
+use crate::py_util::{new_compact_ascii_str, new_field_str, new_py_str};
 use pyo3::prelude::*;
 
 /// A worker either encodes repeated values or borrows fields from its immutable input.
@@ -11,11 +13,11 @@ pub(super) enum WorkerStrings {
 }
 
 impl WorkerStrings {
-    pub(super) fn new(rows: usize, distinct: Option<usize>, partition: SourcePartition) -> Self {
+    pub(super) fn new(rows: usize, distinct: Option<usize>, partition: &SourcePartition) -> Self {
         match distinct {
             Some(n) if n <= 16 => Self::Small(StringEncoder::new(rows, n)),
             Some(n) => Self::Repeated(StringEncoder::new(rows, n)),
-            None => Self::Source(SourceFields::new(rows, partition)),
+            None => Self::Source(SourceFields::new(rows, partition.clone())),
         }
     }
 
@@ -57,12 +59,13 @@ impl WorkerStrings {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct SourcePartition {
     pub(super) address: usize,
     pub(super) offset: usize,
     pub(super) length: usize,
     pub(super) ascii: bool,
+    pub(super) non_ascii_blocks: Option<Arc<[u64]>>,
 }
 
 pub(super) struct SourceFields {
@@ -127,6 +130,7 @@ impl SourceFields {
     ) -> PyResult<usize> {
         let part = self.partition;
         let bytes = &source[part.offset..part.offset + part.length];
+        let non_ascii = part.non_ascii_blocks.as_deref();
         let mut end = 0;
         let mut wide = self.wide.into_iter();
         let mut spills = spills.values();
@@ -146,7 +150,12 @@ impl SourceFields {
                         )
                     };
                     end = start + length;
-                    unsafe { new_field_str(py, &bytes[start..end], part.ascii)? }
+                    if part.ascii || non_ascii.is_some_and(|bits| is_range_ascii(bits, start, end))
+                    {
+                        unsafe { new_compact_ascii_str(py, &bytes[start..end])? }
+                    } else {
+                        unsafe { new_field_str(py, &bytes[start..end], false)? }
+                    }
                 }
             };
             unsafe { set_seq_item_unchecked(seq.as_ptr(), index, obj, frozen) };

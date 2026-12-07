@@ -340,6 +340,7 @@ pub(crate) struct DictHeaderCache(OnceLock<DictHeader>);
 
 struct DictHeader {
     skip_empty: bool,
+    dense_verified: bool,
     keys: Py<PyTuple>,
     template: Py<PyAny>,
     hashes: Box<[ffi::Py_hash_t]>,
@@ -400,6 +401,12 @@ impl DictHeaderCache {
                     .items
                     .iter()
                     .any(|&s| unsafe { ffi::PyUnicode_GET_LENGTH(s) } == 0);
+            let dense_verified = template.len()? == items.len()
+                && crate::py_writer::dict::dense::supported(py)
+                && unsafe {
+                    crate::py_writer::dict::dense::entries(template.as_ptr(), items.len())
+                }
+                .is_some_and(|entries| entries.iter().zip(items).all(|(e, &k)| e.key == k));
             let hashes = items
                 .iter()
                 .map(|&key| unsafe { ffi::PyObject_Hash(key) })
@@ -407,6 +414,7 @@ impl DictHeaderCache {
             let _ = self.0.set(DictHeader {
                 hashes,
                 skip_empty,
+                dense_verified,
                 keys: keys.unbind(),
                 template: template.unbind(),
             });
@@ -455,6 +463,7 @@ fn ordinary_names<'py>(owner: DictOwner<'_, 'py>) -> PyResult<Option<Bound<'py, 
 pub(crate) struct RegularDictRow<'cache, 'py> {
     pub(crate) skip_empty: bool,
     dict: Bound<'py, PyAny>,
+    entries_ptr: *mut crate::py_writer::dict::dense::Entry,
     keys: &'cache [*mut ffi::PyObject],
     hashes: &'cache [ffi::Py_hash_t],
 }
@@ -479,8 +488,18 @@ impl<'cache, 'py: 'cache> RegularDictRow<'cache, 'py> {
         let Some(names) = ordinary_names(owner)? else {
             return Ok(None);
         };
-        Ok(header.matches(&names).then_some(Self {
+        if !header.matches(&names) {
+            return Ok(None);
+        }
+        let entries_ptr = if header.dense_verified && count > 0 {
+            unsafe { crate::py_writer::dict::dense::entries_mut(dict.as_ptr(), count) }
+                .map_or(std::ptr::null_mut(), |entries| entries.as_mut_ptr())
+        } else {
+            std::ptr::null_mut()
+        };
+        Ok(Some(Self {
             dict,
+            entries_ptr,
             keys,
             skip_empty: header.skip_empty,
             hashes: &header.hashes,
@@ -489,6 +508,17 @@ impl<'cache, 'py: 'cache> RegularDictRow<'cache, 'py> {
 
     #[inline]
     pub(crate) unsafe fn set_owned(&self, i: usize, value: *mut ffi::PyObject) -> PyResult<()> {
+        if !self.entries_ptr.is_null() {
+            unsafe {
+                let slot = &mut (*self.entries_ptr.add(i)).value;
+                let old = *slot;
+                *slot = value;
+                if !old.is_null() {
+                    ffi::Py_DECREF(old);
+                }
+            }
+            return Ok(());
+        }
         let rc = unsafe {
             _PyDict_SetItem_KnownHash(self.dict.as_ptr(), self.keys[i], value, self.hashes[i])
         };

@@ -100,10 +100,214 @@ impl CodeUnit for u8 {
 
 impl CodeUnit for u16 {
     const KIND: i32 = 2;
+
+    #[inline]
+    fn find(chars: &[u16], byte: u8) -> usize {
+        let target = u16::from(byte);
+        let len = chars.len();
+        let mut i = 0usize;
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        unsafe {
+            use std::arch::aarch64::*;
+            let v_t = vdupq_n_u16(target);
+            while i + 8 <= len {
+                let v = vld1q_u16(chars.as_ptr().add(i));
+                let eq = vceqq_u16(v, v_t);
+                let bits = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(eq)));
+                if bits != 0 {
+                    return i + (bits.trailing_zeros() as usize >> 3);
+                }
+                i += 8;
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use std::arch::x86_64::*;
+            let v_t = _mm_set1_epi16(target as i16);
+            while i + 8 <= len {
+                let v = _mm_loadu_si128(chars.as_ptr().add(i).cast());
+                let m = _mm_movemask_epi8(_mm_cmpeq_epi16(v, v_t)) as u32;
+                if m != 0 {
+                    return i + (m.trailing_zeros() as usize >> 1);
+                }
+                i += 8;
+            }
+        }
+        while i < len {
+            if chars[i] == target {
+                return i;
+            }
+            i += 1;
+        }
+        len
+    }
+
+    #[inline]
+    fn boundary(chars: &[u16], delim: u8) -> usize {
+        let d = u16::from(delim);
+        let len = chars.len();
+        let mut i = 0usize;
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        unsafe {
+            use std::arch::aarch64::*;
+            let v_d = vdupq_n_u16(d);
+            let v_lf = vdupq_n_u16(10);
+            let v_cr = vdupq_n_u16(13);
+            while i + 8 <= len {
+                let v = vld1q_u16(chars.as_ptr().add(i));
+                let eq = vorrq_u16(
+                    vorrq_u16(vceqq_u16(v, v_d), vceqq_u16(v, v_lf)),
+                    vceqq_u16(v, v_cr),
+                );
+                let bits = vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(eq)));
+                if bits != 0 {
+                    return i + (bits.trailing_zeros() as usize >> 3);
+                }
+                i += 8;
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use std::arch::x86_64::*;
+            let v_d = _mm_set1_epi16(d as i16);
+            let v_lf = _mm_set1_epi16(10);
+            let v_cr = _mm_set1_epi16(13);
+            while i + 8 <= len {
+                let v = _mm_loadu_si128(chars.as_ptr().add(i).cast());
+                let eq = _mm_or_si128(
+                    _mm_or_si128(_mm_cmpeq_epi16(v, v_d), _mm_cmpeq_epi16(v, v_lf)),
+                    _mm_cmpeq_epi16(v, v_cr),
+                );
+                let m = _mm_movemask_epi8(eq) as u32;
+                if m != 0 {
+                    return i + (m.trailing_zeros() as usize >> 1);
+                }
+                i += 8;
+            }
+        }
+        while i < len {
+            let c = chars[i];
+            if c == d || c == 10 || c == 13 {
+                return i;
+            }
+            i += 1;
+        }
+        len
+    }
 }
 
 impl CodeUnit for u32 {
     const KIND: i32 = 4;
+
+    #[inline]
+    fn find(chars: &[u32], byte: u8) -> usize {
+        let target = u32::from(byte);
+        let len = chars.len();
+        let mut i = 0usize;
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        unsafe {
+            use std::arch::aarch64::*;
+            let v_t = vdupq_n_u32(target);
+            while i + 4 <= len {
+                let v = vld1q_u32(chars.as_ptr().add(i));
+                let eq = vceqq_u32(v, v_t);
+                let bits = vget_lane_u64::<0>(vreinterpret_u64_u16(vshrn_n_u32::<16>(eq)));
+                if bits != 0 {
+                    return i + (bits.trailing_zeros() as usize >> 4);
+                }
+                i += 4;
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use std::arch::x86_64::*;
+            let v_t = _mm_set1_epi32(target as i32);
+            while i + 4 <= len {
+                let v = _mm_loadu_si128(chars.as_ptr().add(i).cast());
+                let m = _mm_movemask_epi8(_mm_cmpeq_epi32(v, v_t)) as u32;
+                if m != 0 {
+                    return i + (m.trailing_zeros() as usize >> 2);
+                }
+                i += 4;
+            }
+        }
+        while i < len {
+            if chars[i] == target {
+                return i;
+            }
+            i += 1;
+        }
+        len
+    }
+
+    #[inline]
+    fn boundary(chars: &[u32], delim: u8) -> usize {
+        let d = u32::from(delim);
+        let len = chars.len();
+        let mut i = 0usize;
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
+        unsafe {
+            use std::arch::aarch64::*;
+            let v_d = vdupq_n_u32(d);
+            let v_lf = vdupq_n_u32(10);
+            let v_cr = vdupq_n_u32(13);
+            while i + 4 <= len {
+                let v = vld1q_u32(chars.as_ptr().add(i));
+                let eq = vorrq_u32(
+                    vorrq_u32(vceqq_u32(v, v_d), vceqq_u32(v, v_lf)),
+                    vceqq_u32(v, v_cr),
+                );
+                let bits = vget_lane_u64::<0>(vreinterpret_u64_u16(vshrn_n_u32::<16>(eq)));
+                if bits != 0 {
+                    return i + (bits.trailing_zeros() as usize >> 4);
+                }
+                i += 4;
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            use std::arch::x86_64::*;
+            let v_d = _mm_set1_epi32(d as i32);
+            let v_lf = _mm_set1_epi32(10);
+            let v_cr = _mm_set1_epi32(13);
+            while i + 4 <= len {
+                let v = _mm_loadu_si128(chars.as_ptr().add(i).cast());
+                let eq = _mm_or_si128(
+                    _mm_or_si128(_mm_cmpeq_epi32(v, v_d), _mm_cmpeq_epi32(v, v_lf)),
+                    _mm_cmpeq_epi32(v, v_cr),
+                );
+                let m = _mm_movemask_epi8(eq) as u32;
+                if m != 0 {
+                    return i + (m.trailing_zeros() as usize >> 2);
+                }
+                i += 4;
+            }
+        }
+        while i < len {
+            let c = chars[i];
+            if c == d || c == 10 || c == 13 {
+                return i;
+            }
+            i += 1;
+        }
+        len
+    }
 }
 
 // Multiline and escaped fields usually contain only one-byte code points.
