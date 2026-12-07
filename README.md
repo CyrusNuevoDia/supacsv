@@ -2,8 +2,8 @@
 
 **Fast, zero-dependency, SIMD-accelerated RFC 4180 CSV/TSV libraries for JavaScript/TypeScript and Python.**
 
-- **JavaScript & TypeScript ([`ts/`](ts/README.md)):** 2.8×–21.2× faster parsing, crossing 1.9 GB/s on Bun and holding 60fps in Chrome with inline WebAssembly SIMD128 and Web Workers.
-- **Python ([`py/`](py/README.md)):** Opinionated `json`-inspired API (`load`, `loads`, `dump`, `dumps`, `stream`, columnar `array.array`) plus a byte-for-byte stdlib `csv` drop-in (`from supacsv import csv`) — 2.8×–6.1× faster parsing (crossing 1.1 GB/s), 2.8×–6.5× faster constant-memory streaming, and 3.2×–101.1× faster encoding (up to 11.5 GB/s) powered by a native Rust SIMD extension for Python `3.10–3.15` and free-threaded `3.14t`/`3.15t`.
+- **JavaScript & TypeScript ([`ts/`](ts/README.md)):** 2.9×–21.3× faster parsing, crossing 2 GB/s on Bun and 2.3 GB/s on Node, and holding 60fps in Chrome with inline WebAssembly SIMD128 and Web Workers.
+- **Python ([`py/`](py/README.md)):** Opinionated `json`-inspired API (`load`, `loads`, `dump`, `dumps`, `stream`, columnar `array.array`) plus a byte-for-byte stdlib `csv` drop-in (`from supacsv import csv`) — 2.7×–5.9× faster parsing (crossing 1.1 GB/s), 2.7×–6.2× faster constant-memory streaming, and 2.9×–102.6× faster encoding (up to 11.1 GB/s) powered by a native Rust SIMD extension for Python `3.10–3.15` and free-threaded `3.14t`/`3.15t`.
 
 ## Packages
 
@@ -18,9 +18,9 @@ Geometric-mean speedup ranges of `supacsv` over every benchmarked library across
 
 | Operation | Bun `1.4.5` | Node `v26.14.0` | Chrome `158` | CPython `3.15.2` |
 | --- | ---: | ---: | ---: | ---: |
-| Parsing | **2.8×–21.2×** faster | **2.7×–20.2×** faster | **2.9×–16.9×** faster | **2.8×–6.1×** faster |
-| Streaming | **2.5×–40.4×** faster | **4.3×–41.8×** faster | — | **2.8×–6.5×** faster |
-| Encoding | **3.0×–8.2×** faster | **2.1×–5.7×** faster | **4.0×–11.1×** faster | **3.2×–101.1×** faster |
+| Parsing | **2.9×–21.3×** faster | **2.8×–20.2×** faster | **2.9×–16.0×** faster | **2.7×–5.9×** faster |
+| Streaming | **2.6×–39.6×** faster | **4.3×–42.1×** faster | **5.5×–29.2×** faster | **2.7×–6.2×** faster |
+| Encoding | **2.9×–8.1×** faster | **2.0×–5.7×** faster | **4.1×–10.7×** faster | **2.9×–102.6×** faster |
 
 See [ts/benchmarks/README.md](ts/benchmarks/README.md) for Bun, Node, and Chrome charts and raw CSVs, and [py/benchmarks/README.md](py/benchmarks/README.md) for CPython charts and raw CSVs.
 

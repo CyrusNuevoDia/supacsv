@@ -1,6 +1,6 @@
 # supacsv benchmarks
 
-**`supacsv` is the fastest CSV/TSV library for JavaScript — 2.8×–21.2× faster parsing, crossing 1.9 GB/s on Bun and holding 60fps in Chrome with zero dependencies.**
+**`supacsv` is the fastest CSV/TSV library for JavaScript — 2.9×–21.3× faster parsing, crossing 2 GB/s on Bun and 2.3 GB/s on Node, and holding 60fps in Chrome with zero dependencies.**
 
 ## Summary
 
@@ -8,9 +8,9 @@ Geometric-mean speedup ranges of `supacsv` over every library across all modes (
 
 | Operation | Bun `1.4.5` | Node `v26.14.0` | Chrome `158` |
 | --- | ---: | ---: | ---: |
-| Parsing | **2.8×–21.2×** faster (253–702 MB/s) | **2.7×–20.2×** faster (191–519 MB/s) | **2.9×–16.9×** faster (57–763 MB/s) |
-| Streaming | **2.5×–40.4×** faster (848–1,380 MB/s) | **4.3×–41.8×** faster (911–941 MB/s) | — |
-| Encoding | **3.0×–8.2×** faster (105–1,919 MB/s) | **2.1×–5.7×** faster (100–339 MB/s) | **4.0×–11.1×** faster (117–1,190 MB/s) |
+| Parsing | **2.9×–21.3×** faster (268–738 MB/s) | **2.8×–20.2×** faster (203–558 MB/s) | **2.9×–16.0×** faster (59–741 MB/s) |
+| Streaming | **2.6×–39.6×** faster (897–1,441 MB/s) | **4.3×–42.1×** faster (922–945 MB/s) | **5.5×–29.2×** faster (360–1,069 MB/s) |
+| Encoding | **2.9×–8.1×** faster (107–2,055 MB/s) | **2.0×–5.7×** faster (97–364 MB/s) | **4.1×–10.7×** faster (89–1,262 MB/s) |
 
 ## Charts
 

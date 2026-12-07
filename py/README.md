@@ -1,6 +1,6 @@
 # supacsv
 
-**Fast, zero-dependency, Rust SIMD-accelerated RFC 4180 CSV/TSV parser, encoder, and stdlib `csv` drop-in for Python — 2.8×–6.1× faster parsing (crossing 1.1 GB/s), 2.8×–6.5× faster constant-memory streaming, and 3.2×–101.1× faster encoding (up to 11.5 GB/s).**
+**Fast, zero-dependency, Rust SIMD-accelerated RFC 4180 CSV/TSV parser, encoder, and stdlib `csv` drop-in for Python — 2.7×–5.9× faster parsing (crossing 1.1 GB/s), 2.7×–6.2× faster constant-memory streaming, and 2.9×–102.6× faster encoding (up to 11.1 GB/s).**
 
 Built for CPython `3.10–3.15`, including free-threaded `3.14t` and `3.15t` (`gil_used = false`). Ships an opinionated, `json`-inspired top-level API (`load`, `loads`, `dump`, `dumps`, `stream`) alongside a byte-for-byte stdlib `csv` drop-in (`from supacsv import csv`).
 
@@ -10,9 +10,9 @@ Built for CPython `3.10–3.15`, including free-threaded `3.14t` and `3.15t` (`g
 
 | Operation | CPython `3.15.2` |
 | --- | ---: |
-| Parsing | **2.8×–6.1×** faster (168–1,108 MB/s) |
-| Streaming | **2.8×–6.5×** faster (301–443 MB/s, <5 MB RSS) |
-| Encoding | **3.2×–101.1×** faster (2,087–11,462 MB/s) |
+| Parsing | **2.7×–5.9×** faster (179–1,154 MB/s) |
+| Streaming | **2.7×–6.2×** faster (300–470 MB/s, <5 MB RSS) |
+| Encoding | **2.9×–102.6×** faster (2,483–11,140 MB/s) |
 
 See [benchmarks/README.md](benchmarks/README.md) for reading and writing charts, `pyperf` methodology, and raw results ([cpython.csv](benchmarks/cpython.csv)).
 

@@ -1,97 +1,127 @@
 "runtime","dataset","size_bytes","operation","header","cast","parser","worker","mib_per_sec","wall_ms","max_raf_ms","peak_js_heap_delta_mib","rows"
-"Chrome 158","titanic.csv",60302,"parse",true,false,"supacsv/client",false,90.6,0.63,16.7,0.2,891
-"Chrome 158","titanic.csv",60302,"parse",true,false,"d3-dsv",false,34.3,1.68,16.7,0.3,891
-"Chrome 158","titanic.csv",60302,"parse",true,false,"PapaParse (main)",false,14.3,4.02,16.7,1,891
-"Chrome 158","titanic.csv",60302,"parse",true,false,"PapaParse (worker)",true,2.8,20.58,16.7,0.2,891
-"Chrome 158","titanic.csv",60302,"parse",true,false,"@std/csv",false,7.3,7.84,16.7,1.9,891
-"Chrome 158","titanic.csv",60302,"parse",true,false,"csv",false,9.3,6.21,16.7,1,891
-"Chrome 158","airports.csv",12769904,"parse",true,false,"supacsv/client (worker)",true,227,53.66,16.7,51.2,86436
-"Chrome 158","airports.csv",12769904,"parse",true,false,"d3-dsv",false,104.6,116.4,100,39,86436
-"Chrome 158","airports.csv",12769904,"parse",true,false,"PapaParse (main)",false,51.7,235.58,216.7,66.3,86436
-"Chrome 158","airports.csv",12769904,"parse",true,false,"PapaParse (worker)",true,34.1,357.49,50,37,86436
-"Chrome 158","airports.csv",12769904,"parse",true,false,"@std/csv",false,42.8,284.66,266.7,63.4,86436
-"Chrome 158","airports.csv",12769904,"parse",true,false,"csv",false,21,579.43,550,51.9,86436
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"supacsv/client (worker)",true,324.5,48.98,16.7,41.4,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"d3-dsv",false,194.5,81.69,50,27.3,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"PapaParse (main)",false,151.3,105.02,83.3,38.3,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"PapaParse (worker)",true,105.7,150.39,16.7,27.3,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"@std/csv",false,73.6,216.01,200,51.9,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv",false,24.3,655.29,633.3,285.5,50000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"supacsv/client (worker)",true,763.4,19.55,16.7,34.3,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"d3-dsv",false,174.4,85.56,66.7,35,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"PapaParse (main)",false,175.1,85.21,66.7,58.6,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"PapaParse (worker)",true,115.5,129.25,16.7,21.2,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"@std/csv",false,65.9,226.56,200,26.6,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv",false,22.7,658.04,633.3,281.3,25000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"supacsv/client (worker)",true,236.4,75.31,33.3,61.8,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"d3-dsv",false,151.5,117.52,100,72.7,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"PapaParse (main)",false,63.3,281.26,250,129.6,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"PapaParse (worker)",true,34.3,518.56,100,51.4,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"@std/csv",false,39.9,445.97,416.7,147.4,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv",false,15.1,1178.38,1150,375.7,20000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"supacsv/client (worker)",true,334.7,55.19,16.7,97.1,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"d3-dsv",false,121.5,152.06,133.3,86.9,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"PapaParse (main)",false,60.5,305.52,283.3,132.2,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"PapaParse (worker)",true,31.8,580.57,166.7,69.3,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"@std/csv",false,34.2,539.72,516.6,111.4,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"csv",false,15.1,1219.6,1199.9,388.8,200000
-"Chrome 158","titanic.csv",60302,"parse",true,true,"supacsv/client",false,56.9,1.01,16.7,0.2,891
-"Chrome 158","titanic.csv",60302,"parse",true,true,"d3-dsv",false,28.7,2,16.7,0.4,891
-"Chrome 158","titanic.csv",60302,"parse",true,true,"PapaParse (main)",false,10.5,5.45,16.7,1.4,891
-"Chrome 158","titanic.csv",60302,"parse",true,true,"PapaParse (worker)",true,3.8,15.19,16.7,0.2,891
-"Chrome 158","titanic.csv",60302,"parse",true,true,"csv",false,7.2,8.04,16.7,0.5,891
-"Chrome 158","airports.csv",12769904,"parse",true,true,"supacsv/client (worker)",true,371.6,32.77,16.7,49.2,86436
-"Chrome 158","airports.csv",12769904,"parse",true,true,"d3-dsv",false,64.6,188.44,166.7,34.4,86436
-"Chrome 158","airports.csv",12769904,"parse",true,true,"PapaParse (main)",false,38.2,318.43,300,78.2,86436
-"Chrome 158","airports.csv",12769904,"parse",true,true,"PapaParse (worker)",true,28.6,425.49,50,32.4,86436
-"Chrome 158","airports.csv",12769904,"parse",true,true,"csv",false,16.6,735.24,716.6,173.4,86436
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"supacsv/client (worker)",true,311.9,50.95,16.7,41.9,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"d3-dsv",false,132.7,119.81,100,21.9,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"PapaParse (main)",false,117.1,135.74,116.7,58.1,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"PapaParse (worker)",true,86.4,183.9,16.7,26.6,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"csv",false,22,720.8,700,263.2,50000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"supacsv/client (worker)",true,678.4,22,16.7,34.4,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"d3-dsv",false,129.9,114.86,83.3,28.7,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"PapaParse (main)",false,115.7,129.01,100,67.8,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"PapaParse (worker)",true,100.1,149.08,16.7,21.7,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"csv",false,21.1,706.8,683.3,57.4,25000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"supacsv/client (worker)",true,208.3,85.44,16.7,60.1,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"d3-dsv",false,54.1,328.91,300,62.2,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"PapaParse (main)",false,33.2,536.71,516.6,159.1,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"PapaParse (worker)",true,22,807.88,116.7,43.4,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"csv",false,12.1,1469.38,1449.9,356.9,20000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"supacsv/client (worker)",true,302.2,61.13,16.7,88.6,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"d3-dsv",false,69.6,265.26,233.3,65.2,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"PapaParse (main)",false,32.6,566.26,550,134.1,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"PapaParse (worker)",true,23.5,784.69,150,37.4,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"csv",false,12.5,1476.72,1449.9,360.5,200000
-"Chrome 158","titanic.csv",60302,"encode",true,"","supacsv/client",false,117.4,0.49,16.7,0.5,891
-"Chrome 158","titanic.csv",60302,"encode",true,"","d3-dsv",false,47.9,1.2,16.7,0.4,891
-"Chrome 158","titanic.csv",60302,"encode",true,"","@std/csv",false,16.5,3.48,16.7,1.3,891
-"Chrome 158","titanic.csv",60302,"encode",true,"","PapaParse",false,12.9,4.45,16.7,0.9,891
-"Chrome 158","titanic.csv",60302,"encode",true,"","csv",false,9.5,6.04,16.7,3.4,891
-"Chrome 158","airports.csv",12769904,"encode",true,"","supacsv/client",true,398.1,30.59,16.7,13.7,86436
-"Chrome 158","airports.csv",12769904,"encode",true,"","d3-dsv",false,99.9,121.88,115.6,53.1,86436
-"Chrome 158","airports.csv",12769904,"encode",true,"","@std/csv",false,83,146.75,132.6,38.1,86436
-"Chrome 158","airports.csv",12769904,"encode",true,"","PapaParse",false,37.6,323.73,315.7,69,86436
-"Chrome 158","airports.csv",12769904,"encode",true,"","csv",false,45.4,268.13,265.5,94,86436
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","supacsv/client",true,911.8,17.43,16.7,16.8,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","d3-dsv",false,228.4,69.58,65.5,42,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","@std/csv",false,207.8,76.46,65.5,26.9,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","PapaParse",false,107.5,147.81,132.2,40.2,50000
-"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","csv",false,107.4,147.94,132.2,61.7,50000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","supacsv/client",true,1190.1,12.54,16.7,15.4,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","d3-dsv",false,236.5,63.11,49.6,30.4,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","@std/csv",false,215.9,69.12,65.5,16.9,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","PapaParse",false,139.5,106.97,98.9,38.4,25000
-"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","csv",false,111.9,133.38,132.2,83.4,25000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","supacsv/client",true,188.2,94.61,16.7,40.9,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","d3-dsv",false,88.6,200.82,199.1,66.6,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","@std/csv",false,84,211.9,199.1,50.4,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","PapaParse",false,28.1,634.56,632.2,113.2,20000
-"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","csv",false,31.6,562.8,548.9,125.5,20000
-"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","supacsv/client",true,775.8,23.81,16.7,19.1,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","d3-dsv",false,75.6,244.26,232.2,80.7,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","@std/csv",false,62.5,295.34,282.2,64.2,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","PapaParse",false,23.3,793.19,782.2,169.1,200000
-"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","csv",false,24.2,763.75,749.5,181.4,200000
+"Chrome 158","titanic.csv",60302,"parse",true,false,"supacsv/client",false,89.9,0.64,16.7,0.2,891
+"Chrome 158","titanic.csv",60302,"parse",true,false,"d3-dsv",false,27.3,2.11,16.7,0.3,891
+"Chrome 158","titanic.csv",60302,"parse",true,false,"PapaParse (main)",false,13.2,4.34,16.7,1,891
+"Chrome 158","titanic.csv",60302,"parse",true,false,"PapaParse (worker)",true,5.7,10.17,16.7,0.2,891
+"Chrome 158","titanic.csv",60302,"parse",true,false,"@std/csv",false,6.5,8.9,16.7,1.9,891
+"Chrome 158","titanic.csv",60302,"parse",true,false,"csv",false,8.8,6.53,16.7,4.1,891
+"Chrome 158","airports.csv",12769904,"parse",true,false,"supacsv/client (worker)",true,218.6,55.7,16.7,51.4,86436
+"Chrome 158","airports.csv",12769904,"parse",true,false,"d3-dsv",false,102.1,119.27,100,39,86436
+"Chrome 158","airports.csv",12769904,"parse",true,false,"PapaParse (main)",false,52.1,233.73,216.7,67.3,86436
+"Chrome 158","airports.csv",12769904,"parse",true,false,"PapaParse (worker)",true,33.5,363.82,50,37,86436
+"Chrome 158","airports.csv",12769904,"parse",true,false,"@std/csv",false,42.9,283.78,266.7,63.2,86436
+"Chrome 158","airports.csv",12769904,"parse",true,false,"csv",false,20.2,603.6,583.3,51.3,86436
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"supacsv/client (worker)",true,292.6,54.31,16.7,41.7,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"d3-dsv",false,193.1,82.31,66.7,27.3,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"PapaParse (main)",false,150.6,105.51,83.3,38.4,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"PapaParse (worker)",true,104.7,151.84,16.7,27.3,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"@std/csv",false,73.1,217.35,200,51.8,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv",false,24.3,653.97,633.3,205.2,50000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"supacsv/client (worker)",true,741.4,20.13,16.7,34.3,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"d3-dsv",false,173.7,85.89,50,35.1,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"PapaParse (main)",false,173.5,86.01,66.7,58.5,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"PapaParse (worker)",true,109.4,136.35,16.7,21.2,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"@std/csv",false,65.9,226.6,200,26.6,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv",false,22.8,654,633.3,201.5,25000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"supacsv/client (worker)",true,261.6,68.03,16.7,61.8,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"d3-dsv",false,151.8,117.25,100,72.5,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"PapaParse (main)",false,64.9,274.39,250,129.9,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"PapaParse (worker)",true,34.2,519.77,100,51.4,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"@std/csv",false,39.7,448.82,416.7,147.5,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv",false,15.2,1167.36,1150,400.9,20000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"supacsv/client (worker)",true,276.7,66.76,16.7,89.7,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"d3-dsv",false,121.2,152.36,133.3,87,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"PapaParse (main)",false,61.4,300.83,283.3,123.2,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"PapaParse (worker)",true,32,576.81,150,69.3,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"@std/csv",false,34.9,529.82,500,129.2,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,false,"csv",false,15.8,1165.59,1133.3,414,200000
+"Chrome 158","titanic.csv",60302,"parse",true,true,"supacsv/client",false,59.3,0.97,16.7,0.2,891
+"Chrome 158","titanic.csv",60302,"parse",true,true,"d3-dsv",false,26.7,2.15,16.7,0.4,891
+"Chrome 158","titanic.csv",60302,"parse",true,true,"PapaParse (main)",false,11,5.22,16.7,1.4,891
+"Chrome 158","titanic.csv",60302,"parse",true,true,"PapaParse (worker)",true,6.2,9.28,16.7,0.2,891
+"Chrome 158","titanic.csv",60302,"parse",true,true,"csv",false,8,7.15,16.7,0.5,891
+"Chrome 158","airports.csv",12769904,"parse",true,true,"supacsv/client (worker)",true,304.5,40,16.7,50.6,86436
+"Chrome 158","airports.csv",12769904,"parse",true,true,"d3-dsv",false,66.7,182.56,150,34.4,86436
+"Chrome 158","airports.csv",12769904,"parse",true,true,"PapaParse (main)",false,39.1,311.81,283.3,77.9,86436
+"Chrome 158","airports.csv",12769904,"parse",true,true,"PapaParse (worker)",true,29.5,413.16,33.3,32.5,86436
+"Chrome 158","airports.csv",12769904,"parse",true,true,"csv",false,17.1,710.7,683.3,311.2,86436
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"supacsv/client (worker)",true,291.3,54.55,16.7,41.9,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"d3-dsv",false,141.7,112.12,83.3,21.9,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"PapaParse (main)",false,120.8,131.55,100,58,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"PapaParse (worker)",true,89.5,177.51,16.7,26.6,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"parse",true,true,"csv",false,23.3,683.15,666.6,192,50000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"supacsv/client (worker)",true,721,20.7,16.7,34.4,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"d3-dsv",false,134,111.37,83.3,28.7,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"PapaParse (main)",false,122.3,122.04,100,67.8,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"PapaParse (worker)",true,101.6,146.92,16.7,21.7,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"parse",true,true,"csv",false,22.1,674.43,650,201.7,25000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"supacsv/client (worker)",true,215.8,82.5,16.7,60,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"d3-dsv",false,56.1,317.38,300,62.1,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"PapaParse (main)",false,33.7,527.94,500,156.9,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"PapaParse (worker)",true,22.9,776.58,116.7,43.4,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"parse",true,true,"csv",false,12.9,1385.05,1366.6,382,20000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"supacsv/client (worker)",true,301.7,61.23,16.7,88.6,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"d3-dsv",false,70.1,263.65,233.3,65.2,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"PapaParse (main)",false,31.8,580.67,550,147.6,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"PapaParse (worker)",true,23,801.5,166.7,37.4,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"parse",true,true,"csv",false,12.5,1473.91,1449.9,385.9,200000
+"Chrome 158","titanic.csv",60302,"encode",true,"","supacsv/client",false,89.2,0.64,16.7,0.5,891
+"Chrome 158","titanic.csv",60302,"encode",true,"","d3-dsv",false,43.7,1.31,16.7,0.4,891
+"Chrome 158","titanic.csv",60302,"encode",true,"","@std/csv",false,47.7,1.21,16.7,1.3,891
+"Chrome 158","titanic.csv",60302,"encode",true,"","PapaParse",false,24.5,2.35,16.7,0.9,891
+"Chrome 158","titanic.csv",60302,"encode",true,"","csv",false,11.5,5.01,16.7,3.4,891
+"Chrome 158","airports.csv",12769904,"encode",true,"","supacsv/client",true,397.7,30.63,16.7,13.7,86436
+"Chrome 158","airports.csv",12769904,"encode",true,"","d3-dsv",false,98.3,123.9,115.5,53.1,86436
+"Chrome 158","airports.csv",12769904,"encode",true,"","@std/csv",false,83.2,146.35,132.2,38.1,86436
+"Chrome 158","airports.csv",12769904,"encode",true,"","PapaParse",false,37,329.19,315.5,69,86436
+"Chrome 158","airports.csv",12769904,"encode",true,"","csv",false,45.7,266.36,249.2,94,86436
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","supacsv/client",true,1127.5,14.09,16.7,16.8,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","d3-dsv",false,227.3,69.93,65.5,42,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","@std/csv",false,212.2,74.88,65.5,26.9,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","PapaParse",false,107.4,147.93,132.4,40.2,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"encode",true,"","csv",false,108.1,146.98,132.4,61.7,50000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","supacsv/client",true,1261.5,11.83,16.7,15.4,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","d3-dsv",false,235.9,63.27,49.7,30.4,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","@std/csv",false,215.6,69.21,65.5,16.9,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","PapaParse",false,140.6,106.11,98.8,38.4,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"encode",true,"","csv",false,113.1,131.91,115.7,83.3,25000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","supacsv/client",true,190.5,93.45,16.7,40.9,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","d3-dsv",false,88.3,201.68,198.9,66.6,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","@std/csv",false,84.2,211.42,198.9,50.4,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","PapaParse",false,28.2,632.03,615.5,113.2,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"encode",true,"","csv",false,31.6,563.59,548.9,125.6,20000
+"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","supacsv/client",true,789.7,23.39,16.7,19.1,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","d3-dsv",false,76.4,241.74,232.2,80.7,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","@std/csv",false,63.1,292.82,282.3,64.2,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","PapaParse",false,24.3,758.66,748.9,169.1,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"encode",true,"","csv",false,24.6,749.75,748.9,179.5,200000
+"Chrome 158","airports.csv",12769904,"stream",true,false,"supacsv/client (worker)",true,427.2,28.51,16.7,46.5,86436
+"Chrome 158","airports.csv",12769904,"stream",true,false,"PapaParse (main)",false,55.1,220.96,150,29.4,86436
+"Chrome 158","airports.csv",12769904,"stream",true,false,"PapaParse (worker)",true,39.8,306.36,33.3,31.4,86436
+"Chrome 158","airports.csv",12769904,"stream",true,false,"@std/csv",false,31.9,381.76,350,20.9,86436
+"Chrome 158","airports.csv",12769904,"stream",true,false,"csv",false,19.9,612.63,583.3,74.4,86436
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"stream",true,false,"supacsv/client (worker)",true,359.7,44.19,16.7,37.6,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"stream",true,false,"PapaParse (main)",false,159.4,99.72,33.3,25.9,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"stream",true,false,"PapaParse (worker)",true,107.3,148.13,16.7,28.8,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"stream",true,false,"@std/csv",false,70.5,225.5,200,39.4,50000
+"Chrome 158","i18n-catalog-utf8.csv",16664753,"stream",true,false,"csv",false,25,635.25,616.6,102.8,50000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"stream",true,false,"supacsv/client (worker)",true,884.4,16.88,16.7,34.2,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"stream",true,false,"PapaParse (main)",false,193,77.32,33.3,26.4,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"stream",true,false,"PapaParse (worker)",true,120.9,123.4,16.7,22.2,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"stream",true,false,"@std/csv",false,52.3,285.36,266.7,64.7,25000
+"Chrome 158","crm-multiline-crlf.csv",15648718,"stream",true,false,"csv",false,23,647.73,616.6,126.3,25000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"stream",true,false,"supacsv/client (worker)",true,375.6,47.39,16.7,57.7,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"stream",true,false,"PapaParse (main)",false,73.9,240.91,116.7,38.1,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"stream",true,false,"PapaParse (worker)",true,40.1,443.53,16.7,30,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"stream",true,false,"@std/csv",false,46.5,382.59,350,53.1,20000
+"Chrome 158","telemetry-wide-120cols.csv",18665895,"stream",true,false,"csv",false,14.8,1203.8,1183.3,73.6,20000
+"Chrome 158","iot-numeric-dense.csv",19367847,"stream",true,false,"supacsv/client (worker)",true,575.3,32.11,16.7,52.3,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"stream",true,false,"PapaParse (main)",false,66.6,277.29,133.3,60.8,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"stream",true,false,"PapaParse (worker)",true,41.9,440.67,66.7,69.7,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"stream",true,false,"@std/csv",false,22.3,827.57,800,16.3,200000
+"Chrome 158","iot-numeric-dense.csv",19367847,"stream",true,false,"csv",false,15.3,1207.51,1183.3,68.8,200000
+"Chrome 158","customers-1000000.csv",173174809,"stream",true,false,"supacsv/client (worker)",true,1068.8,154.52,16.7,294,1000000
+"Chrome 158","customers-1000000.csv",173174809,"stream",true,false,"PapaParse (main)",false,140.5,1175.66,66.7,66,1000000
+"Chrome 158","customers-1000000.csv",173174809,"stream",true,false,"PapaParse (worker)",true,91.2,1810.06,16.7,28.3,1000000
+"Chrome 158","customers-1000000.csv",173174809,"stream",true,false,"@std/csv",false,38.1,4336.65,4316.5,34,1000000
+"Chrome 158","customers-1000000.csv",173174809,"stream",true,false,"csv",false,19.4,8498,8466.3,67.1,1000000
