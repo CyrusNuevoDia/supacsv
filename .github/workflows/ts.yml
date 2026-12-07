@@ -39,5 +39,5 @@ jobs:
           - name: build[ts]
             run: just ts build
 
-          - name: test[ts]
-            run: just ts test
+      - name: test[ts]
+        run: just ts test

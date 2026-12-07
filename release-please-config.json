@@ -5,7 +5,7 @@
   "packages": {
     "ts": {
       "release-type": "node",
-      "package-name": "comma-separated-values",
+      "package-name": "supacsv",
       "component": "ts",
       "changelog-path": "CHANGELOG.md"
     },
