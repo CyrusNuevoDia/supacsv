@@ -3,6 +3,7 @@ node_modules
 dist
 datasets/*.csv
 datasets/*.tsv
+**/.cache/
 stats.txt
 
 # Python & Rust

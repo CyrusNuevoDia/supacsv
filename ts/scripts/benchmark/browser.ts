@@ -1,10 +1,18 @@
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { defineCommand, runMain } from "citty";
+import type { CacheKey } from "./cache";
+import {
+  DATASETS_DIR,
+  TS_ROOT,
+  getDatasetStat,
+  getHarnessHash,
+  getLibFingerprint,
+  readCache,
+  writeCache,
+} from "./cache";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
-const TS_ROOT = path.resolve(import.meta.dir, "..", "..");
-const DATASETS_DIR = path.join(REPO_ROOT, "datasets");
 const TMP_DIR = "/tmp/csvjs-client-bench";
 const CHROME_CANDIDATES = [
   Bun.env.CHROME_PATH,
@@ -15,6 +23,28 @@ const CHROME_CANDIDATES = [
   "/usr/bin/chromium-browser",
 ].filter((p): p is string => Boolean(p));
 
+const PARSE_DATASETS = [
+  "titanic.csv",
+  "airports.csv",
+  "i18n-catalog-utf8.csv",
+  "crm-multiline-crlf.csv",
+  "telemetry-wide-120cols.csv",
+  "iot-numeric-dense.csv",
+];
+
+const STREAM_DATASETS = [
+  "airports.csv",
+  "i18n-catalog-utf8.csv",
+  "crm-multiline-crlf.csv",
+  "telemetry-wide-120cols.csv",
+  "iot-numeric-dense.csv",
+  "customers-1000000.csv",
+];
+
+const PARSE_LIBS = ["supacsv", "d3", "papa", "stdcsv", "csv"];
+const ENCODE_LIBS = ["supacsv", "d3", "stdcsv", "papa", "csv"];
+const STREAM_LIBS = ["supacsv", "papa", "stdcsv", "csv"];
+
 async function findChromeBinary(): Promise<string> {
   for (const candidate of CHROME_CANDIDATES) {
     if (await Bun.file(candidate).exists()) {return candidate;}
@@ -22,6 +52,13 @@ async function findChromeBinary(): Promise<string> {
   throw new Error(
     `Could not find Chrome/Chromium binary. Checked: ${CHROME_CANDIDATES.join(", ")}`
   );
+}
+
+async function getChromeVersion(chromeBin: string): Promise<string> {
+  const proc = Bun.spawn([chromeBin, "--version"], { stdout: "pipe", stderr: "ignore" });
+  const text = await new Response(proc.stdout).text();
+  await proc.exited;
+  return text.trim() || "unknown";
 }
 
 interface BenchMetric {
@@ -36,6 +73,11 @@ interface BenchMetric {
   maxFrameDeltaMs: number;
   heapDeltaMB: number;
   rows: number;
+}
+
+interface CachedBrowserEntry {
+  userAgent: string;
+  metrics: Array<BenchMetric>;
 }
 
 interface CDPResponse {
@@ -180,24 +222,6 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
     import { parse, stream, terminateWorker } from "/client.mjs";
     import { d3CsvParse, d3TsvParse, d3CsvParseRows, d3TsvParseRows, d3CsvFormat, d3TsvFormat, d3AutoType, stdCsvParse, stdCsvStringify, StdCsvParseStream, csvSyncParse, csvStreamParse, csvSyncStringify } from "/competitors.mjs";
 
-    const DATASETS = [
-      "titanic.csv",
-      "airports.csv",
-      "i18n-catalog-utf8.csv",
-      "crm-multiline-crlf.csv",
-      "telemetry-wide-120cols.csv",
-      "iot-numeric-dense.csv",
-    ];
-
-    const STREAM_DATASETS = [
-      "airports.csv",
-      "i18n-catalog-utf8.csv",
-      "crm-multiline-crlf.csv",
-      "telemetry-wide-120cols.csv",
-      "iot-numeric-dense.csv",
-      "customers-1000000.csv",
-    ];
-
     function nextFrame() {
       return new Promise((resolve) => requestAnimationFrame(resolve));
     }
@@ -328,11 +352,12 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
       return await done;
     }
 
-    window.__runBench = async (allowedLibs, header = false, cast = true) => {
+    window.__runBench = async (plan, header = false, cast = true) => {
       const results = [];
-      const libOn = (k) => !allowedLibs || allowedLibs.includes(k);
 
-      for (const name of DATASETS) {
+      for (const [name, libs] of Object.entries(plan)) {
+        if (!libs || libs.length === 0) continue;
+        const libOn = (k) => libs.includes(k);
         const resp = await fetch("/datasets/" + name);
         const buf = await resp.arrayBuffer();
         const sizeBytes = buf.byteLength;
@@ -419,11 +444,12 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
       };
     };
 
-    window.__runEncodeBench = async (allowedLibs) => {
+    window.__runEncodeBench = async (plan) => {
       const results = [];
-      const libOn = (k) => !allowedLibs || allowedLibs.includes(k);
 
-      for (const name of DATASETS) {
+      for (const [name, libs] of Object.entries(plan)) {
+        if (!libs || libs.length === 0) continue;
+        const libOn = (k) => libs.includes(k);
         const resp = await fetch("/datasets/" + name);
         const buf = await resp.arrayBuffer();
         const sizeBytes = buf.byteLength;
@@ -506,11 +532,12 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
       };
     };
 
-    window.__runStreamBench = async (allowedLibs) => {
+    window.__runStreamBench = async (plan) => {
       const results = [];
-      const libOn = (k) => !allowedLibs || allowedLibs.includes(k);
 
-      for (const name of STREAM_DATASETS) {
+      for (const [name, libs] of Object.entries(plan)) {
+        if (!libs || libs.length === 0) continue;
+        const libOn = (k) => libs.includes(k);
         const resp = await fetch("/datasets/" + name);
         const blob = await resp.blob();
         const sizeBytes = blob.size;
@@ -650,7 +677,16 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-function formatTable(results: Array<BenchMetric>): void {
+function modeToLibKey(mode: string): string {
+  if (mode.startsWith("supacsv")) {return "supacsv";}
+  if (mode === "d3-dsv") {return "d3";}
+  if (mode.startsWith("PapaParse")) {return "papa";}
+  if (mode === "@std/csv") {return "stdcsv";}
+  if (mode === "csv") {return "csv";}
+  return mode;
+}
+
+function formatTable(results: Array<BenchMetric>, cachedKeys: Set<string>): void {
   const byDataset = new Map<string, Array<BenchMetric>>();
   for (const row of results) {
     const list = byDataset.get(row.dataset);
@@ -666,139 +702,292 @@ function formatTable(results: Array<BenchMetric>): void {
     );
     console.log("-".repeat(80));
     for (const r of rows) {
+      const tag = cachedKeys.has(`${dataset}|${modeToLibKey(r.mode)}`) ? "  (cached)" : "";
       console.log(
-        `${r.mode.padEnd(28)} ${r.wallMs.toFixed(2).padStart(11)} ${r.maxFrameDeltaMs.toFixed(1).padStart(14)} ${r.heapDeltaMB.toFixed(1).padStart(13)} ${String(r.rows).padStart(9)}`
+        `${r.mode.padEnd(28)} ${r.wallMs.toFixed(2).padStart(11)} ${r.maxFrameDeltaMs.toFixed(1).padStart(14)} ${r.heapDeltaMB.toFixed(1).padStart(13)} ${String(r.rows).padStart(9)}${tag}`
       );
     }
   }
 }
 
-async function main(): Promise<void> {
-  const args = Bun.argv.slice(2);
-  const jsonIdx = args.indexOf("--json");
-  const jsonPath = jsonIdx !== -1 ? args[jsonIdx + 1] : undefined;
-  const header = !args.includes("--no-header");
-  const cast = args.includes("--cast");
-  const isEncode = args.includes("--encode");
-  const isStream = args.includes("--stream");
-  let libFilterRaw: string | undefined;
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--lib" && i + 1 < args.length) {libFilterRaw = args[++i];}
-    else if (args[i]!.startsWith("--lib=")) {libFilterRaw = args[i]!.slice(6);}
-  }
-  const allowedLibs: Array<string> | null = (() => {
-    if (!libFilterRaw || libFilterRaw.trim() === "*" || libFilterRaw.trim().toLowerCase() === "all") {return null;}
-    const map = new Map<string, string>([
-      ["supacsv", "supacsv"],
-      ["supacsv/client", "supacsv"],
-      ["csvjs", "supacsv"],
-      ["d3", "d3"],
-      ["d3-dsv", "d3"],
-      ["papa", "papa"],
-      ["papaparse", "papa"],
-      ["stdcsv", "stdcsv"],
-      ["@std/csv", "stdcsv"],
-      ["csv", "csv"],
-      ["csvsync", "csv"],
-    ]);
-    return libFilterRaw
-      .split(",")
-      .map((s) => map.get(s.trim().toLowerCase()) ?? s.trim().toLowerCase())
-      .filter(Boolean);
-  })();
+const main = defineCommand({
+  meta: {
+    name: "browser",
+    description: "Headless Chrome benchmark runner for supacsv/client and browser CSV libraries",
+  },
+  args: {
+    lib: {
+      type: "string",
+      description: "Comma-separated libraries to run (supacsv,d3,papa,stdcsv,csv or '*' / 'all')",
+      valueHint: "a,b,c|all",
+    },
+    json: {
+      type: "string",
+      description: "Write JSON benchmark results to path",
+      valueHint: "path",
+    },
+    header: {
+      type: "boolean",
+      default: true,
+      description: "Parse first row as header",
+      negativeDescription: "Treat all rows as data (no header)",
+    },
+    cast: {
+      type: "boolean",
+      default: false,
+      description: "Enable type autocasting (parse mode)",
+    },
+    encode: {
+      type: "boolean",
+      default: false,
+      description: "Run encode (stringify to Blob) benchmark",
+    },
+    stream: {
+      type: "boolean",
+      default: false,
+      description: "Run streaming parse benchmark",
+    },
+    fresh: {
+      type: "boolean",
+      default: false,
+      description: "Bypass cache reads and overwrite cached entries",
+    },
+    cache: {
+      type: "boolean",
+      default: true,
+      description: "Use benchmark result cache",
+      negativeDescription: "Bypass cache reads and overwrite cached entries",
+    },
+  },
+  async run({ args }) {
+    const jsonPath = args.json;
+    const header = args.header !== false;
+    const cast = Boolean(args.cast);
+    const isEncode = Boolean(args.encode);
+    const isStream = Boolean(args.stream);
+    const fresh = Boolean(args.fresh) || args.cache === false;
+    const libFilterRaw = args.lib;
 
-  const chromeBin = await findChromeBinary();
-  await buildBenchBundle();
+    const allowedLibs: Set<string> | null = (() => {
+      if (!libFilterRaw || libFilterRaw.trim() === "*" || libFilterRaw.trim().toLowerCase() === "all") {return null;}
+      const map = new Map<string, string>([
+        ["supacsv", "supacsv"],
+        ["supacsv/client", "supacsv"],
+        ["csvjs", "supacsv"],
+        ["d3", "d3"],
+        ["d3-dsv", "d3"],
+        ["papa", "papa"],
+        ["papaparse", "papa"],
+        ["stdcsv", "stdcsv"],
+        ["@std/csv", "stdcsv"],
+        ["csv", "csv"],
+        ["csvsync", "csv"],
+      ]);
+      return new Set(
+        libFilterRaw
+          .split(",")
+          .map((s) => map.get(s.trim().toLowerCase()) ?? s.trim().toLowerCase())
+          .filter(Boolean)
+      );
+    })();
 
-  const server = startStaticServer();
-  const profileDir = await mkdtemp(path.join(os.tmpdir(), "csvjs-chrome-"));
+    const chromeBin = await findChromeBinary();
+    const chromeVersion = await getChromeVersion(chromeBin);
+    const harnessHash = getHarnessHash([path.join(import.meta.dirname, "browser.ts")]);
 
-  const chrome = Bun.spawn(
-    [
-      chromeBin,
-      "--headless=new",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${profileDir}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-gpu",
-      "--enable-precise-memory-info",
-      "--js-flags=--expose-gc",
-      "--disable-background-timer-throttling",
-      "--disable-renderer-backgrounding",
-      "--disable-backgrounding-occluded-windows",
-      "about:blank",
-    ],
-    {
-      stdout: "ignore",
-      stderr: "pipe",
-    }
-  );
-
-  let cdp: CDPClient | null = null;
-  try {
-    const debugPort = await waitForDevToolsPort(chrome.stderr);
-    const targetsResp = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
-    const targets = (await targetsResp.json()) as Array<{
-      type: string;
-      webSocketDebuggerUrl?: string;
-    }>;
-    const pageTarget = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-    if (!pageTarget?.webSocketDebuggerUrl) {
-      throw new Error(`No inspectable page target found: ${JSON.stringify(targets)}`);
-    }
-
-    cdp = await CDPClient.connect(pageTarget.webSocketDebuggerUrl);
-    await cdp.send("Page.enable");
-    await cdp.send("Runtime.enable");
-
-    cdp.on("Runtime.exceptionThrown", (params) => {
-      console.error("[Chrome exception]", JSON.stringify(params));
+    const operation: "parse" | "encode" | "stream" = isEncode ? "encode" : isStream ? "stream" : "parse";
+    const activeDatasets = isStream ? STREAM_DATASETS : PARSE_DATASETS;
+    const activeLibs = (isEncode ? ENCODE_LIBS : isStream ? STREAM_LIBS : PARSE_LIBS).filter((lib) => {
+      if (operation === "parse" && cast && lib === "stdcsv") {return false;}
+      if (allowedLibs && !allowedLibs.has(lib)) {return false;}
+      return true;
     });
 
-    const loadPromise = new Promise<void>((resolve) => {
-      cdp!.on("Page.loadEventFired", () => resolve());
-    });
+    const effectiveHeader = isEncode || isStream ? true : header;
+    const effectiveCast: boolean | null = isEncode ? null : isStream ? false : cast;
 
-    await cdp.send("Page.navigate", {
-      url: `http://127.0.0.1:${server.port}/bench.html`,
-    });
-    await loadPromise;
-
-    const evalRes = await cdp.send("Runtime.evaluate", {
-      expression: isEncode
-        ? `window.__runEncodeBench(${JSON.stringify(allowedLibs)})`
-        : isStream
-          ? `window.__runStreamBench(${JSON.stringify(allowedLibs)})`
-          : `window.__runBench(${JSON.stringify(allowedLibs)}, ${JSON.stringify(header)}, ${JSON.stringify(cast)})`,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-
-    if (evalRes.exceptionDetails) {
-      throw new Error(`Benchmark failed in browser: ${JSON.stringify(evalRes.exceptionDetails)}`);
+    interface PlannedPair {
+      dataset: string;
+      lib: string;
+      pairKey: string;
+      cacheKey: CacheKey;
     }
 
-    const value = (evalRes.result as { value?: { userAgent: string; results: Array<BenchMetric> } })
-      ?.value;
-    if (!value) {
-      throw new Error("Empty benchmark result from Chrome");
+    const planPairs: Array<PlannedPair> = [];
+    const cachedMap = new Map<string, CachedBrowserEntry>();
+    const cachedKeys = new Set<string>();
+    const missingByDataset: Record<string, Array<string>> = {};
+
+    for (const dataset of activeDatasets) {
+      const datasetPath = path.join(DATASETS_DIR, dataset);
+      const datasetStat = getDatasetStat(datasetPath);
+      for (const lib of activeLibs) {
+        const pairKey = `${dataset}|${lib}`;
+        const cacheKey: CacheKey = {
+          runtime: "chrome",
+          runtimeVersion: chromeVersion,
+          arch: process.arch,
+          platform: process.platform,
+          operation,
+          dataset,
+          datasetStat,
+          header: effectiveHeader,
+          cast: effectiveCast,
+          lib,
+          libFingerprint: getLibFingerprint(lib, { sourceMode: "src" }),
+          harnessHash,
+        };
+        planPairs.push({ dataset, lib, pairKey, cacheKey });
+
+        const cached = fresh ? null : readCache<CachedBrowserEntry>(cacheKey);
+        if (cached) {
+          cachedMap.set(pairKey, cached);
+          cachedKeys.add(pairKey);
+        } else {
+          const list = missingByDataset[dataset];
+          if (list) {list.push(lib);}
+          else {missingByDataset[dataset] = [lib];}
+        }
+      }
     }
 
-    console.log(`Browser: ${value.userAgent}`);
-    formatTable(value.results);
+    const freshMap = new Map<string, Array<BenchMetric>>();
+    let userAgent = chromeVersion;
+
+    for (const entry of cachedMap.values()) {
+      if (entry.userAgent) {
+        userAgent = entry.userAgent;
+        break;
+      }
+    }
+
+    const hasMissing = Object.keys(missingByDataset).length > 0;
+
+    if (hasMissing) {
+      await buildBenchBundle();
+
+      const server = startStaticServer();
+      const profileDir = await mkdtemp(path.join(os.tmpdir(), "csvjs-chrome-"));
+
+      const chrome = Bun.spawn(
+        [
+          chromeBin,
+          "--headless=new",
+          "--remote-debugging-port=0",
+          `--user-data-dir=${profileDir}`,
+          "--no-first-run",
+          "--no-default-browser-check",
+          "--disable-gpu",
+          "--enable-precise-memory-info",
+          "--js-flags=--expose-gc",
+          "--disable-background-timer-throttling",
+          "--disable-renderer-backgrounding",
+          "--disable-backgrounding-occluded-windows",
+          "about:blank",
+        ],
+        {
+          stdout: "ignore",
+          stderr: "pipe",
+        }
+      );
+
+      let cdp: CDPClient | null = null;
+      try {
+        const debugPort = await waitForDevToolsPort(chrome.stderr);
+        const targetsResp = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+        const targets = (await targetsResp.json()) as Array<{
+          type: string;
+          webSocketDebuggerUrl?: string;
+        }>;
+        const pageTarget = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
+        if (!pageTarget?.webSocketDebuggerUrl) {
+          throw new Error(`No inspectable page target found: ${JSON.stringify(targets)}`);
+        }
+
+        cdp = await CDPClient.connect(pageTarget.webSocketDebuggerUrl);
+        await cdp.send("Page.enable");
+        await cdp.send("Runtime.enable");
+
+        cdp.on("Runtime.exceptionThrown", (params) => {
+          console.error("[Chrome exception]", JSON.stringify(params));
+        });
+
+        const loadPromise = new Promise<void>((resolve) => {
+          cdp!.on("Page.loadEventFired", () => resolve());
+        });
+
+        await cdp.send("Page.navigate", {
+          url: `http://127.0.0.1:${server.port}/bench.html`,
+        });
+        await loadPromise;
+
+        const evalRes = await cdp.send("Runtime.evaluate", {
+          expression: isEncode
+            ? `window.__runEncodeBench(${JSON.stringify(missingByDataset)})`
+            : isStream
+              ? `window.__runStreamBench(${JSON.stringify(missingByDataset)})`
+              : `window.__runBench(${JSON.stringify(missingByDataset)}, ${JSON.stringify(header)}, ${JSON.stringify(cast)})`,
+          awaitPromise: true,
+          returnByValue: true,
+        });
+
+        if (evalRes.exceptionDetails) {
+          throw new Error(`Benchmark failed in browser: ${JSON.stringify(evalRes.exceptionDetails)}`);
+        }
+
+        const value = (evalRes.result as { value?: { userAgent: string; results: Array<BenchMetric> } })
+          ?.value;
+        if (!value) {
+          throw new Error("Empty benchmark result from Chrome");
+        }
+
+        userAgent = value.userAgent;
+        for (const metric of value.results) {
+          const pk = `${metric.dataset}|${modeToLibKey(metric.mode)}`;
+          const list = freshMap.get(pk);
+          if (list) {list.push(metric);}
+          else {freshMap.set(pk, [metric]);}
+        }
+
+        for (const pair of planPairs) {
+          const freshMetrics = freshMap.get(pair.pairKey);
+          if (freshMetrics && freshMetrics.length > 0) {
+            writeCache<CachedBrowserEntry>(pair.cacheKey, {
+              userAgent,
+              metrics: freshMetrics,
+            });
+          }
+        }
+      } finally {
+        cdp?.close();
+        chrome.kill();
+        await chrome.exited;
+        void server.stop(true);
+        await rm(profileDir, { recursive: true, force: true });
+        await rm(TMP_DIR, { recursive: true, force: true });
+      }
+    }
+
+    const mergedResults: Array<BenchMetric> = [];
+    for (const pair of planPairs) {
+      const cached = cachedMap.get(pair.pairKey);
+      if (cached) {
+        mergedResults.push(...cached.metrics);
+        continue;
+      }
+      const freshMetrics = freshMap.get(pair.pairKey);
+      if (freshMetrics) {
+        mergedResults.push(...freshMetrics);
+      }
+    }
+
+    console.log(`Browser: ${userAgent}${hasMissing ? "" : " (all cached — skipped Chrome launch)"}`);
+    formatTable(mergedResults, cachedKeys);
     if (jsonPath) {
-      await Bun.write(jsonPath, JSON.stringify(value, null, 2));
+      await Bun.write(jsonPath, JSON.stringify({ userAgent, results: mergedResults }, null, 2));
       console.log(`Wrote JSON to ${jsonPath}`);
     }
-  } finally {
-    cdp?.close();
-    chrome.kill();
-    await chrome.exited;
-    void server.stop(true);
-    await rm(profileDir, { recursive: true, force: true });
-    await rm(TMP_DIR, { recursive: true, force: true });
-  }
-}
+  },
+});
 
-await main();
+await runMain(main);

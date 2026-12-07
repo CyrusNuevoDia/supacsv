@@ -31,10 +31,11 @@ benchmark *args="":
   bun run ../datasets/prepare.ts
   bun run build >/dev/null
 
-  # Parse optional args: [bun|node|chrome|all] [filter] [--lib a,b,c|all|*]
+  # Parse optional args: [bun|node|chrome|all] [filter] [--lib a,b,c|all|*] [--fresh|--no-cache]
   RUNTIME="all"
   LIB_FILTER="supacsv"
   FLT=""
+  FRESH_FLAG=""
   set -f
   ARGS=({{args}})
   set +f
@@ -54,6 +55,8 @@ benchmark *args="":
       LIB_FILTER="${ARGS[$i]}"
     elif [[ "$a" == --lib=* ]]; then
       LIB_FILTER="${a#--lib=}"
+    elif [[ "$a" == "--fresh" || "$a" == "--no-cache" ]]; then
+      FRESH_FLAG="--fresh"
     elif [[ "$a" != -* && -z "$FLT" ]]; then
       FLT="$a"
     fi
@@ -97,6 +100,9 @@ benchmark *args="":
       runner="bun run scripts/benchmark/ram.ts"
     else
       runner="node --expose-gc scripts/benchmark/ram.ts"
+    fi
+    if [[ -n "$FRESH_FLAG" ]]; then
+      runner="$runner $FRESH_FLAG"
     fi
 
     local inmem_files=(titanic.csv titanic.tsv airports.csv i18n-catalog-utf8.csv crm-multiline-crlf.csv telemetry-wide-120cols.csv iot-numeric-dense.csv)
@@ -205,6 +211,7 @@ benchmark *args="":
   run_bun() {
     local include_10m="$1"
     local bench_args=(--lib "$LIB_FILTER")
+    [[ -n "$FRESH_FLAG" ]] && bench_args+=("$FRESH_FLAG")
     [[ -n "$FLT" ]] && bench_args+=("$FLT")
     if [[ "$EXPORT_FULL" == "1" ]]; then
       bench_args+=(--json "$DATA_DIR/mitata-bun.json")
@@ -220,6 +227,7 @@ benchmark *args="":
   run_node() {
     local include_10m="$1"
     local bench_args=(--lib "$LIB_FILTER")
+    [[ -n "$FRESH_FLAG" ]] && bench_args+=("$FRESH_FLAG")
     [[ -n "$FLT" ]] && bench_args+=("$FLT")
     if [[ "$EXPORT_FULL" == "1" ]]; then
       bench_args+=(--json "$DATA_DIR/mitata-node.json")
@@ -233,18 +241,20 @@ benchmark *args="":
   }
 
   run_chrome() {
+    local chrome_args=(--lib "$LIB_FILTER")
+    [[ -n "$FRESH_FLAG" ]] && chrome_args+=("$FRESH_FLAG")
     if [[ "$EXPORT_FULL" == "1" ]]; then
-      bun run scripts/benchmark/browser.ts --lib "$LIB_FILTER" --json "$DATA_DIR/chrome-parse-raw.json"
-      bun run scripts/benchmark/browser.ts --cast --lib "$LIB_FILTER" --json "$DATA_DIR/chrome-parse-cast.json"
-      bun run scripts/benchmark/browser.ts --encode --lib "$LIB_FILTER" --json "$DATA_DIR/chrome-encode.json"
-      bun run scripts/benchmark/browser.ts --stream --lib "$LIB_FILTER" --json "$DATA_DIR/chrome-stream.json"
+      bun run scripts/benchmark/browser.ts "${chrome_args[@]}" --json "$DATA_DIR/chrome-parse-raw.json"
+      bun run scripts/benchmark/browser.ts --cast "${chrome_args[@]}" --json "$DATA_DIR/chrome-parse-cast.json"
+      bun run scripts/benchmark/browser.ts --encode "${chrome_args[@]}" --json "$DATA_DIR/chrome-encode.json"
+      bun run scripts/benchmark/browser.ts --stream "${chrome_args[@]}" --json "$DATA_DIR/chrome-stream.json"
       bun run scripts/benchmark/export-csv.ts chrome --data-dir "$DATA_DIR"
       bun run scripts/benchmark/charts.ts chrome
     else
-      bun run scripts/benchmark/browser.ts --lib "$LIB_FILTER"
-      bun run scripts/benchmark/browser.ts --cast --lib "$LIB_FILTER"
-      bun run scripts/benchmark/browser.ts --encode --lib "$LIB_FILTER"
-      bun run scripts/benchmark/browser.ts --stream --lib "$LIB_FILTER"
+      bun run scripts/benchmark/browser.ts "${chrome_args[@]}"
+      bun run scripts/benchmark/browser.ts --cast "${chrome_args[@]}"
+      bun run scripts/benchmark/browser.ts --encode "${chrome_args[@]}"
+      bun run scripts/benchmark/browser.ts --stream "${chrome_args[@]}"
     fi
   }
 
@@ -266,7 +276,7 @@ benchmark *args="":
       run_chrome
       ;;
     *)
-      echo "Usage: just ts benchmark <bun|node|chrome|all> [filter] [--lib a,b,c|*]" >&2
+      echo "Usage: just ts benchmark <bun|node|chrome|all> [filter] [--lib a,b,c|*] [--fresh|--no-cache]" >&2
       exit 1
       ;;
   esac

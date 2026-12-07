@@ -2,13 +2,14 @@
  * Mitata throughput runner for Bun and Node.
  *
  * Usage:
- *   bun run scripts/benchmark/speed.ts [filter] [--lib a,b,c|*] [--json <path>] [--quiet]
- *   node scripts/benchmark/speed.ts [filter] [--lib a,b,c|*] [--json <path>] [--quiet]
+ *   bun run scripts/benchmark/speed.ts [filter] [--lib a,b,c|*] [--json <path>] [--quiet] [--fresh|--no-cache]
+ *   node scripts/benchmark/speed.ts [filter] [--lib a,b,c|*] [--json <path>] [--quiet] [--fresh|--no-cache]
  */
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { parse as denoParse, stringify as denoStringify } from "@std/csv";
+import { defineCommand, runMain } from "citty";
 import csvParser from "csv-parser";
 import { parse as csvSyncParse, stringify as csvSyncStringify } from "csv/sync";
 import { autoType, csvFormat, csvParse, csvParseRows, tsvFormat, tsvParse, tsvParseRows } from "d3-dsv";
@@ -19,6 +20,17 @@ import pl from "nodejs-polars";
 import Papa from "papaparse";
 import type { parse as csvParseFn, stringify as csvStringifyFn } from "../../src/index";
 import type { parse as parallelParseFn, terminateWorkers as terminateWorkersFn } from "../../src/parallel/threads";
+import type { CacheKey, CacheModule } from "./cache";
+
+const {
+  DATASETS_DIR,
+  getDatasetStat,
+  getHarnessHash,
+  getJsRuntimeInfo,
+  getLibFingerprint,
+  readCache,
+  writeCache,
+} = (await import(new URL("./cache.ts", import.meta.url).href)) as CacheModule;
 
 interface CSVModule {
   parse: typeof csvParseFn;
@@ -36,33 +48,36 @@ interface PolarsReadOpts {
   inferSchemaLength?: number;
 }
 
-const distEntry = new URL("../../dist/index.mjs", import.meta.url).href;
-const CSV = (await import(distEntry)) as CSVModule;
-const parallelEntry = new URL("../../dist/parallel-threads.mjs", import.meta.url).href;
-const { parse: parallelParse, terminateWorkers } = (await import(parallelEntry)) as ParallelModule;
+interface LoadedDataset {
+  text: string;
+  bytes: Uint8Array;
+  buf: Buffer;
+  nl: "\r\n" | "\n";
+  encodeRows?: Array<Record<string, unknown>>;
+  encodeCols?: Array<string>;
+}
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
-const DATASETS_DIR = path.join(REPO_ROOT, "datasets");
+interface ExportRow {
+  group: string;
+  name: string;
+  byteSize: number;
+  p50Ns: number;
+  avgNs: number;
+  minNs: number;
+  maxNs: number;
+  mbPerSec: number;
+}
 
-// Parse CLI args: [filter] [--lib a,b,c|*] [--json <path>] [--quiet]
-let filterArg: string | undefined;
-let jsonOutPath: string | undefined;
-let libFilterRaw: string | undefined;
-let quiet = false;
-const rawArgs = process.argv.slice(2);
-for (let i = 0; i < rawArgs.length; i++) {
-  const arg = rawArgs[i]!;
-  if (arg === "--json" && i + 1 < rawArgs.length) {
-    jsonOutPath = rawArgs[++i]!;
-  } else if (arg === "--lib" && i + 1 < rawArgs.length) {
-    libFilterRaw = rawArgs[++i]!;
-  } else if (arg.startsWith("--lib=")) {
-    libFilterRaw = arg.slice(6);
-  } else if (arg === "--quiet") {
-    quiet = true;
-  } else if (!arg.startsWith("-")) {
-    filterArg = arg.toLowerCase();
-  }
+interface BenchTask {
+  dataset: string;
+  datasetPath: string;
+  operation: "parse" | "encode" | "columnar";
+  header: boolean;
+  cast: boolean | null;
+  group: string;
+  name: string;
+  byteSize: number;
+  buildFn: () => () => unknown;
 }
 
 const LIB_ALIASES = new Map<string, string>([
@@ -97,30 +112,6 @@ function normalizeLib(name: string): string {
   return LIB_ALIASES.get(key) ?? key;
 }
 
-const allowedLibs: Set<string> | null = (() => {
-  if (!libFilterRaw || libFilterRaw.trim() === "*" || libFilterRaw.trim().toLowerCase() === "all") {
-    return null;
-  }
-  return new Set(
-    libFilterRaw
-      .split(",")
-      .map((s) => normalizeLib(s))
-      .filter(Boolean)
-  );
-})();
-
-function isLibEnabled(name: string): boolean {
-  if (!allowedLibs) {return true;}
-  return allowedLibs.has(normalizeLib(name));
-}
-
-function loadOptionalDataset(filename: string): { text: string; bytes: Uint8Array } | null {
-  const fullPath = path.join(DATASETS_DIR, filename);
-  if (!fs.existsSync(fullPath)) {return null;}
-  const text = fs.readFileSync(fullPath, "utf8");
-  return { text, bytes: new TextEncoder().encode(text) };
-}
-
 function fastCsvParseAll(input: string, delimiter: string, headers: boolean): Promise<Array<unknown>> {
   return new Promise((resolve, reject) => {
     const out: Array<unknown> = [];
@@ -148,195 +139,8 @@ function detectLine(csv: string): "\r\n" | "\n" {
   return csv.includes("\r\n") ? "\r\n" : "\n";
 }
 
-interface BenchTask {
-  group: string;
-  name: string;
-  byteSize: number;
-  fn: () => unknown;
-}
-
-const tasks: Array<BenchTask> = [];
-
-function shouldRunGroup(groupName: string): boolean {
-  if (!filterArg) {return true;}
-  return groupName.toLowerCase().includes(filterArg);
-}
-
-function addTask(groupName: string, name: string, byteSize: number, fn: () => unknown): void {
-  if (!isLibEnabled(name)) {return;}
-  tasks.push({ group: groupName, name, byteSize, fn });
-}
-
-function addParseGroup(
-  label: string,
-  text: string,
-  bytes: Uint8Array,
-  delim: "," | "\t",
-  opts: { header: boolean; cast: boolean }
-) {
-  const hLabel = opts.header ? "header: true" : "header: false";
-  const cLabel = opts.cast ? "cast: true" : "cast: false";
-  const gName = `${label} — parse (${hLabel}, ${cLabel})`;
-  if (!shouldRunGroup(gName)) {return;}
-
-  const nl = detectLine(text);
-  const size = bytes.byteLength;
-  const isTsv = delim === "\t";
-  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-
-  // Auto-routing supacsv: < 8 KB decodes to string engine, >= 8 KB uses WASM SIMD128
-  addTask(gName, "supacsv", size, () =>
-    do_not_optimize(CSV.parse(bytes, { delimiter: delim, newline: nl, header: opts.header, cast: opts.cast }))
-  );
-
-  addTask(gName, "PapaParse", size, () =>
-    do_not_optimize(
-      Papa.parse(text, {
-        delimiter: delim,
-        newline: nl,
-        header: opts.header,
-        dynamicTyping: opts.cast,
-        skipEmptyLines: true,
-      })
-    )
-  );
-
-  if (opts.header && !opts.cast) {
-    addTask(gName, "d3-dsv", size, () =>
-      do_not_optimize(isTsv ? tsvParse(text) : csvParse(text))
-    );
-
-    addTask(gName, "@std/csv", size, () =>
-      do_not_optimize(denoParse(text, { skipFirstRow: true, separator: delim }))
-    );
-
-    addTask(gName, "csv (sync)", size, () =>
-      do_not_optimize(csvSyncParse(text, { columns: true, delimiter: delim, bom: true }))
-    );
-
-    addTask(gName, "fast-csv", size, async () =>
-      do_not_optimize(await fastCsvParseAll(text, delim, true))
-    );
-
-    addTask(gName, "csv-parser", size, async () =>
-      do_not_optimize(await csvParserAll(bytes, delim))
-    );
-
-    addTask(gName, "neat-csv", size, async () =>
-      do_not_optimize(await neatCsv(Readable.from([Buffer.from(bytes)]), { separator: delim }))
-    );
-
-    addTask(gName, "nodejs-polars", size, () =>
-      do_not_optimize(pl.readCSV(buf, { sep: delim, inferSchemaLength: 0, hasHeader: true }).toObject())
-    );
-
-    addTask(gName, "nodejs-polars (toRecords)", size, () =>
-      do_not_optimize(pl.readCSV(buf, { sep: delim, inferSchemaLength: 0, hasHeader: true }).toRecords())
-    );
-  } else {
-    addTask(gName, "d3-dsv", size, () =>
-      do_not_optimize(
-        opts.header
-          ? opts.cast
-            ? isTsv
-              ? tsvParse(text, autoType)
-              : csvParse(text, autoType)
-            : isTsv
-              ? tsvParse(text)
-              : csvParse(text)
-          : opts.cast
-            ? isTsv
-              ? tsvParseRows(text, autoType as never)
-              : csvParseRows(text, autoType as never)
-            : isTsv
-              ? tsvParseRows(text)
-              : csvParseRows(text)
-      )
-    );
-
-    if (!opts.cast) {
-      addTask(gName, "@std/csv", size, () =>
-        do_not_optimize(denoParse(text, { skipFirstRow: opts.header, separator: delim }))
-      );
-    }
-
-    addTask(gName, "csv (sync)", size, () =>
-      do_not_optimize(csvSyncParse(text, { columns: opts.header, delimiter: delim, cast: opts.cast, bom: true }))
-    );
-
-    const polarsOpts: PolarsReadOpts = {
-      sep: delim,
-      hasHeader: opts.header,
-    };
-    if (!opts.cast) {polarsOpts.inferSchemaLength = 0;}
-
-    addTask(gName, "nodejs-polars", size, () =>
-      do_not_optimize(pl.readCSV(buf, polarsOpts).toObject())
-    );
-
-    addTask(gName, "nodejs-polars (toRecords)", size, () =>
-      do_not_optimize(pl.readCSV(buf, polarsOpts).toRecords())
-    );
-  }
-}
-
-function addEncodeGroup(label: string, text: string, bytes: Uint8Array, delim: "," | "\t") {
-  const gName = `${label} — encode (objects)`;
-  if (!shouldRunGroup(gName)) {return;}
-
-  const nl = detectLine(text);
-  const rows = CSV.parse<Record<string, unknown>>(text, { delimiter: delim, newline: nl, header: true, cast: true });
-  const cols = Object.keys(rows[0]!);
-  const size = bytes.byteLength;
-  const isTsv = delim === "\t";
-
-  addTask(gName, "supacsv", size, () =>
-    do_not_optimize(CSV.stringify(rows, { header: true, delimiter: delim, newline: "\n" }))
-  );
-
-  addTask(gName, "PapaParse", size, () =>
-    do_not_optimize(Papa.unparse(rows, { header: true, delimiter: delim, newline: "\n" }))
-  );
-
-  addTask(gName, "d3-dsv", size, () =>
-    do_not_optimize(isTsv ? tsvFormat(rows) : csvFormat(rows))
-  );
-
-  addTask(gName, "@std/csv", size, () =>
-    do_not_optimize(denoStringify(rows, { columns: cols, separator: delim }))
-  );
-
-  addTask(gName, "csv (sync)", size, () =>
-    do_not_optimize(csvSyncStringify(rows, { header: true, delimiter: delim }))
-  );
-
-  addTask(gName, "fast-csv", size, async () =>
-    do_not_optimize(await fastCsvWriteToString(rows, { headers: true, delimiter: delim }))
-  );
-
-  addTask(gName, "nodejs-polars", size, () =>
-    do_not_optimize(pl.DataFrame(rows).writeCSV({ separator: delim }).toString("utf8"))
-  );
-}
-
-function addColumnarGroup(label: string, bytes: Uint8Array, delim: "," | "\t") {
-  const gName = `${label} — columnar (cast: true)`;
-  if (!shouldRunGroup(gName)) {return;}
-
-  const size = bytes.byteLength;
-  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-
-  addTask(gName, "supacsv/parallel", size, async () =>
-    do_not_optimize(await parallelParse(bytes, { delimiter: delim, layout: "columns", cast: true }))
-  );
-
-  addTask(gName, "nodejs-polars", size, () =>
-    do_not_optimize(pl.readCSV(buf, { sep: delim, hasHeader: true }))
-  );
-}
-
 // Hardened benchmark roster shown in BENCHMARKS.md & SVG charts
-const datasets: Array<{
+const DATASETS: Array<{
   file: string;
   label: string;
   delim: "," | "\t";
@@ -351,89 +155,537 @@ const datasets: Array<{
   { file: "iot-numeric-dense.csv", label: "iot-numeric-dense.csv (18.5 MB)", delim: ",", columnar: true },
 ];
 
-for (const ds of datasets) {
-  const loaded = loadOptionalDataset(ds.file);
-  if (!loaded) {
-    console.log(`Note: ${ds.file} in datasets/ is missing; run \`bun run datasets/prepare.ts\` first.`);
-    continue;
-  }
-  addParseGroup(ds.label, loaded.text, loaded.bytes, ds.delim, { header: true, cast: false });
-  addParseGroup(ds.label, loaded.text, loaded.bytes, ds.delim, { header: true, cast: true });
-  addParseGroup(ds.label, loaded.text, loaded.bytes, ds.delim, { header: false, cast: false });
-  addParseGroup(ds.label, loaded.text, loaded.bytes, ds.delim, { header: false, cast: true });
-  addEncodeGroup(ds.label, loaded.text, loaded.bytes, ds.delim);
-  if (ds.columnar) {
-    addColumnarGroup(ds.label, loaded.bytes, ds.delim);
-  }
-}
+const main = defineCommand({
+  meta: {
+    name: "speed",
+    description: "Mitata throughput benchmark runner for Bun and Node",
+  },
+  args: {
+    filter: {
+      type: "positional",
+      description: "Optional substring filter for benchmark groups",
+      required: false,
+    },
+    lib: {
+      type: "string",
+      description: "Comma-separated libraries to run (or '*' / 'all')",
+      valueHint: "a,b,c|all",
+    },
+    json: {
+      type: "string",
+      description: "Write JSON benchmark results to path",
+      valueHint: "path",
+    },
+    quiet: {
+      type: "boolean",
+      default: false,
+      description: "Suppress console table output",
+    },
+    fresh: {
+      type: "boolean",
+      default: false,
+      description: "Bypass cache reads and overwrite cached entries",
+    },
+    cache: {
+      type: "boolean",
+      default: true,
+      description: "Use benchmark result cache",
+      negativeDescription: "Bypass cache reads and overwrite cached entries",
+    },
+  },
+  async run({ args }) {
+    const filterArg = args.filter ? args.filter.toLowerCase() : undefined;
+    const jsonOutPath = args.json;
+    const libFilterRaw = args.lib;
+    const quiet = Boolean(args.quiet);
+    const fresh = Boolean(args.fresh) || args.cache === false;
 
-const isBun = (globalThis as Record<string, unknown>).Bun !== undefined;
-const runtimeLabel = isBun
-  ? `Bun ${(globalThis as { Bun: { version: string } }).Bun.version} (JavaScriptCore)`
-  : `Node ${process.version} (V8)`;
+    const allowedLibs: Set<string> | null = (() => {
+      if (!libFilterRaw || libFilterRaw.trim() === "*" || libFilterRaw.trim().toLowerCase() === "all") {
+        return null;
+      }
+      return new Set(
+        libFilterRaw
+          .split(",")
+          .map((s) => normalizeLib(s))
+          .filter(Boolean)
+      );
+    })();
 
-if (!quiet) {
-  console.log(`\nRuntime: ${runtimeLabel} | arch: ${process.arch}`);
-}
+    const isLibEnabled = (name: string): boolean => {
+      if (!allowedLibs) {return true;}
+      return allowedLibs.has(normalizeLib(name));
+    };
 
-interface ExportRow {
-  group: string;
-  name: string;
-  byteSize: number;
-  p50Ns: number;
-  avgNs: number;
-  minNs: number;
-  maxNs: number;
-  mbPerSec: number;
-}
+    const shouldRunGroup = (groupName: string): boolean => {
+      if (!filterArg) {return true;}
+      return groupName.toLowerCase().includes(filterArg);
+    };
 
-const rows: Array<ExportRow> = [];
-let curGroup = "";
+    const distEntry = new URL("../../dist/index.mjs", import.meta.url).href;
+    const CSV = (await import(distEntry)) as CSVModule;
+    const parallelEntry = new URL("../../dist/parallel-threads.mjs", import.meta.url).href;
+    const { parse: parallelParse, terminateWorkers } = (await import(parallelEntry)) as ParallelModule;
 
-for (const task of tasks) {
-  const isLarge = task.byteSize >= 1024 * 1024;
-  const stats = await measure(
-    task.fn,
-    isLarge
-      ? {
-          min_cpu_time: 180e6, // 180 ms
-          warmup_samples: 2,
-          min_samples: 5,
-          max_samples: 25,
+    const datasetCache = new Map<string, LoadedDataset>();
+    const loadDataset = (fullPath: string): LoadedDataset => {
+      const existing = datasetCache.get(fullPath);
+      if (existing) {return existing;}
+      const text = fs.readFileSync(fullPath, "utf8");
+      const bytes = new TextEncoder().encode(text);
+      const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const loaded: LoadedDataset = { text, bytes, buf, nl: detectLine(text) };
+      datasetCache.set(fullPath, loaded);
+      return loaded;
+    };
+
+    const getEncodeData = (fullPath: string, delim: "," | "\t") => {
+      const loaded = loadDataset(fullPath);
+      if (!loaded.encodeRows || !loaded.encodeCols) {
+        loaded.encodeRows = CSV.parse<Record<string, unknown>>(loaded.text, {
+          delimiter: delim,
+          newline: loaded.nl,
+          header: true,
+          cast: true,
+        });
+        loaded.encodeCols = Object.keys(loaded.encodeRows[0]!);
+      }
+      return { rows: loaded.encodeRows, cols: loaded.encodeCols };
+    };
+
+    const tasks: Array<BenchTask> = [];
+
+    const addTask = (task: BenchTask): void => {
+      if (!isLibEnabled(task.name)) {return;}
+      tasks.push(task);
+    };
+
+    const addParseGroup = (
+      dataset: string,
+      datasetPath: string,
+      byteSize: number,
+      label: string,
+      delim: "," | "\t",
+      opts: { header: boolean; cast: boolean }
+    ) => {
+      const hLabel = opts.header ? "header: true" : "header: false";
+      const cLabel = opts.cast ? "cast: true" : "cast: false";
+      const gName = `${label} — parse (${hLabel}, ${cLabel})`;
+      if (!shouldRunGroup(gName)) {return;}
+
+      const isTsv = delim === "\t";
+      const base = {
+        dataset,
+        datasetPath,
+        operation: "parse" as const,
+        header: opts.header,
+        cast: opts.cast,
+        group: gName,
+        byteSize,
+      };
+
+      // Auto-routing supacsv: < 8 KB decodes to string engine, >= 8 KB uses WASM SIMD128
+      addTask({
+        ...base,
+        name: "supacsv",
+        buildFn: () => {
+          const { bytes, nl } = loadDataset(datasetPath);
+          return () =>
+            do_not_optimize(CSV.parse(bytes, { delimiter: delim, newline: nl, header: opts.header, cast: opts.cast }));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "PapaParse",
+        buildFn: () => {
+          const { text, nl } = loadDataset(datasetPath);
+          return () =>
+            do_not_optimize(
+              Papa.parse(text, {
+                delimiter: delim,
+                newline: nl,
+                header: opts.header,
+                dynamicTyping: opts.cast,
+                skipEmptyLines: true,
+              })
+            );
+        },
+      });
+
+      if (opts.header && !opts.cast) {
+        addTask({
+          ...base,
+          name: "d3-dsv",
+          buildFn: () => {
+            const { text } = loadDataset(datasetPath);
+            return () => do_not_optimize(isTsv ? tsvParse(text) : csvParse(text));
+          },
+        });
+
+        addTask({
+          ...base,
+          name: "@std/csv",
+          buildFn: () => {
+            const { text } = loadDataset(datasetPath);
+            return () => do_not_optimize(denoParse(text, { skipFirstRow: true, separator: delim }));
+          },
+        });
+
+        addTask({
+          ...base,
+          name: "csv (sync)",
+          buildFn: () => {
+            const { text } = loadDataset(datasetPath);
+            return () => do_not_optimize(csvSyncParse(text, { columns: true, delimiter: delim, bom: true }));
+          },
+        });
+
+        addTask({
+          ...base,
+          name: "fast-csv",
+          buildFn: () => {
+            const { text } = loadDataset(datasetPath);
+            return async () => do_not_optimize(await fastCsvParseAll(text, delim, true));
+          },
+        });
+
+        addTask({
+          ...base,
+          name: "csv-parser",
+          buildFn: () => {
+            const { bytes } = loadDataset(datasetPath);
+            return async () => do_not_optimize(await csvParserAll(bytes, delim));
+          },
+        });
+
+        addTask({
+          ...base,
+          name: "neat-csv",
+          buildFn: () => {
+            const { bytes } = loadDataset(datasetPath);
+            return async () => do_not_optimize(await neatCsv(Readable.from([Buffer.from(bytes)]), { separator: delim }));
+          },
+        });
+
+        addTask({
+          ...base,
+          name: "nodejs-polars",
+          buildFn: () => {
+            const { buf } = loadDataset(datasetPath);
+            return () =>
+              do_not_optimize(pl.readCSV(buf, { sep: delim, inferSchemaLength: 0, hasHeader: true }).toObject());
+          },
+        });
+
+        addTask({
+          ...base,
+          name: "nodejs-polars (toRecords)",
+          buildFn: () => {
+            const { buf } = loadDataset(datasetPath);
+            return () =>
+              do_not_optimize(pl.readCSV(buf, { sep: delim, inferSchemaLength: 0, hasHeader: true }).toRecords());
+          },
+        });
+      } else {
+        addTask({
+          ...base,
+          name: "d3-dsv",
+          buildFn: () => {
+            const { text } = loadDataset(datasetPath);
+            return () =>
+              do_not_optimize(
+                opts.header
+                  ? opts.cast
+                    ? isTsv
+                      ? tsvParse(text, autoType)
+                      : csvParse(text, autoType)
+                    : isTsv
+                      ? tsvParse(text)
+                      : csvParse(text)
+                  : opts.cast
+                    ? isTsv
+                      ? tsvParseRows(text, autoType as never)
+                      : csvParseRows(text, autoType as never)
+                    : isTsv
+                      ? tsvParseRows(text)
+                      : csvParseRows(text)
+              );
+          },
+        });
+
+        if (!opts.cast) {
+          addTask({
+            ...base,
+            name: "@std/csv",
+            buildFn: () => {
+              const { text } = loadDataset(datasetPath);
+              return () => do_not_optimize(denoParse(text, { skipFirstRow: opts.header, separator: delim }));
+            },
+          });
         }
-      : {
-          // Small files (< 1 MB) need full CPU time so V8/JSC JIT tiers up before sampling
-          min_cpu_time: 250e6, // 250 ms
-          warmup_samples: 2,
-          min_samples: 12,
-        }
-  );
-  const mb = task.byteSize / (1024 * 1024);
-  const mbPerSec = mb / (stats.p50 / 1e9);
-  rows.push({
-    group: task.group,
-    name: task.name,
-    byteSize: task.byteSize,
-    p50Ns: stats.p50,
-    avgNs: stats.avg,
-    minNs: stats.min,
-    maxNs: stats.max,
-    mbPerSec,
-  });
-  if (!quiet) {
-    if (task.group !== curGroup) {
-      curGroup = task.group;
-      console.log(`\n${curGroup}`);
+
+        addTask({
+          ...base,
+          name: "csv (sync)",
+          buildFn: () => {
+            const { text } = loadDataset(datasetPath);
+            return () =>
+              do_not_optimize(csvSyncParse(text, { columns: opts.header, delimiter: delim, cast: opts.cast, bom: true }));
+          },
+        });
+
+        const polarsOpts: PolarsReadOpts = {
+          sep: delim,
+          hasHeader: opts.header,
+        };
+        if (!opts.cast) {polarsOpts.inferSchemaLength = 0;}
+
+        addTask({
+          ...base,
+          name: "nodejs-polars",
+          buildFn: () => {
+            const { buf } = loadDataset(datasetPath);
+            return () => do_not_optimize(pl.readCSV(buf, polarsOpts).toObject());
+          },
+        });
+
+        addTask({
+          ...base,
+          name: "nodejs-polars (toRecords)",
+          buildFn: () => {
+            const { buf } = loadDataset(datasetPath);
+            return () => do_not_optimize(pl.readCSV(buf, polarsOpts).toRecords());
+          },
+        });
+      }
+    };
+
+    const addEncodeGroup = (
+      dataset: string,
+      datasetPath: string,
+      byteSize: number,
+      label: string,
+      delim: "," | "\t"
+    ) => {
+      const gName = `${label} — encode (objects)`;
+      if (!shouldRunGroup(gName)) {return;}
+
+      const isTsv = delim === "\t";
+      const base = {
+        dataset,
+        datasetPath,
+        operation: "encode" as const,
+        header: true,
+        cast: null,
+        group: gName,
+        byteSize,
+      };
+
+      addTask({
+        ...base,
+        name: "supacsv",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return () => do_not_optimize(CSV.stringify(rows, { header: true, delimiter: delim, newline: "\n" }));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "PapaParse",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return () => do_not_optimize(Papa.unparse(rows, { header: true, delimiter: delim, newline: "\n" }));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "d3-dsv",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return () => do_not_optimize(isTsv ? tsvFormat(rows) : csvFormat(rows));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "@std/csv",
+        buildFn: () => {
+          const { rows, cols } = getEncodeData(datasetPath, delim);
+          return () => do_not_optimize(denoStringify(rows, { columns: cols, separator: delim }));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "csv (sync)",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return () => do_not_optimize(csvSyncStringify(rows, { header: true, delimiter: delim }));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "fast-csv",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return async () => do_not_optimize(await fastCsvWriteToString(rows, { headers: true, delimiter: delim }));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "nodejs-polars",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return () => do_not_optimize(pl.DataFrame(rows).writeCSV({ separator: delim }).toString("utf8"));
+        },
+      });
+    };
+
+    const addColumnarGroup = (
+      dataset: string,
+      datasetPath: string,
+      byteSize: number,
+      label: string,
+      delim: "," | "\t"
+    ) => {
+      const gName = `${label} — columnar (cast: true)`;
+      if (!shouldRunGroup(gName)) {return;}
+
+      const base = {
+        dataset,
+        datasetPath,
+        operation: "columnar" as const,
+        header: true,
+        cast: true,
+        group: gName,
+        byteSize,
+      };
+
+      addTask({
+        ...base,
+        name: "supacsv/parallel",
+        buildFn: () => {
+          const { bytes } = loadDataset(datasetPath);
+          return async () => do_not_optimize(await parallelParse(bytes, { delimiter: delim, layout: "columns", cast: true }));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "nodejs-polars",
+        buildFn: () => {
+          const { buf } = loadDataset(datasetPath);
+          return () => do_not_optimize(pl.readCSV(buf, { sep: delim, hasHeader: true }));
+        },
+      });
+    };
+
+    for (const ds of DATASETS) {
+      const fullPath = path.join(DATASETS_DIR, ds.file);
+      if (!fs.existsSync(fullPath)) {
+        console.log(`Note: ${ds.file} in datasets/ is missing; run \`bun run datasets/prepare.ts\` first.`);
+        continue;
+      }
+      const byteSize = fs.statSync(fullPath).size;
+      addParseGroup(ds.file, fullPath, byteSize, ds.label, ds.delim, { header: true, cast: false });
+      addParseGroup(ds.file, fullPath, byteSize, ds.label, ds.delim, { header: true, cast: true });
+      addParseGroup(ds.file, fullPath, byteSize, ds.label, ds.delim, { header: false, cast: false });
+      addParseGroup(ds.file, fullPath, byteSize, ds.label, ds.delim, { header: false, cast: true });
+      addEncodeGroup(ds.file, fullPath, byteSize, ds.label, ds.delim);
+      if (ds.columnar) {
+        addColumnarGroup(ds.file, fullPath, byteSize, ds.label, ds.delim);
+      }
     }
-    const ms = stats.p50 / 1e6;
-    console.log(
-      `  ${task.name.padEnd(26)} ${mbPerSec.toFixed(1).padStart(7)} MB/s  (${ms.toFixed(3).padStart(9)} ms p50)`
-    );
-  }
-}
 
-await terminateWorkers();
+    const { runtime, runtimeVersion, runtimeLabel } = getJsRuntimeInfo();
+    const harnessHash = getHarnessHash([path.join(import.meta.dirname, "speed.ts")]);
 
-if (jsonOutPath) {
-  fs.writeFileSync(jsonOutPath, JSON.stringify({ runtime: runtimeLabel, results: rows }, null, 2));
-}
+    if (!quiet) {
+      console.log(`\nRuntime: ${runtimeLabel} | arch: ${process.arch}`);
+    }
+
+    const rows: Array<ExportRow> = [];
+    let curGroup = "";
+
+    for (const task of tasks) {
+      const cacheKey: CacheKey = {
+        runtime,
+        runtimeVersion,
+        arch: process.arch,
+        platform: process.platform,
+        operation: task.operation,
+        dataset: task.dataset,
+        datasetStat: getDatasetStat(task.datasetPath),
+        header: task.header,
+        cast: task.cast,
+        lib: task.name,
+        libFingerprint: getLibFingerprint(task.name, { sourceMode: "dist" }),
+        harnessHash,
+      };
+
+      let row: ExportRow | null = fresh ? null : readCache<ExportRow>(cacheKey);
+      let fromCache = row !== null;
+
+      if (!row) {
+        fromCache = false;
+        const fn = task.buildFn();
+        const isLarge = task.byteSize >= 1024 * 1024;
+        const stats = await measure(
+          fn,
+          isLarge
+            ? {
+                min_cpu_time: 180e6, // 180 ms
+                warmup_samples: 2,
+                min_samples: 5,
+                max_samples: 25,
+              }
+            : {
+                // Small files (< 1 MB) need full CPU time so V8/JSC JIT tiers up before sampling
+                min_cpu_time: 250e6, // 250 ms
+                warmup_samples: 2,
+                min_samples: 12,
+              }
+        );
+        const mb = task.byteSize / (1024 * 1024);
+        const mbPerSec = mb / (stats.p50 / 1e9);
+        row = {
+          group: task.group,
+          name: task.name,
+          byteSize: task.byteSize,
+          p50Ns: stats.p50,
+          avgNs: stats.avg,
+          minNs: stats.min,
+          maxNs: stats.max,
+          mbPerSec,
+        };
+        writeCache(cacheKey, row);
+      }
+
+      rows.push(row);
+      if (!quiet) {
+        if (task.group !== curGroup) {
+          curGroup = task.group;
+          console.log(`\n${curGroup}`);
+        }
+        const ms = row.p50Ns / 1e6;
+        const tag = fromCache ? "  (cached)" : "";
+        console.log(
+          `  ${task.name.padEnd(26)} ${row.mbPerSec.toFixed(1).padStart(7)} MB/s  (${ms.toFixed(3).padStart(9)} ms p50)${tag}`
+        );
+      }
+    }
+
+    await terminateWorkers();
+
+    if (jsonOutPath) {
+      fs.writeFileSync(jsonOutPath, JSON.stringify({ runtime: runtimeLabel, results: rows }, null, 2));
+    }
+  },
+});
+
+await runMain(main);

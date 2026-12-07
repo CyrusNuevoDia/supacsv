@@ -1,4 +1,5 @@
 import path from "node:path";
+import { defineCommand, runMain } from "citty";
 import { parse as parseCSV } from "../../src/index";
 
 interface Point {
@@ -651,9 +652,29 @@ async function generateFromChromeCsv(): Promise<void> {
   console.log(`wrote ${encodeOut}`);
 }
 
+const main = defineCommand({
+  meta: {
+    name: "charts",
+    description: "Generate static SVG speed-vs-RAM / frame-stall charts from ts/benchmarks/*.csv",
+  },
+  args: {
+    runtime: {
+      type: "positional",
+      description: "Optional runtime filter (bun | node | chrome); omit to generate all",
+      required: false,
+    },
+  },
+  async run({ args }) {
+    const only = args.runtime;
+    if (only && only !== "bun" && only !== "node" && only !== "chrome") {
+      throw new Error(`Invalid runtime "${only}". Expected one of: bun, node, chrome`);
+    }
+    if (!only || only === "bun") {await generateFromRuntimeCsv("bun", "Bun 1.4.5");}
+    if (!only || only === "node") {await generateFromRuntimeCsv("node", "Node v26.14.0");}
+    if (!only || only === "chrome") {await generateFromChromeCsv();}
+  },
+});
+
 if (import.meta.main) {
-  const only = Bun.argv[2];
-  if (!only || only === "bun") {await generateFromRuntimeCsv("bun", "Bun 1.4.5");}
-  if (!only || only === "node") {await generateFromRuntimeCsv("node", "Node v26.14.0");}
-  if (!only || only === "chrome") {await generateFromChromeCsv();}
+  await runMain(main);
 }
