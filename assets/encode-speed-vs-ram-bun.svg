@@ -7,218 +7,220 @@
 <text x="68" y="78" font-size="13" font-weight="650" fill="#0F172A">titanic.csv (small, quoted)</text>
 <text x="68" y="92" font-size="10.5" fill="#64748B">59 KB · 891 rows · encode objects</text>
 <text x="68.0" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="196.0" y1="100" x2="196.0" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="196.0" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
-<line x1="324.0" y1="100" x2="324.0" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="324.0" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">400</text>
-<line x1="452.0" y1="100" x2="452.0" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="452.0" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">600</text>
+<line x1="208.6" y1="100" x2="208.6" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="208.6" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
+<line x1="349.1" y1="100" x2="349.1" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="349.1" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">400</text>
 <line x1="68" y1="100.0" x2="452" y2="100.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
 <text x="61" y="103.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="68" y1="162.2" x2="452" y2="162.2" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="61" y="165.7" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">5</text>
-<line x1="68" y1="224.4" x2="452" y2="224.4" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="61" y="227.9" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">10</text>
+<line x1="68" y1="172.6" x2="452" y2="172.6" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="61" y="176.1" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">5</text>
+<line x1="68" y1="245.3" x2="452" y2="245.3" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="61" y="248.8" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">10</text>
 <line x1="68" y1="100" x2="68" y2="264" stroke="#CBD5E1" stroke-width="1" />
 <line x1="68" y1="264" x2="452" y2="264" stroke="#CBD5E1" stroke-width="1" />
 <text x="260.0" y="295" text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>
 <text x="33" y="182.0" text-anchor="middle" transform="rotate(-90 33 182.0)" font-size="10" fill="#64748B">Peak RSS Δ (MB) · leaner →</text>
-<line x1="409.4" y1="107.0" x2="394.4" y2="119.5" stroke="#93C5FD" stroke-width="0.9" />
-<line x1="98.3" y1="112.1" x2="149.3" y2="134.6" stroke="#CBD5E1" stroke-width="0.9" />
-<line x1="127.8" y1="110.9" x2="127.8" y2="133.4" stroke="#CBD5E1" stroke-width="0.9" />
-<line x1="84.1" y1="128.0" x2="119.1" y2="154.5" stroke="#CBD5E1" stroke-width="0.9" />
-<circle cx="98.3" cy="112.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="127.8" cy="110.9" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="138.2" cy="118.9" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="91.1" cy="246.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="97.6" cy="173.9" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="84.1" cy="128.0" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="409.4" cy="107.0" r="9.5" fill="#2563EB" opacity="0.14" />
-<polygon points="409.4,101.2 415.2,107.0 409.4,112.8 403.6,107.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
-<text x="391.4" y="123.0" text-anchor="end" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
-<text x="152.3" y="138.1" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
-<text x="127.8" y="136.9" text-anchor="middle" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
-<text x="150.2" y="122.4" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
-<text x="103.1" y="249.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
-<text x="109.6" y="177.4" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
-<text x="122.1" y="158.0" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
+<line x1="417.1" y1="107.7" x2="402.1" y2="120.2" stroke="#93C5FD" stroke-width="0.9" />
+<line x1="101.3" y1="111.6" x2="170.3" y2="132.1" stroke="#CBD5E1" stroke-width="0.9" />
+<line x1="133.9" y1="111.6" x2="133.9" y2="134.1" stroke="#CBD5E1" stroke-width="0.9" />
+<line x1="85.6" y1="137.2" x2="100.6" y2="149.7" stroke="#CBD5E1" stroke-width="0.9" />
+<circle cx="101.3" cy="111.6" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="133.9" cy="111.6" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="143.0" cy="117.7" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="92.5" cy="246.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="98.6" cy="174.7" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="85.6" cy="137.2" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="417.1" cy="107.7" r="9.5" fill="#2563EB" opacity="0.14" />
+<polygon points="417.1,101.9 422.9,107.7 417.1,113.5 411.3,107.7" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
+<text x="399.1" y="123.7" text-anchor="end" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
+<text x="173.3" y="135.6" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
+<text x="133.9" y="137.6" text-anchor="middle" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
+<text x="155.0" y="121.2" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
+<text x="104.5" y="249.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
+<text x="110.6" y="178.2" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
+<text x="103.6" y="153.2" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
 <text x="540" y="78" font-size="13" font-weight="650" fill="#0F172A">airports.csv (real messy)</text>
 <text x="540" y="92" font-size="10.5" fill="#64748B">12.2 MB · 86,483 rows · encode objects</text>
 <text x="540.0" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="722.6" y1="100" x2="722.6" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="722.6" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
-<line x1="905.2" y1="100" x2="905.2" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="905.2" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">400</text>
+<line x1="709.1" y1="100" x2="709.1" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="709.1" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
+<line x1="878.3" y1="100" x2="878.3" y2="264" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="878.3" y="278" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">400</text>
 <line x1="540" y1="100.0" x2="924" y2="100.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
 <text x="533" y="103.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="540" y1="154.7" x2="924" y2="154.7" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="533" y="158.2" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
-<line x1="540" y1="209.3" x2="924" y2="209.3" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="533" y="212.8" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
-<text x="533" y="267.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">300</text>
+<line x1="540" y1="161.3" x2="924" y2="161.3" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="533" y="164.8" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
+<line x1="540" y1="222.5" x2="924" y2="222.5" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="533" y="226.0" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
 <line x1="540" y1="100" x2="540" y2="264" stroke="#CBD5E1" stroke-width="1" />
 <line x1="540" y1="264" x2="924" y2="264" stroke="#CBD5E1" stroke-width="1" />
 <text x="732.0" y="295" text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>
 <text x="505" y="182.0" text-anchor="middle" transform="rotate(-90 505 182.0)" font-size="10" fill="#64748B">Peak RSS Δ (MB) · leaner →</text>
-<circle cx="605.7" cy="157.5" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="644.3" cy="132.3" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="655.4" cy="128.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="585.0" cy="201.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="597.1" cy="204.2" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="575.3" cy="241.7" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="889.1" cy="129.6" r="9.5" fill="#2563EB" opacity="0.14" />
-<polygon points="889.1,123.8 894.9,129.6 889.1,135.4 883.3,129.6" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
-<text x="889.1" y="115.6" text-anchor="middle" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
-<text x="617.7" y="161.0" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
-<text x="632.3" y="135.8" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
-<text x="667.4" y="131.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
-<text x="573.0" y="204.9" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
-<text x="609.1" y="207.7" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
-<text x="587.3" y="245.2" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
+<circle cx="602.1" cy="155.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="637.8" cy="124.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="645.9" cy="120.6" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="582.6" cy="203.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="595.4" cy="202.0" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="573.2" cy="246.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="889.1" cy="127.4" r="9.5" fill="#2563EB" opacity="0.14" />
+<polygon points="889.1,121.6 894.9,127.4 889.1,133.2 883.3,127.4" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
+<text x="889.1" y="113.4" text-anchor="middle" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
+<text x="614.1" y="158.6" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
+<text x="625.8" y="127.6" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
+<text x="657.9" y="124.1" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
+<text x="570.6" y="206.6" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
+<text x="607.4" y="205.5" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
+<text x="585.2" y="249.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
 <text x="68" y="338" font-size="13" font-weight="650" fill="#0F172A">i18n-catalog-utf8.csv (UTF-8 + quotes)</text>
 <text x="68" y="352" font-size="10.5" fill="#64748B">15.9 MB · 50,000 rows · encode objects</text>
 <text x="68.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="237.8" y1="360" x2="237.8" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="237.8" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">1000</text>
-<line x1="407.7" y1="360" x2="407.7" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="407.7" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">2000</text>
+<line x1="237.0" y1="360" x2="237.0" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="237.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">1000</text>
+<line x1="405.9" y1="360" x2="405.9" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="405.9" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">2000</text>
 <line x1="68" y1="360.0" x2="452" y2="360.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
 <text x="61" y="363.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="68" y1="412.9" x2="452" y2="412.9" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="61" y="416.4" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">50</text>
-<line x1="68" y1="465.9" x2="452" y2="465.9" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="61" y="469.4" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
-<line x1="68" y1="518.8" x2="452" y2="518.8" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="61" y="522.3" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">150</text>
+<line x1="68" y1="442.0" x2="452" y2="442.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="61" y="445.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
+<text x="61" y="527.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
 <line x1="68" y1="360" x2="68" y2="524" stroke="#CBD5E1" stroke-width="1" />
 <line x1="68" y1="524" x2="452" y2="524" stroke="#CBD5E1" stroke-width="1" />
 <text x="260.0" y="555" text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>
 <text x="33" y="442.0" text-anchor="middle" transform="rotate(-90 33 442.0)" font-size="10" fill="#64748B">Peak RSS Δ (MB) · leaner →</text>
-<line x1="106.9" y1="395.8" x2="141.9" y2="422.3" stroke="#CBD5E1" stroke-width="0.9" />
-<line x1="125.2" y1="405.0" x2="125.2" y2="379.5" stroke="#CBD5E1" stroke-width="0.9" />
-<circle cx="106.9" cy="395.8" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="125.2" cy="405.0" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="136.7" cy="402.2" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="95.0" cy="436.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="93.6" cy="506.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="88.8" cy="469.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="417.1" cy="389.6" r="9.5" fill="#2563EB" opacity="0.14" />
-<polygon points="417.1,383.8 422.9,389.6 417.1,395.4 411.3,389.6" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
-<text x="417.1" y="375.6" text-anchor="middle" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
-<text x="144.9" y="425.8" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
-<text x="125.2" y="383.0" text-anchor="middle" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
-<text x="148.7" y="405.7" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
-<text x="107.0" y="439.6" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
-<text x="105.6" y="509.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
-<text x="100.8" y="472.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
+<line x1="417.1" y1="376.4" x2="402.1" y2="388.9" stroke="#93C5FD" stroke-width="0.9" />
+<line x1="105.6" y1="426.1" x2="120.6" y2="438.6" stroke="#CBD5E1" stroke-width="0.9" />
+<line x1="88.3" y1="477.4" x2="103.3" y2="463.9" stroke="#CBD5E1" stroke-width="0.9" />
+<circle cx="105.6" cy="426.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="127.6" cy="419.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="132.4" cy="413.2" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="92.8" cy="480.9" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="93.5" cy="504.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="88.3" cy="477.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="417.1" cy="376.4" r="9.5" fill="#2563EB" opacity="0.14" />
+<polygon points="417.1,370.6 422.9,376.4 417.1,382.2 411.3,376.4" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
+<text x="399.1" y="392.4" text-anchor="end" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
+<text x="123.6" y="442.1" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
+<text x="115.6" y="412.1" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
+<text x="144.4" y="416.7" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
+<text x="104.8" y="484.4" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
+<text x="105.5" y="507.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
+<text x="106.3" y="467.4" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
 <text x="540" y="338" font-size="13" font-weight="650" fill="#0F172A">crm-multiline-crlf.csv (BOM + CRLF)</text>
 <text x="540" y="352" font-size="10.5" fill="#64748B">14.9 MB · 25,000 rows · encode objects</text>
 <text x="540.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="661.0" y1="360" x2="661.0" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="661.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">250</text>
-<line x1="782.0" y1="360" x2="782.0" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="782.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">500</text>
-<line x1="902.9" y1="360" x2="902.9" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="902.9" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">750</text>
+<line x1="636.0" y1="360" x2="636.0" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="636.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
+<line x1="732.0" y1="360" x2="732.0" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="732.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">400</text>
+<line x1="828.0" y1="360" x2="828.0" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="828.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">600</text>
+<line x1="924.0" y1="360" x2="924.0" y2="524" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="924.0" y="538" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">800</text>
 <line x1="540" y1="360.0" x2="924" y2="360.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
 <text x="533" y="363.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="540" y1="410.6" x2="924" y2="410.6" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="533" y="414.1" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">50</text>
-<line x1="540" y1="461.2" x2="924" y2="461.2" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="533" y="464.7" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
-<line x1="540" y1="511.7" x2="924" y2="511.7" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="533" y="515.2" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">150</text>
+<line x1="540" y1="411.7" x2="924" y2="411.7" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="533" y="415.2" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">50</text>
+<line x1="540" y1="463.4" x2="924" y2="463.4" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="533" y="466.9" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
+<line x1="540" y1="515.1" x2="924" y2="515.1" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="533" y="518.6" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">150</text>
 <line x1="540" y1="360" x2="540" y2="524" stroke="#CBD5E1" stroke-width="1" />
 <line x1="540" y1="524" x2="924" y2="524" stroke="#CBD5E1" stroke-width="1" />
 <text x="732.0" y="555" text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>
 <text x="505" y="442.0" text-anchor="middle" transform="rotate(-90 505 442.0)" font-size="10" fill="#64748B">Peak RSS Δ (MB) · leaner →</text>
-<line x1="889.1" y1="383.5" x2="874.1" y2="396.0" stroke="#93C5FD" stroke-width="0.9" />
-<circle cx="660.9" cy="406.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="667.7" cy="419.7" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="655.2" cy="405.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="606.2" cy="486.3" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="622.8" cy="506.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="620.5" cy="466.0" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="889.1" cy="383.5" r="9.5" fill="#2563EB" opacity="0.14" />
-<polygon points="889.1,377.7 894.9,383.5 889.1,389.3 883.3,383.5" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
-<text x="871.1" y="399.5" text-anchor="end" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
-<text x="672.9" y="399.4" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
-<text x="679.7" y="423.2" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
-<text x="643.2" y="408.9" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
-<text x="618.2" y="489.8" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
-<text x="634.8" y="509.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
-<text x="632.5" y="469.5" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
+<line x1="881.0" y1="379.3" x2="866.0" y2="391.8" stroke="#93C5FD" stroke-width="0.9" />
+<circle cx="660.0" cy="402.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="668.7" cy="418.0" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="676.5" cy="405.6" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="598.9" cy="481.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="622.3" cy="506.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="618.0" cy="491.2" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="881.0" cy="379.3" r="9.5" fill="#2563EB" opacity="0.14" />
+<polygon points="881.0,373.5 886.8,379.3 881.0,385.1 875.2,379.3" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
+<text x="863.0" y="395.3" text-anchor="end" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
+<text x="648.0" y="405.9" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
+<text x="656.7" y="421.5" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
+<text x="688.5" y="409.1" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
+<text x="610.9" y="474.1" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
+<text x="634.3" y="509.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
+<text x="630.0" y="494.7" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
 <text x="68" y="598" font-size="13" font-weight="650" fill="#0F172A">telemetry-wide-120cols.csv (120 cols)</text>
 <text x="68" y="612" font-size="10.5" fill="#64748B">17.8 MB · 20,000 rows · encode objects</text>
 <text x="68.0" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="190.9" y1="620" x2="190.9" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="190.9" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">50</text>
-<line x1="313.8" y1="620" x2="313.8" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="313.8" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
-<line x1="436.8" y1="620" x2="436.8" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="436.8" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">150</text>
+<line x1="189.8" y1="620" x2="189.8" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="189.8" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
+<line x1="311.5" y1="620" x2="311.5" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="311.5" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
+<line x1="433.3" y1="620" x2="433.3" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="433.3" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">300</text>
 <line x1="68" y1="620.0" x2="452" y2="620.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
 <text x="61" y="623.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="68" y1="661.0" x2="452" y2="661.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="61" y="664.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
-<line x1="68" y1="702.0" x2="452" y2="702.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="61" y="705.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
-<line x1="68" y1="743.0" x2="452" y2="743.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="61" y="746.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">300</text>
-<text x="61" y="787.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">400</text>
+<line x1="68" y1="665.4" x2="452" y2="665.4" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="61" y="668.9" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
+<line x1="68" y1="710.8" x2="452" y2="710.8" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="61" y="714.3" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
+<line x1="68" y1="756.2" x2="452" y2="756.2" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="61" y="759.7" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">300</text>
 <line x1="68" y1="620" x2="68" y2="784" stroke="#CBD5E1" stroke-width="1" />
 <line x1="68" y1="784" x2="452" y2="784" stroke="#CBD5E1" stroke-width="1" />
 <text x="260.0" y="815" text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>
 <text x="33" y="702.0" text-anchor="middle" transform="rotate(-90 33 702.0)" font-size="10" fill="#64748B">Peak RSS Δ (MB) · leaner →</text>
-<line x1="417.1" y1="620.0" x2="402.1" y2="632.5" stroke="#93C5FD" stroke-width="0.9" />
-<circle cx="201.0" cy="678.8" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="319.0" cy="638.5" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="330.6" cy="655.3" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="169.3" cy="727.6" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="273.5" cy="661.9" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="182.8" cy="759.8" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="417.1" cy="620.0" r="9.5" fill="#2563EB" opacity="0.14" />
-<polygon points="417.1,614.2 422.9,620.0 417.1,625.8 411.3,620.0" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
-<text x="399.1" y="636.0" text-anchor="end" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
-<text x="213.0" y="682.3" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
-<text x="307.0" y="642.0" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
-<text x="342.6" y="658.8" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
-<text x="181.3" y="731.1" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
-<text x="261.5" y="665.4" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
-<text x="194.8" y="763.3" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
+<line x1="135.2" y1="652.3" x2="135.2" y2="674.8" stroke="#CBD5E1" stroke-width="0.9" />
+<line x1="195.8" y1="620.0" x2="170.8" y2="638.5" stroke="#CBD5E1" stroke-width="0.9" />
+<line x1="172.5" y1="624.8" x2="183.5" y2="665.3" stroke="#CBD5E1" stroke-width="0.9" />
+<circle cx="135.2" cy="652.3" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="195.8" cy="620.0" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="209.0" cy="641.2" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="120.1" cy="726.1" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="172.5" cy="624.8" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="124.9" cy="766.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="417.1" cy="658.2" r="9.5" fill="#2563EB" opacity="0.14" />
+<polygon points="417.1,652.4 422.9,658.2 417.1,664.0 411.3,658.2" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
+<text x="417.1" y="644.2" text-anchor="middle" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
+<text x="135.2" y="678.3" text-anchor="middle" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
+<text x="167.8" y="642.0" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
+<text x="221.0" y="644.7" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
+<text x="132.1" y="729.6" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
+<text x="186.5" y="668.8" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
+<text x="136.9" y="769.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
 <text x="540" y="598" font-size="13" font-weight="650" fill="#0F172A">iot-numeric-dense.csv (numeric dense)</text>
 <text x="540" y="612" font-size="10.5" fill="#64748B">18.5 MB · 200,000 rows · encode objects</text>
 <text x="540.0" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="703.6" y1="620" x2="703.6" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="703.6" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">50</text>
-<line x1="867.2" y1="620" x2="867.2" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="867.2" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
+<line x1="636.0" y1="620" x2="636.0" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="636.0" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">50</text>
+<line x1="732.0" y1="620" x2="732.0" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="732.0" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">100</text>
+<line x1="828.0" y1="620" x2="828.0" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="828.0" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">150</text>
+<line x1="924.0" y1="620" x2="924.0" y2="784" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="924.0" y="798" text-anchor="middle" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
 <line x1="540" y1="620.0" x2="924" y2="620.0" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
 <text x="533" y="623.5" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">0</text>
-<line x1="540" y1="673.7" x2="924" y2="673.7" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="533" y="677.2" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
-<line x1="540" y1="727.4" x2="924" y2="727.4" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="533" y="730.9" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">400</text>
-<line x1="540" y1="781.2" x2="924" y2="781.2" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
-<text x="533" y="784.7" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">600</text>
+<line x1="540" y1="674.2" x2="924" y2="674.2" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="533" y="677.7" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">200</text>
+<line x1="540" y1="728.3" x2="924" y2="728.3" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="533" y="731.8" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">400</text>
+<line x1="540" y1="782.5" x2="924" y2="782.5" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />
+<text x="533" y="786.0" text-anchor="end" font-size="10" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" fill="#64748B">600</text>
 <line x1="540" y1="620" x2="540" y2="784" stroke="#CBD5E1" stroke-width="1" />
 <line x1="540" y1="784" x2="924" y2="784" stroke="#CBD5E1" stroke-width="1" />
 <text x="732.0" y="815" text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>
 <text x="505" y="702.0" text-anchor="middle" transform="rotate(-90 505 702.0)" font-size="10" fill="#64748B">Peak RSS Δ (MB) · leaner →</text>
-<line x1="889.1" y1="624.4" x2="874.1" y2="636.9" stroke="#93C5FD" stroke-width="0.9" />
-<circle cx="673.5" cy="695.6" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="780.1" cy="665.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="812.2" cy="658.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="637.5" cy="766.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="678.1" cy="685.9" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="688.9" cy="746.3" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
-<circle cx="889.1" cy="624.4" r="9.5" fill="#2563EB" opacity="0.14" />
-<polygon points="889.1,618.6 894.9,624.4 889.1,630.2 883.3,624.4" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
-<text x="871.1" y="640.4" text-anchor="end" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
-<text x="661.5" y="699.1" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
-<text x="768.1" y="668.9" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
-<text x="824.2" y="661.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
-<text x="649.5" y="769.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
-<text x="690.1" y="689.4" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
-<text x="700.9" y="749.8" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
+<line x1="866.4" y1="641.1" x2="851.4" y2="653.6" stroke="#93C5FD" stroke-width="0.9" />
+<circle cx="616.6" cy="696.3" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="675.0" cy="668.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="690.5" cy="659.6" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="594.5" cy="766.4" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="623.3" cy="687.8" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="627.6" cy="746.5" r="3.8" fill="#9CA3AF" stroke="#FFFFFF" stroke-width="1" />
+<circle cx="866.4" cy="641.1" r="9.5" fill="#2563EB" opacity="0.14" />
+<polygon points="866.4,635.3 872.2,641.1 866.4,646.9 860.6,641.1" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />
+<text x="848.4" y="657.1" text-anchor="end" font-size="10.5" font-weight="650" fill="#1D4ED8">supacsv</text>
+<text x="604.6" y="699.8" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">PapaParse</text>
+<text x="663.0" y="671.9" text-anchor="end" font-size="9.8" font-weight="450" fill="#6B7280">d3-dsv</text>
+<text x="702.5" y="663.1" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">@std/csv</text>
+<text x="606.5" y="769.9" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">csv</text>
+<text x="635.3" y="691.3" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">fast-csv</text>
+<text x="639.6" y="750.0" text-anchor="start" font-size="9.8" font-weight="450" fill="#6B7280">nodejs-polars</text>
 </svg>

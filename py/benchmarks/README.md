@@ -1,6 +1,6 @@
 # supacsv benchmarks
 
-**`supacsv` is the fastest Python CSV/TSV library — 2.7×–5.8× faster parsing (crossing 1.1 GB/s), 5.2×–11.8× faster constant-memory streaming (up to 802 MB/s), and 2.7×–95.2× faster encoding (up to 9.9 GB/s) with zero dependencies.**
+**`supacsv` is the fastest Python CSV/TSV library — 3.3×–7.3× faster parsing (crossing 1.6 GB/s), 6.3×–14.4× faster constant-memory streaming (crossing 1.0 GB/s), and 3.3×–115.4× faster encoding (up to 13.6 GB/s) with zero dependencies.**
 
 ## Summary
 
@@ -8,9 +8,9 @@ Geometric-mean speedup ranges of the default top-level `supacsv` API (`supacsv.l
 
 | Operation | CPython `3.15.2` |
 | --- | ---: |
-| Parsing | **2.7×–5.8×** faster (180–1,110 MB/s) |
-| Streaming | **5.2×–11.8×** faster (612–802 MB/s, <5 MB RSS) |
-| Encoding | **2.7×–95.2×** faster (2,000–9,915 MB/s) |
+| Parsing | **3.3×–7.3×** faster (270–1,631 MB/s) |
+| Streaming | **6.3×–14.4×** faster (706–1,024 MB/s, <7 MB RSS) |
+| Encoding | **3.3×–115.4×** faster (3,227–13,587 MB/s) |
 
 ## Charts
 

@@ -1,269 +1,269 @@
 "runtime","dataset","size_bytes","operation","header","cast","parser","mib_per_sec","p50_ms","peak_rss_delta_mib"
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"supacsv",518.3,0.111,0.66
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"PapaParse",56.3,1.021,1.69
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"d3-dsv",154.3,0.373,1.27
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"@std/csv",37.9,1.517,5.73
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"csv",17.2,3.353,3.88
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"fast-csv",14.9,3.859,6.25
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"csv-parser",32.2,1.784,4.64
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"neat-csv",31.1,1.85,4.53
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"nodejs-polars",32.5,1.768,2.16
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"nodejs-polars (toRecords)",19.5,2.945,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"supacsv",311,0.185,0.91
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"PapaParse",36,1.599,2.08
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"d3-dsv",74.3,0.774,1.39
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"csv",13,4.425,5.2
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"nodejs-polars",35.1,1.639,3.22
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"nodejs-polars (toRecords)",20.1,2.858,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"supacsv",513.9,0.112,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"PapaParse",141.5,0.406,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"d3-dsv",167.7,0.343,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"@std/csv",40.7,1.414,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"csv",29.8,1.933,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"nodejs-polars",32.1,1.791,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"nodejs-polars (toRecords)",18.6,3.089,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"supacsv",325.8,0.177,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"PapaParse",35.9,1.604,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"d3-dsv",58.8,0.978,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"csv",21.9,2.631,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"nodejs-polars",31.5,1.823,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"nodejs-polars (toRecords)",18.4,3.124,""
-"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","supacsv",287.2,0.2,0.39
-"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","PapaParse",42,1.37,2.53
-"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","d3-dsv",74.6,0.77,0.23
-"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","@std/csv",71.3,0.807,1.08
-"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","csv",33.9,1.696,4.48
-"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","fast-csv",28.7,2.004,5.8
-"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","nodejs-polars",19.6,2.933,1.3
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"supacsv",557.7,0.1,0.5
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"PapaParse",56.4,0.991,0.69
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"d3-dsv",154.7,0.361,1.23
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"@std/csv",36.1,1.549,5.05
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"csv",14.7,3.792,4.03
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"fast-csv",13.7,4.078,6.13
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"csv-parser",35.3,1.582,4.8
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"neat-csv",32.6,1.714,4.72
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"nodejs-polars",31.8,1.757,2.77
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"nodejs-polars (toRecords)",19.3,2.89,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"supacsv",289.7,0.193,0.75
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"PapaParse",36.4,1.535,2.13
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"d3-dsv",44.3,1.264,1.36
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"csv",12.8,4.359,5.23
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"nodejs-polars",35.1,1.591,3.27
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"nodejs-polars (toRecords)",20.3,2.756,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"supacsv",473.3,0.118,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"PapaParse",166.2,0.336,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"d3-dsv",170.6,0.328,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"@std/csv",41.4,1.351,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"csv",29.3,1.91,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"nodejs-polars",31.6,1.767,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"nodejs-polars (toRecords)",18.6,3.005,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"supacsv",289.3,0.193,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"PapaParse",37.7,1.483,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"d3-dsv",60.5,0.925,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"csv",20.6,2.713,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"nodejs-polars",30.6,1.829,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"nodejs-polars (toRecords)",17.8,3.141,""
-"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","supacsv",289.1,0.193,0.34
-"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","PapaParse",40.7,1.374,2.48
-"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","d3-dsv",84.2,0.664,0.17
-"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","@std/csv",70.8,0.79,1.25
-"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","csv",34.2,1.634,4.47
-"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","fast-csv",28.3,1.977,7.64
-"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","nodejs-polars",19.2,2.911,1.55
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"supacsv",203,60.004,98.48
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"PapaParse",50.8,239.793,135.25
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"d3-dsv",118.2,102.993,107.22
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"@std/csv",32.5,374.557,156.89
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"csv",21.3,572.626,123.72
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"fast-csv",16.5,736.451,186.02
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"csv-parser",43.6,279.523,122.73
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"neat-csv",42.9,284.174,109.91
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"nodejs-polars",58.5,208.155,116.66
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"nodejs-polars (toRecords)",20.1,607.191,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"supacsv",228.1,53.381,113.83
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"PapaParse",34.5,352.967,146.09
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"d3-dsv",49.5,246.199,106.52
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"csv",16,759.425,123.23
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"nodejs-polars",62.8,193.829,103.41
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"nodejs-polars (toRecords)",20.6,592.222,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"supacsv",207,58.844,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"PapaParse",72.9,167.085,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"d3-dsv",120.9,100.723,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"@std/csv",36,338.599,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"csv",32.9,369.951,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"nodejs-polars",58.5,208.31,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"nodejs-polars (toRecords)",19.6,622.029,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"supacsv",216.7,56.195,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"PapaParse",35.3,344.561,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"d3-dsv",56.8,214.225,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"csv",23.7,513.846,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"nodejs-polars",58.3,208.823,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"nodejs-polars (toRecords)",19.9,612.028,""
-"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","supacsv",141.7,85.972,75.25
-"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","PapaParse",31.3,389.306,113.23
-"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","d3-dsv",80.2,151.881,80.52
-"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","@std/csv",70.9,171.69,64.2
-"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","csv",36.9,329.767,155.16
-"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","fast-csv",34.6,352.197,106.58
-"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","nodejs-polars",27.5,442.268,216.19
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"supacsv",372.5,42.664,52.86
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"PapaParse",172,92.403,66.14
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"d3-dsv",273.6,58.096,44.03
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"@std/csv",55.4,286.801,111.8
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv",36.8,431.438,82.36
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"fast-csv",30.7,517.048,137.69
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv-parser",63.1,252.009,70.81
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"neat-csv",62.1,255.834,56.78
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"nodejs-polars",120.1,132.306,72
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"nodejs-polars (toRecords)",63.3,250.911,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"supacsv",252.3,62.99,60.31
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"PapaParse",135.2,117.576,82.95
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"d3-dsv",144.7,109.814,60.2
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"csv",33.3,477.934,109.47
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"nodejs-polars",121,131.336,69.27
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"nodejs-polars (toRecords)",63.3,251.226,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"supacsv",336,47.293,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"PapaParse",258.7,61.426,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"d3-dsv",280.7,56.612,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"@std/csv",56.9,279.201,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"csv",44.9,354.005,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"nodejs-polars",124.8,127.347,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"nodejs-polars (toRecords)",59.5,267.081,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"supacsv",258.7,61.435,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"PapaParse",135.1,117.65,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"d3-dsv",164.8,96.432,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"csv",39.3,404.656,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"nodejs-polars",120.3,132.105,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"nodejs-polars (toRecords)",60.8,261.286,""
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","supacsv",363.9,43.67,65.84
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","PapaParse",109,145.755,83.28
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","d3-dsv",243.9,65.164,84.3
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","@std/csv",230.7,68.891,72.27
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","csv",112.1,141.711,125.25
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","fast-csv",84.6,187.777,106.31
-"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","nodejs-polars",88.8,179.07,127.59
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"supacsv",352.5,42.337,47.23
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"PapaParse",139,107.397,97.13
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"d3-dsv",167.3,89.204,83
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"@std/csv",48.4,308.136,97.97
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv",43.2,345.247,59.42
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"fast-csv",27.9,535.854,138.86
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv-parser",72.5,205.949,59.36
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"neat-csv",75.2,198.505,43.56
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"nodejs-polars",257.3,58.002,67.63
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"nodejs-polars (toRecords)",105.4,141.647,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"supacsv",346.4,43.08,50.58
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"PapaParse",99.2,150.434,135.56
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"d3-dsv",121,123.319,83.3
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"csv",39.9,374.394,85.63
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"nodejs-polars",255.3,58.446,66.89
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"nodejs-polars (toRecords)",104,143.548,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"supacsv",363.3,41.082,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"PapaParse",185.4,80.497,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"d3-dsv",170.3,87.657,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"@std/csv",49.9,299.067,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"csv",50.5,295.486,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"nodejs-polars",269,55.476,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"nodejs-polars (toRecords)",102.1,146.231,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"supacsv",332.3,44.914,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"PapaParse",103.8,143.79,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"d3-dsv",132.2,112.884,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"csv",46.2,322.815,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"nodejs-polars",237.1,62.95,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"nodejs-polars (toRecords)",101,147.731,""
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","supacsv",247.8,60.219,66.92
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","PapaParse",116.7,127.882,77.69
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","d3-dsv",186.3,80.097,70.36
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","@std/csv",192.9,77.373,60.03
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","csv",97.8,152.574,136.25
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","fast-csv",106.4,140.266,81.88
-"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","nodejs-polars",112.8,132.341,90.36
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"supacsv",316.1,56.313,168.48
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"PapaParse",53.1,335.369,254.88
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"d3-dsv",168.1,105.872,135.33
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"@std/csv",29.8,596.612,273.23
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv",17.3,1030.993,156.69
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"fast-csv",14.1,1264.141,290.81
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv-parser",40.4,441.123,246.16
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"neat-csv",40.2,443.275,227.63
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"nodejs-polars",53.2,334.362,237.13
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"nodejs-polars (toRecords)",14.6,1222.076,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"supacsv",225.6,78.895,136.02
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"PapaParse",28.7,619.741,289.48
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"d3-dsv",37.7,472.391,140.11
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"csv",13.1,1359.532,148.72
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"nodejs-polars",71.1,250.424,141.36
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"nodejs-polars (toRecords)",15,1184.253,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"supacsv",286.2,62.203,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"PapaParse",187.5,94.926,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"d3-dsv",186.1,95.651,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"@std/csv",36.2,492.079,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"csv",30.6,582.021,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"nodejs-polars",53.2,334.746,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"nodejs-polars (toRecords)",16,1112.122,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"supacsv",220.9,80.589,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"PapaParse",36.7,485.023,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"d3-dsv",53.7,331.664,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"csv",21.1,844.211,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"nodejs-polars",53.8,330.99,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"nodejs-polars (toRecords)",16.1,1107.339,""
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","supacsv",97.3,182.884,70.05
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","PapaParse",24.4,728.796,171.25
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","d3-dsv",78.3,227.385,75.73
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","@std/csv",82.5,215.648,63.02
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","csv",26.9,662.494,203.58
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","fast-csv",45.4,391.78,89.31
-"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","nodejs-polars",24.4,729.596,305.33
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"supacsv",281.8,65.547,166.83
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"PapaParse",50.7,364.622,206
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"d3-dsv",134.5,137.308,158.97
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"@std/csv",27.8,664.255,203.97
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"csv",16.4,1126.357,185.98
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"fast-csv",12.1,1522.16,252.14
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"csv-parser",34.3,537.919,184.72
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"neat-csv",33.4,553.032,165.81
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"nodejs-polars",41.9,440.793,218.91
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"nodejs-polars (toRecords)",14,1321.5,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"supacsv",225.3,81.998,111.28
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"PapaParse",27.3,675.669,237.05
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"d3-dsv",43.8,421.808,118.27
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"csv",12.1,1530.189,170.56
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"nodejs-polars",67.7,273.02,102.8
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"nodejs-polars (toRecords)",17.2,1076.416,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"supacsv",284.7,64.871,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"PapaParse",119.4,154.632,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"d3-dsv",147.8,124.976,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"@std/csv",30.3,608.944,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"csv",27.3,677.072,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"nodejs-polars",43.2,427.314,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"nodejs-polars (toRecords)",13.7,1352.186,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"supacsv",263,70.22,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"PapaParse",29.3,630.847,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"d3-dsv",54.7,337.951,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"csv",17.5,1056.144,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"nodejs-polars",43,429.284,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"nodejs-polars (toRecords)",13.6,1361.644,""
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","supacsv",142.9,129.283,98.34
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","PapaParse",20.5,899.472,269.58
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","d3-dsv",62.8,294.177,128.33
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","@std/csv",57.2,322.652,117.39
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","csv",23.6,781.216,293.73
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","fast-csv",25.9,712.889,181.92
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","nodejs-polars",29.6,623.202,381.95
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"columnar",true,true,"supacsv/parallel",2368.6,7.798,113.55
-"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"columnar",true,true,"nodejs-polars",2223,8.309,32.38
-"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"supacsv",921.6,179.2,13.02
-"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"PapaParse",134.6,1226.7,89.92
-"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"d3-dsv",214.7,769.2,504.45
-"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"@std/csv",70,2359.7,88.03
-"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"csv-parser",53,3114.9,16.06
-"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"neat-csv",46.3,3568.2,1164.16
-"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"csv",26.1,6339.3,20.22
-"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"fast-csv",22.2,7443.7,82.91
-"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"supacsv",945.2,1747.3,39.83
-"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"PapaParse",138,11968.3,81.75
-"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"@std/csv",70.5,23440.5,89.75
-"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"csv-parser",49.3,33489.4,21.41
-"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"csv",26.3,62869.4,24.33
-"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"fast-csv",22.1,74640.4,82.09
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"supacsv",287.1,0.2,0.52
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"PapaParse",58.1,0.99,1.42
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"d3-dsv",155.8,0.369,0.89
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"@std/csv",37.3,1.542,4.92
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"csv",16.9,3.401,3.84
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"fast-csv",15.4,3.725,5.86
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"csv-parser",35.3,1.63,4.03
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"neat-csv",32.9,1.746,4.25
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"nodejs-polars",34,1.69,2.95
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,false,"nodejs-polars (toRecords)",20.2,2.848,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"supacsv",246.3,0.234,0.8
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"PapaParse",36.1,1.592,1.7
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"d3-dsv",74.6,0.77,1.28
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"csv",13,4.439,5.05
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"nodejs-polars",36.8,1.562,2.48
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",true,true,"nodejs-polars (toRecords)",20.9,2.746,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"supacsv",293.5,0.196,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"PapaParse",144.6,0.398,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"d3-dsv",169.2,0.34,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"@std/csv",41.6,1.383,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"csv",29.9,1.921,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"nodejs-polars",34.1,1.686,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,false,"nodejs-polars (toRecords)",19.7,2.916,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"supacsv",244.7,0.235,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"PapaParse",38.2,1.507,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"d3-dsv",61.2,0.94,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"csv",21.1,2.73,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"nodejs-polars",32.7,1.758,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"parse",false,true,"nodejs-polars (toRecords)",19,3.027,""
+"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","supacsv",309.4,0.186,0.42
+"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","PapaParse",42.1,1.367,2.45
+"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","d3-dsv",80.2,0.717,0.17
+"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","@std/csv",72.5,0.793,1.31
+"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","csv",35.8,1.607,8.44
+"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","fast-csv",32.1,1.792,5.25
+"Node v26.14.0 (V8)","titanic.csv",60302,"encode",true,"","nodejs-polars",19.4,2.964,1.33
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"supacsv",303.4,0.184,0.5
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"PapaParse",60.4,0.925,0.41
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"d3-dsv",157.2,0.356,0.63
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"@std/csv",36.4,1.538,4.83
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"csv",16,3.501,3.91
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"fast-csv",15.1,3.713,6.06
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"csv-parser",35.6,1.57,4.13
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"neat-csv",33.3,1.68,4.28
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"nodejs-polars",33.6,1.665,2.28
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,false,"nodejs-polars (toRecords)",19.5,2.868,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"supacsv",248.2,0.225,0.78
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"PapaParse",36.8,1.521,0.52
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"d3-dsv",44.8,1.247,1.11
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"csv",12.7,4.387,4.86
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"nodejs-polars",36.3,1.542,3.2
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",true,true,"nodejs-polars (toRecords)",20.7,2.695,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"supacsv",302.1,0.185,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"PapaParse",162.2,0.345,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"d3-dsv",171.9,0.325,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"@std/csv",40.8,1.37,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"csv",27.7,2.016,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"nodejs-polars",33.2,1.682,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,false,"nodejs-polars (toRecords)",19.1,2.924,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"supacsv",246.8,0.227,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"PapaParse",38.4,1.455,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"d3-dsv",60.6,0.923,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"csv",19.9,2.815,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"nodejs-polars",32,1.746,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"parse",false,true,"nodejs-polars (toRecords)",18.4,3.039,""
+"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","supacsv",305.7,0.183,0.41
+"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","PapaParse",40.8,1.371,2.36
+"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","d3-dsv",84.6,0.661,0.2
+"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","@std/csv",76.8,0.728,1.23
+"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","csv",33.5,1.67,8.14
+"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","fast-csv",30.9,1.81,6.16
+"Node v26.14.0 (V8)","titanic.tsv",58626,"encode",true,"","nodejs-polars",19.2,2.912,1.39
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"supacsv",256.3,47.515,73.33
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"PapaParse",48.9,249.223,140.25
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"d3-dsv",117.1,104.025,98.44
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"@std/csv",32,380.708,154.72
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"csv",21.1,576.258,123.41
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"fast-csv",17.7,688.275,185.7
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"csv-parser",43.6,279.428,121.47
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"neat-csv",43,282.95,110.05
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"nodejs-polars",58.5,208.229,117.45
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,false,"nodejs-polars (toRecords)",19.6,621.15,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"supacsv",238.2,51.134,99.7
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"PapaParse",34.8,350.104,140.53
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"d3-dsv",48.6,250.474,104.97
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"csv",16.1,754.474,120.95
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"nodejs-polars",64.9,187.601,105.48
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",true,true,"nodejs-polars (toRecords)",20.1,606.227,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"supacsv",264.8,45.987,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"PapaParse",81.1,150.133,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"d3-dsv",120,101.505,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"@std/csv",34.4,353.642,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"csv",32.4,376.368,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"nodejs-polars",58.2,209.287,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,false,"nodejs-polars (toRecords)",19.8,615.94,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"supacsv",233.9,52.064,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"PapaParse",36.8,331.222,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"d3-dsv",56.8,214.349,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"csv",24,507.022,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"nodejs-polars",57.9,210.451,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"parse",false,true,"nodejs-polars (toRecords)",19.7,619.655,""
+"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","supacsv",126.4,96.329,53.08
+"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","PapaParse",30.4,401.113,115.27
+"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","d3-dsv",79.7,152.879,71.72
+"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","@std/csv",74.9,162.669,51
+"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","csv",37,329.219,148.53
+"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","fast-csv",35.8,340.508,94.55
+"Node v26.14.0 (V8)","airports.csv",12769904,"encode",true,"","nodejs-polars",29.2,417.026,217.72
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"supacsv",348.5,45.606,52.88
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"PapaParse",185.1,85.852,64.77
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"d3-dsv",317.7,50.017,42.31
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"@std/csv",55.6,285.936,110.17
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv",37.8,420.578,83.59
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"fast-csv",34.2,465.26,137.89
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv-parser",63.6,249.69,70.03
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"neat-csv",62.2,255.59,57.81
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"nodejs-polars",120.3,132.088,71.05
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"nodejs-polars (toRecords)",64.7,245.77,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"supacsv",410.9,38.681,50.95
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"PapaParse",137.2,115.853,72.78
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"d3-dsv",144.6,109.89,59.52
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"csv",33.9,468.51,108.94
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"nodejs-polars",121.9,130.428,69.5
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"nodejs-polars (toRecords)",64.4,246.747,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"supacsv",379.7,41.852,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"PapaParse",285.5,55.668,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"d3-dsv",306.3,51.89,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"@std/csv",57.5,276.546,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"csv",45.3,350.855,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"nodejs-polars",120.8,131.587,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"nodejs-polars (toRecords)",62.3,254.997,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"supacsv",262.3,60.595,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"PapaParse",143.9,110.454,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"d3-dsv",166.5,95.447,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"csv",39.7,400.389,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"nodejs-polars",119.9,132.497,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"nodejs-polars (toRecords)",64,248.276,""
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","supacsv",486.6,32.664,65.08
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","PapaParse",109.2,145.578,82.92
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","d3-dsv",249.2,63.766,70.03
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","@std/csv",249.9,63.592,71.28
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","csv",113.5,139.968,127.67
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","fast-csv",96.5,164.722,114.97
+"Node v26.14.0 (V8)","i18n-catalog-utf8.csv",16664753,"encode",true,"","nodejs-polars",89.2,178.223,138
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"supacsv",384.2,38.848,47.45
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"PapaParse",144.7,103.133,96.81
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"d3-dsv",200.8,74.34,81.94
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"@std/csv",50,298.499,96.25
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv",43.8,340.438,69.25
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"fast-csv",29.2,510.247,138.69
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv-parser",74.9,199.159,57.98
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"neat-csv",74.8,199.452,43.2
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"nodejs-polars",256,58.306,67.52
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,false,"nodejs-polars (toRecords)",105.6,141.359,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"supacsv",360.5,41.401,50.8
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"PapaParse",100.4,148.672,134.81
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"d3-dsv",119.2,125.252,94.27
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"csv",40.1,372.112,85.33
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"nodejs-polars",256.4,58.207,67.11
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",true,true,"nodejs-polars (toRecords)",103.9,143.64,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"supacsv",366,40.774,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"PapaParse",187.8,79.478,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"d3-dsv",205.9,72.496,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"@std/csv",51.8,288.197,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"csv",51.8,288.067,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"nodejs-polars",252.5,59.099,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,false,"nodejs-polars (toRecords)",101.6,146.951,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"supacsv",358.1,41.673,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"PapaParse",102.6,145.488,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"d3-dsv",135,110.548,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"csv",46.7,319.668,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"nodejs-polars",253,58.979,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"parse",false,true,"nodejs-polars (toRecords)",101.6,146.899,""
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","supacsv",259.9,57.429,64.13
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","PapaParse",118.6,125.832,77.72
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","d3-dsv",194.8,76.622,69.95
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","@std/csv",196.2,76.071,60.23
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","csv",97.5,153.127,136.45
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","fast-csv",108.4,137.721,82.33
+"Node v26.14.0 (V8)","crm-multiline-crlf.csv",15648718,"encode",true,"","nodejs-polars",111.1,134.349,98.92
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"supacsv",417.7,42.622,169.66
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"PapaParse",52.7,337.508,249.59
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"d3-dsv",168.4,105.714,135.52
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"@std/csv",30.6,582.126,271.38
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv",17.1,1044.033,155.75
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"fast-csv",14.4,1233.479,294.52
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv-parser",40.5,440.058,244.75
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"neat-csv",40.1,443.724,234.56
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"nodejs-polars",52.8,337.413,234.81
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"nodejs-polars (toRecords)",14.3,1246.597,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"supacsv",306.9,58.007,117.08
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"PapaParse",28.6,622.034,303.39
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"d3-dsv",38.7,459.705,132.69
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"csv",12.9,1376.276,148.53
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"nodejs-polars",70.8,251.595,138.53
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"nodejs-polars (toRecords)",14.8,1204.154,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"supacsv",336.6,52.887,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"PapaParse",190.3,93.525,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"d3-dsv",190.4,93.494,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"@std/csv",37,480.565,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"csv",30,594.2,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"nodejs-polars",53.5,332.754,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"nodejs-polars (toRecords)",15.9,1120.162,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"supacsv",334,53.293,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"PapaParse",37,481.724,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"d3-dsv",53.7,331.472,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"csv",20.6,864.077,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"nodejs-polars",53.2,334.623,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"nodejs-polars (toRecords)",15.9,1120.806,""
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","supacsv",161.2,110.449,51.06
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","PapaParse",24.6,722.83,154.22
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","d3-dsv",71.9,247.562,57.98
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","@std/csv",76.5,232.607,76.39
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","csv",25.6,696.011,185.19
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","fast-csv",43.4,409.934,70.98
+"Node v26.14.0 (V8)","telemetry-wide-120cols.csv",18665895,"encode",true,"","nodejs-polars",22.9,777.424,287.64
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"supacsv",319.4,57.821,165.22
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"PapaParse",51.1,361.349,209.83
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"d3-dsv",135.7,136.15,158.13
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"@std/csv",27.7,667.992,204.2
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"csv",16.1,1145.564,185.39
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"fast-csv",12.3,1505.084,250.78
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"csv-parser",34.3,537.998,183.55
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"neat-csv",33.5,551.982,165.44
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"nodejs-polars",42.7,433.031,217.17
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,false,"nodejs-polars (toRecords)",13.8,1338.633,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"supacsv",370.3,49.874,110.56
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"PapaParse",27.3,677.091,230.08
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"d3-dsv",43.9,420.41,123.52
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"csv",12.2,1519.148,170.45
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"nodejs-polars",67.9,271.858,99.42
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",true,true,"nodejs-polars (toRecords)",17.6,1047.235,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"supacsv",255.7,72.228,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"PapaParse",121,152.668,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"d3-dsv",150.9,122.366,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"@std/csv",30.9,598.422,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"csv",25.8,717.122,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"nodejs-polars",42.5,434.466,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,false,"nodejs-polars (toRecords)",13.6,1353.703,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"supacsv",364.7,50.65,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"PapaParse",29.1,633.953,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"d3-dsv",55.1,335.358,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"csv",17.1,1078.63,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"nodejs-polars",42.9,430.444,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"parse",false,true,"nodejs-polars (toRecords)",13.8,1336.037,""
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","supacsv",147.9,124.906,69.58
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","PapaParse",20.5,902.492,274.8
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","d3-dsv",63.7,289.88,129.33
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","@std/csv",57.2,322.736,122.22
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","csv",23.9,771.82,299.17
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","fast-csv",25.1,734.521,189.08
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"encode",true,"","nodejs-polars",28.6,645.686,382.06
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"columnar",true,true,"supacsv/parallel",1802,10.25,66.53
+"Node v26.14.0 (V8)","iot-numeric-dense.csv",19367847,"columnar",true,true,"nodejs-polars",2681.8,6.887,32.22
+"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"supacsv",743.3,222.2,11.7
+"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"PapaParse",133.1,1240.9,80.11
+"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"d3-dsv",215.9,764.8,501.95
+"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"@std/csv",69.5,2375.1,87.08
+"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"csv-parser",54.3,3043.9,7.77
+"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"neat-csv",46.9,3523.6,1169.16
+"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"csv",26.3,6281.5,19.34
+"Node v26.14.0 (V8)","customers-1000000.csv",173174809,"stream",true,false,"fast-csv",22.3,7396,80.23
+"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"supacsv",762.4,2166.3,39.2
+"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"PapaParse",133.5,12371.5,83.84
+"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"@std/csv",70.2,23541.9,80.67
+"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"csv-parser",49.6,33291,15.45
+"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"csv",26.5,62272.6,24.36
+"Node v26.14.0 (V8)","customers-10000000.csv",1731747109,"stream",true,false,"fast-csv",22.2,74364.2,86.91
