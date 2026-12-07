@@ -1,8 +1,27 @@
+use std::sync::OnceLock;
+
 pub mod cast;
 pub mod detect;
 pub mod encode;
+pub mod ryu;
 pub mod scanner;
 pub mod skip;
+
+/// Choose a worker budget that leaves headroom for the OS/caller and avoids
+/// efficiency-core stragglers on >=12-core hybrid CPUs (mirrors ts/ parallel).
+#[inline]
+pub(crate) fn worker_budget(cap: usize, max_by_work: usize) -> usize {
+    static DEFAULT_WORKERS: OnceLock<usize> = OnceLock::new();
+    let default = *DEFAULT_WORKERS.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        if cpus >= 12 {
+            (cpus * 3) / 4
+        } else {
+            cpus.saturating_sub(1).max(1)
+        }
+    });
+    default.min(cap).min(max_by_work).max(1)
+}
 
 /// Mix both halves of an IEEE-754 bit pattern into a power-of-two cache.
 #[inline]

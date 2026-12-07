@@ -22,7 +22,7 @@ trait CodeUnit: Copy + Into<u32> {
     const KIND: i32;
 
     #[inline]
-    fn append(field: &mut JoinedField, chars: &[Self]) {
+    fn append(field: &mut JoinedField, chars: &[Self], _ascii: bool) {
         if chars.is_empty() {
             return;
         }
@@ -63,9 +63,10 @@ impl CodeUnit for u8 {
     const KIND: i32 = 1;
 
     #[inline]
-    fn append(field: &mut JoinedField, chars: &[u8]) {
+    fn append(field: &mut JoinedField, chars: &[u8], ascii: bool) {
         if field.wide.is_empty() {
             field.narrow.extend_from_slice(chars);
+            field.non_ascii |= !ascii;
         } else {
             field.wide.extend(chars.iter().copied().map(u32::from));
         }
@@ -111,6 +112,7 @@ impl CodeUnit for u32 {
 struct JoinedField {
     narrow: Vec<u8>,
     wide: Vec<u32>,
+    non_ascii: bool,
 }
 
 impl JoinedField {
@@ -121,12 +123,14 @@ impl JoinedField {
 
     fn take(&mut self, py: Python<'_>) -> PyResult<*mut ffi::PyObject> {
         if self.wide.is_empty() {
-            let field = u8::string(py, &self.narrow, self.narrow.is_ascii())?;
+            let field = u8::string(py, &self.narrow, !self.non_ascii)?;
             self.narrow.clear();
+            self.non_ascii = false;
             Ok(field)
         } else {
             let field = u32::string(py, &self.wide, false)?;
             self.wide.clear();
+            self.non_ascii = false;
             Ok(field)
         }
     }
@@ -162,6 +166,7 @@ impl Drop for Record {
         }
         joined.narrow.clear();
         joined.wide.clear();
+        joined.non_ascii = false;
         let _ = RECORD_BUFFERS.try_with(|buffers| buffers.set((fields, joined)));
     }
 }
@@ -179,8 +184,8 @@ impl Record {
     }
 
     #[inline]
-    fn append<T: CodeUnit>(&mut self, chars: &[T]) {
-        T::append(&mut self.joined, chars);
+    fn append<T: CodeUnit>(&mut self, chars: &[T], ascii: bool) {
+        T::append(&mut self.joined, chars, ascii);
     }
 
     #[inline]
@@ -188,7 +193,7 @@ impl Record {
         let field = if self.joined.len() == 0 {
             T::string(py, chars, ascii)?
         } else {
-            self.append(chars);
+            self.append(chars, ascii);
             self.joined.take(py)?
         };
         self.fields.push(field);
@@ -300,7 +305,7 @@ impl CsvReader {
                     let span = &chars[i..end];
                     self.check(py, record.joined.len(), span.len(), limit)?;
                     if end == chars.len() {
-                        record.append(span);
+                        record.append(span, ascii);
                         record.open_quote = true;
                         return Ok(());
                     }
@@ -311,13 +316,13 @@ impl CsvReader {
                             self.check(py, record.joined.len() + span.len(), 1, limit)?;
                             // Keep the first quote of a doubled pair with its
                             // preceding span, including when the span is empty.
-                            record.append(&chars[start..i]);
+                            record.append(&chars[start..i], ascii);
                             i += 1;
                         }
                         Some(c) if c != u32::from(self.delimiter) && !matches!(c, 10 | 13) => {
                             // Non-strict _csv resumes an ordinary unquoted field
                             // when a closing quote is followed by additional text.
-                            record.append(span);
+                            record.append(span, ascii);
                             break;
                         }
                         _ => {
@@ -408,6 +413,8 @@ impl CsvReader {
             }
         }
         let mut partial: Option<Record> = None;
+        let is_verified_file = self.file.is_some();
+        let mut cached_limit: Option<isize> = None;
         loop {
             let Some(next_line) = (unsafe { (*ffi::Py_TYPE(self.lines.as_ptr())).tp_iternext })
             else {
@@ -457,15 +464,23 @@ impl CsvReader {
                     return Err(PyErr::fetch(py));
                 }
                 self.line_num.fetch_add(1, Ordering::Relaxed);
-                let result = ffi::PyObject_CallNoArgs(self.field_size_limit.as_ptr());
-                if result.is_null() {
-                    return Err(PyErr::fetch(py));
-                }
-                let limit = ffi::PyLong_AsSsize_t(result);
-                ffi::Py_DECREF(result);
-                if limit == -1 && !ffi::PyErr_Occurred().is_null() {
-                    return Err(PyErr::fetch(py));
-                }
+                let limit = if let Some(limit) = cached_limit {
+                    limit
+                } else {
+                    let result = ffi::PyObject_CallNoArgs(self.field_size_limit.as_ptr());
+                    if result.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    let limit = ffi::PyLong_AsSsize_t(result);
+                    ffi::Py_DECREF(result);
+                    if limit == -1 && !ffi::PyErr_Occurred().is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    if is_verified_file {
+                        cached_limit = Some(limit);
+                    }
+                    limit
+                };
                 let len = ffi::PyUnicode_GET_LENGTH(obj) as usize;
                 let ptr = ffi::PyUnicode_DATA(obj);
                 macro_rules! chars {

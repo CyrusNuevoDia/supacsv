@@ -525,6 +525,21 @@ pub(crate) fn map_fields(
     let keys = unsafe { key_slice(header.keys.bind(py).as_any()) };
     let n = keys.len();
     let dict = header.copy(py)?;
+    if n == values.items.len()
+        && crate::py_writer::dict::dense::supported(py)
+        && let Some(entries) =
+            (unsafe { crate::py_writer::dict::dense::entries_mut(dict.as_ptr(), n) })
+        && entries.iter().zip(keys).all(|(e, &k)| e.key == k)
+    {
+        for (entry, new_val) in entries.iter_mut().zip(values.items.drain(..)) {
+            let old = entry.value;
+            entry.value = new_val;
+            if !old.is_null() {
+                unsafe { ffi::Py_DECREF(old) };
+            }
+        }
+        return Ok(Some(dict.unbind()));
+    }
     let missing = if n > values.items.len() {
         let attr = pyo3::intern!(py, "restval");
         if owner.methods.has_class_attribute(attr)? {

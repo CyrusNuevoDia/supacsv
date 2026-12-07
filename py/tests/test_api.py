@@ -260,3 +260,71 @@ def test_dumps_and_dump_roundtrip(tmp_path: Path) -> None:
     bio = io.BytesIO()
     supacsv.dump(rows, bio)
     assert bio.getvalue() == encoded.encode("utf-8")
+
+
+def test_dumps_parallel_parity_and_bailouts() -> None:
+    from supacsv import _core
+
+    # Exercise parallel two-pass (strings/Unicode), single-pass (floats),
+    # dicts, frozendicts, and fallback bailouts (>60-bit int, custom __str__,
+    # reordered dict keys) above the 2048-row parallel threshold.
+    n = 3000
+
+    class CustomObj:
+        def __str__(self) -> str:
+            return 'custom,"val"'
+
+    # 1. Mixed Unicode (ASCII, Latin-1, UCS-2, UCS-4), quotes, multiline, bool, None
+    unicode_rows: list[list[Any]] = [
+        [
+            i,
+            f'sku-{i} "quoted"',
+            "café" if i % 4 == 0 else ("Термокружка" if i % 4 == 1 else "👨‍👩‍👧‍👦"),
+            "line1\r\nline2",
+            i % 2 == 0,
+            None if i % 5 == 0 else -i,
+        ]
+        for i in range(n)
+    ]
+    assert supacsv.dumps(unicode_rows, header=False) == _core.bytes_py(
+        unicode_rows, ",", "\r\n", False, None, None
+    ).decode("utf-8")
+
+    # 2. Float-heavy rows (hits single-pass chunked parallel path + Ryū + hundredths)
+    float_rows: list[list[Any]] = [
+        ["id", "x", "y", "z"],
+        *[
+            [
+                i,
+                round(i * 0.01, 2),
+                (i + 1) * 1e-7,
+                float("nan") if i == 10 else -i * 0.12345678,
+            ]
+            for i in range(n)
+        ],
+    ]
+    assert supacsv.dumps(float_rows, header=False) == _core.bytes_py(
+        float_rows, ",", "\r\n", False, None, None
+    ).decode("utf-8")
+
+    # 3. Dict rows (pointer-identity dense path) + frozendict roundtrip
+    dict_rows = [{"a": f"row-{i}", "b": i, "c": 'q"u'} for i in range(n)]
+    expected_dicts = _core.bytes_py(dict_rows, ",", "\r\n", None, None, None).decode(
+        "utf-8"
+    )
+    assert supacsv.dumps(dict_rows) == expected_dicts
+    parsed = supacsv.loads(expected_dicts)
+    assert supacsv.dumps(parsed) == expected_dicts
+
+    # 4. Bailout cases: oversized >60-bit int, custom __str__, mismatched dict key order
+    bail_rows: list[list[Any]] = [[i, "ok"] for i in range(n)]
+    bail_rows[n - 1] = [1 << 100, CustomObj()]
+    assert supacsv.dumps(bail_rows, header=False) == _core.bytes_py(
+        bail_rows, ",", "\r\n", False, None, None
+    ).decode("utf-8")
+
+    bail_dicts = [{"a": i, "b": "x"} for i in range(n)]
+    bail_dicts[n - 1] = {"b": "x", "a": n - 1}
+    assert supacsv.dumps(bail_dicts) == _core.bytes_py(
+        bail_dicts, ",", "\r\n", None, None, None
+    ).decode("utf-8")

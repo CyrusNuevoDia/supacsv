@@ -1,3 +1,5 @@
+mod parallel;
+
 use std::ffi::c_char;
 use std::ptr;
 
@@ -1178,17 +1180,14 @@ pub fn stringify_py(
     cast: Option<&Bound<'_, PyAny>>,
     layout: Option<&str>,
 ) -> PyResult<Py<PyAny>> {
-    let (out, _, _) = encode_rows_or_columnar(
-        py,
-        data,
-        resolve_sep(delimiter, ","),
-        resolve_sep(newline, "\r\n"),
-        header,
-        cast,
-        None,
-        None,
-        layout,
-    )?;
+    let delim = resolve_sep(delimiter, ",");
+    let nl = resolve_sep(newline, "\r\n");
+    if let Some(obj) = parallel::try_stringify_parallel(py, data, delim, nl, header, cast, layout)?
+    {
+        return Ok(obj);
+    }
+    let (out, _, _) =
+        encode_rows_or_columnar(py, data, delim, nl, header, cast, None, None, layout)?;
     let ptr = unsafe { new_py_str(py, &out)? };
     Ok(unsafe { py_from_owned_ptr(py, ptr) })
 }

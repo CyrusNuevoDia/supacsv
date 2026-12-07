@@ -15,12 +15,12 @@ struct Keys {
 }
 
 #[repr(C)]
-pub(in crate::py_writer) struct Entry {
-    pub(in crate::py_writer) key: *mut ffi::PyObject,
-    pub(in crate::py_writer) value: *mut ffi::PyObject,
+pub(crate) struct Entry {
+    pub(crate) key: *mut ffi::PyObject,
+    pub(crate) value: *mut ffi::PyObject,
 }
 
-pub(in crate::py_writer) fn supported(py: Python<'_>) -> bool {
+pub(crate) fn supported(py: Python<'_>) -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
         cfg!(all(target_endian = "little", target_pointer_width = "64"))
@@ -34,7 +34,7 @@ pub(in crate::py_writer) fn supported(py: Python<'_>) -> bool {
 /// The caller must establish `supported`, own the exact dict or pin its owner,
 /// and prevent all mutations until the returned slice is no longer in use.
 #[inline]
-pub(in crate::py_writer) unsafe fn entries<'a>(
+pub(crate) unsafe fn entries<'a>(
     row: *mut ffi::PyObject,
     expected_len: usize,
 ) -> Option<&'a [Entry]> {
@@ -57,6 +57,30 @@ pub(in crate::py_writer) unsafe fn entries<'a>(
         let indices = keys.add(1).cast::<u8>();
         let entries = indices.add(1usize << (*keys).log2_index_bytes).cast();
         Some(std::slice::from_raw_parts(entries, expected_len))
+    }
+}
+
+/// Mutably borrow entries of a freshly-created, unshared combined dense Unicode dict.
+#[inline]
+pub(crate) unsafe fn entries_mut<'a>(
+    row: *mut ffi::PyObject,
+    expected_len: usize,
+) -> Option<&'a mut [Entry]> {
+    unsafe {
+        let dict = &*row.cast::<ffi::PyDictObject>();
+        if !dict.ma_values.is_null() || dict.ma_used as usize != expected_len {
+            return None;
+        }
+        if expected_len == 0 {
+            return Some(&mut []);
+        }
+        let keys = dict.ma_keys.cast::<Keys>();
+        if (*keys).refcnt != 1 || (*keys).kind != 1 || (*keys).nentries != dict.ma_used {
+            return None;
+        }
+        let indices = keys.add(1).cast::<u8>();
+        let entries = indices.add(1usize << (*keys).log2_index_bytes).cast();
+        Some(std::slice::from_raw_parts_mut(entries, expected_len))
     }
 }
 

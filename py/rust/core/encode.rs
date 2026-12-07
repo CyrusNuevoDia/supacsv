@@ -1,7 +1,11 @@
+#[cfg(test)]
 use std::ffi::{CStr, c_char};
+#[cfg(test)]
 use std::ptr;
 
-use pyo3::{ffi, prelude::*};
+#[cfg(test)]
+use pyo3::ffi;
+use pyo3::prelude::*;
 
 /// Write a CSV string field enclosed in double quotes, doubling any internal `"` using `memchr` SIMD.
 #[inline]
@@ -120,7 +124,14 @@ pub fn write_i64(out: &mut Vec<u8>, v: i64, buf: &mut itoa::Buffer) {
 }
 
 #[inline]
-pub fn write_f64(py: Python<'_>, out: &mut Vec<u8>, v: f64) -> PyResult<()> {
+pub fn write_f64(_py: Python<'_>, out: &mut Vec<u8>, v: f64) -> PyResult<()> {
+    let mut buf = [0u8; 32];
+    out.extend_from_slice(crate::core::ryu::format_f64_py(v, &mut buf));
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn write_f64_pyos(py: Python<'_>, out: &mut Vec<u8>, v: f64) -> PyResult<()> {
     if let Some(special) = special_float(v) {
         out.extend_from_slice(special);
         return Ok(());
@@ -143,6 +154,7 @@ pub fn write_f64(py: Python<'_>, out: &mut Vec<u8>, v: f64) -> PyResult<()> {
     Ok(())
 }
 
+#[cfg(test)]
 #[inline]
 fn special_float(v: f64) -> Option<&'static [u8]> {
     if v.is_nan() {

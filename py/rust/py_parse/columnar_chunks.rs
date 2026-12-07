@@ -23,10 +23,7 @@ impl ColumnarSink {
             && cfg.delim.len() == 1
             && !matches!(cfg.delim[0], b'"' | b'\n' | b'\r')
         {
-            let workers = thread::available_parallelism()
-                .map(usize::from)
-                .unwrap_or(1)
-                .min(max_workers);
+            let workers = crate::core::worker_budget(cap, max_workers);
             if workers >= 2 && self.scan_chunks(data, cfg, 32 * 1024, workers) {
                 return;
             }

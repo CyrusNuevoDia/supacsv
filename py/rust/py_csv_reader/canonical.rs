@@ -173,7 +173,7 @@ pub(super) fn parse<'py>(
             record.fields.push(u8::string(py, raw, ascii)?);
             Ok(())
         })?;
-        record.append(&line[start + 1..]);
+        record.append(&line[start + 1..], ascii);
         record.open_quote = true;
         return Ok(None);
     }

@@ -119,7 +119,8 @@ def reader(*args: Any, **fmtparams: Any) -> Iterator[list[str]]:
         if (
             type(encoding) is not str
             or type(errors) is not str
-            or encoding.lower() not in ("utf-8", "utf8", "ascii", "latin-1")
+            or encoding.lower()
+            not in ("utf-8", "utf8", "utf-8-sig", "utf_8_sig", "ascii", "latin-1")
             or errors != "strict"
         ):
             return fallback

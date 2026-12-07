@@ -1,4 +1,4 @@
-pub(in crate::py_writer) mod dense;
+pub(crate) mod dense;
 mod settings;
 
 use super::{MinimalWriter, WideRecord, append_field};

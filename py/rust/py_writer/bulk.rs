@@ -160,10 +160,7 @@ pub(super) fn prefix(
     if total_rows < MIN_ROWS {
         return Ok(0);
     }
-    let lanes = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(WORKERS)
-        .min(total_rows.div_ceil(ROWS_PER_TASK));
+    let lanes = crate::core::worker_budget(WORKERS, total_rows.div_ceil(ROWS_PER_TASK));
     let capacity = TASK_BYTES * lanes;
     let Some(mut arena) = Storage::new(capacity) else {
         return Ok(0);
