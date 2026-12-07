@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-REPO_ROOT = SCRIPTS_DIR.parents[2]
-CSV_PATH = REPO_ROOT / "py" / "benchmarks" / "cpython.csv"
+BENCH_SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = BENCH_SCRIPTS_DIR.parents[2]
+OUT_CSV = REPO_ROOT / "py" / "benchmarks" / "cpython.csv"
 ASSETS_DIR = REPO_ROOT / "assets"
 
 
@@ -361,7 +361,7 @@ def _render_svg(
 
 def main() -> None:
     by_key: dict[tuple[str, str], list[Point]] = {}
-    with CSV_PATH.open("r", encoding="utf-8", newline="") as f:
+    with OUT_CSV.open("r", encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
             key = (row["mode"], row["dataset"])
             speed_val = row.get("mib_per_s") or row["mb_per_s"]

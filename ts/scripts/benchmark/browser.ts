@@ -1,12 +1,13 @@
-import fs from "node:fs";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-const ROOT = path.resolve(import.meta.dir, "..", "..");
+const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
+const TS_ROOT = path.resolve(import.meta.dir, "..", "..");
+const DATASETS_DIR = path.join(REPO_ROOT, "datasets");
 const TMP_DIR = "/tmp/csvjs-client-bench";
-const DATASETS_DIR = path.resolve(ROOT, "..", "datasets");
 const CHROME_CANDIDATES = [
-  process.env.CHROME_PATH,
+  Bun.env.CHROME_PATH,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
   "/usr/bin/google-chrome",
@@ -14,9 +15,9 @@ const CHROME_CANDIDATES = [
   "/usr/bin/chromium-browser",
 ].filter((p): p is string => Boolean(p));
 
-function findChromeBinary(): string {
+async function findChromeBinary(): Promise<string> {
   for (const candidate of CHROME_CANDIDATES) {
-    if (fs.existsSync(candidate)) {return candidate;}
+    if (await Bun.file(candidate).exists()) {return candidate;}
   }
   throw new Error(
     `Could not find Chrome/Chromium binary. Checked: ${CHROME_CANDIDATES.join(", ")}`
@@ -26,7 +27,7 @@ function findChromeBinary(): string {
 interface BenchMetric {
   dataset: string;
   sizeBytes: number;
-  operation?: "parse" | "encode";
+  operation?: "parse" | "encode" | "stream";
   header?: boolean;
   cast?: boolean | null;
   mode: string;
@@ -111,11 +112,11 @@ class CDPClient {
 }
 
 async function buildBenchBundle(): Promise<void> {
-  fs.rmSync(TMP_DIR, { recursive: true, force: true });
-  fs.mkdirSync(TMP_DIR, { recursive: true });
+  await rm(TMP_DIR, { recursive: true, force: true });
+  await mkdir(TMP_DIR, { recursive: true });
 
   const clientBuild = await Bun.build({
-    entrypoints: [path.join(ROOT, "src", "client", "index.ts")],
+    entrypoints: [path.join(TS_ROOT, "src", "client", "index.ts")],
     outdir: TMP_DIR,
     naming: "client.mjs",
     format: "esm",
@@ -127,7 +128,7 @@ async function buildBenchBundle(): Promise<void> {
   }
 
   const workerBuild = await Bun.build({
-    entrypoints: [path.join(ROOT, "src", "client", "worker.ts")],
+    entrypoints: [path.join(TS_ROOT, "src", "client", "worker.ts")],
     outdir: TMP_DIR,
     naming: "client-worker.mjs",
     format: "esm",
@@ -138,22 +139,21 @@ async function buildBenchBundle(): Promise<void> {
     throw new Error(`client/worker.ts build failed: ${workerBuild.logs.join("\n")}`);
   }
 
-  fs.copyFileSync(
-    path.join(ROOT, "node_modules", "papaparse", "papaparse.min.js"),
-    path.join(TMP_DIR, "papaparse.min.js")
+  await Bun.write(
+    path.join(TMP_DIR, "papaparse.min.js"),
+    Bun.file(path.join(TS_ROOT, "node_modules", "papaparse", "papaparse.min.js"))
   );
 
   // Bundle browser-compatible ESM competitors (d3-dsv, @std/csv, csv-parse/browser)
-  const compEntry = path.join(ROOT, "node_modules", ".cache", "_bench_competitors.ts");
-  fs.mkdirSync(path.dirname(compEntry), { recursive: true });
-  fs.writeFileSync(
+  const compEntry = path.join(TS_ROOT, "node_modules", ".cache", "_bench_competitors.ts");
+  await Bun.write(
     compEntry,
     `export { csvParse as d3CsvParse, tsvParse as d3TsvParse, csvParseRows as d3CsvParseRows, tsvParseRows as d3TsvParseRows, csvFormat as d3CsvFormat, tsvFormat as d3TsvFormat, autoType as d3AutoType } from "d3-dsv";
-export { parse as stdCsvParse, stringify as stdCsvStringify } from "@std/csv";
+export { parse as stdCsvParse, stringify as stdCsvStringify, CsvParseStream as StdCsvParseStream } from "@std/csv";
 export { parse as csvSyncParse } from "csv-parse/browser/esm/sync";
+export { parse as csvStreamParse } from "csv-parse/browser/esm";
 export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
-`,
-    "utf8"
+`
   );
   const compBuild = await Bun.build({
     entrypoints: [compEntry],
@@ -163,7 +163,7 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
     target: "browser",
     minify: true,
   });
-  fs.rmSync(compEntry, { force: true });
+  await rm(compEntry, { force: true });
   if (!compBuild.success) {
     throw new Error(`competitors build failed: ${compBuild.logs.join("\n")}`);
   }
@@ -178,7 +178,7 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
 <body>
   <script type="module">
     import { parse, stream, terminateWorker } from "/client.mjs";
-    import { d3CsvParse, d3TsvParse, d3CsvParseRows, d3TsvParseRows, d3CsvFormat, d3TsvFormat, d3AutoType, stdCsvParse, stdCsvStringify, csvSyncParse, csvSyncStringify } from "/competitors.mjs";
+    import { d3CsvParse, d3TsvParse, d3CsvParseRows, d3TsvParseRows, d3CsvFormat, d3TsvFormat, d3AutoType, stdCsvParse, stdCsvStringify, StdCsvParseStream, csvSyncParse, csvStreamParse, csvSyncStringify } from "/competitors.mjs";
 
     const DATASETS = [
       "titanic.csv",
@@ -187,6 +187,15 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
       "crm-multiline-crlf.csv",
       "telemetry-wide-120cols.csv",
       "iot-numeric-dense.csv",
+    ];
+
+    const STREAM_DATASETS = [
+      "airports.csv",
+      "i18n-catalog-utf8.csv",
+      "crm-multiline-crlf.csv",
+      "telemetry-wide-120cols.csv",
+      "iot-numeric-dense.csv",
+      "customers-1000000.csv",
     ];
 
     function nextFrame() {
@@ -268,6 +277,55 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
           error: (err) => reject(err),
         });
       });
+    }
+
+    function streamPapa(file, worker, delim) {
+      return new Promise((resolve, reject) => {
+        let count = 0;
+        window.Papa.parse(file, {
+          header: true,
+          delimiter: delim,
+          dynamicTyping: false,
+          skipEmptyLines: true,
+          worker,
+          step: () => { count++; },
+          complete: () => resolve(count),
+          error: (err) => reject(err),
+        });
+      });
+    }
+
+    async function streamStdCsv(file, delim) {
+      let count = 0;
+      const reader = file
+        .stream()
+        .pipeThrough(new TextDecoderStream())
+        .pipeThrough(new StdCsvParseStream({ skipFirstRow: true, separator: delim }))
+        .getReader();
+      for (;;) {
+        const { done } = await reader.read();
+        if (done) break;
+        count++;
+      }
+      return count;
+    }
+
+    async function streamCsvParse(file, delim) {
+      let count = 0;
+      const parser = csvStreamParse({ columns: true, delimiter: delim, cast: false, bom: true });
+      const done = new Promise((resolve, reject) => {
+        parser.on("data", () => { count++; });
+        parser.on("end", () => resolve(count));
+        parser.on("error", (err) => reject(err));
+      });
+      const reader = file.stream().pipeThrough(new TextDecoderStream()).getReader();
+      for (;;) {
+        const { done: eof, value } = await reader.read();
+        if (eof) break;
+        parser.write(value);
+      }
+      parser.end();
+      return await done;
     }
 
     window.__runBench = async (allowedLibs, header = false, cast = true) => {
@@ -447,19 +505,89 @@ export { stringify as csvSyncStringify } from "csv-stringify/browser/esm/sync";
         results,
       };
     };
+
+    window.__runStreamBench = async (allowedLibs) => {
+      const results = [];
+      const libOn = (k) => !allowedLibs || allowedLibs.includes(k);
+
+      for (const name of STREAM_DATASETS) {
+        const resp = await fetch("/datasets/" + name);
+        const blob = await resp.blob();
+        const sizeBytes = blob.size;
+        const isTsv = name.endsWith(".tsv");
+        const delim = isTsv ? "\\t" : ",";
+        const mime = isTsv ? "text/tab-separated-values" : "text/csv";
+        const makeFile = () => new File([blob], name, { type: mime });
+        const tinyFile = () => new File(["a" + delim + "b\\n1" + delim + "2\\n"], "warm.csv", { type: mime });
+        const isHuge = sizeBytes > 50 * 1024 * 1024;
+        const warmRuns = isHuge ? 1 : 3;
+
+        // 1. supacsv/client stream.parse (callback fast path, auto worker pool >= 3 MB)
+        if (libOn("supacsv")) {
+          const usesWorker = sizeBytes >= 3 * 1024 * 1024;
+          const streamOpts = { header: true, cast: false, delimiter: delim, worker: "auto" };
+          await stream.parse(makeFile(), streamOpts, () => {}); // JIT + WASM + Worker pool warmup
+          const res = await runMedian(warmRuns, async () => {
+            let count = 0;
+            await stream.parse(makeFile(), streamOpts, () => { count++; });
+            return count;
+          });
+          results.push({
+            dataset: name,
+            sizeBytes,
+            operation: "stream",
+            header: true,
+            cast: false,
+            mode: usesWorker ? "supacsv/client (worker)" : "supacsv/client",
+            worker: usesWorker,
+            ...res,
+          });
+          terminateWorker();
+        }
+
+        // 2. PapaParse (main thread, step callback) & 3. PapaParse (worker: true, step callback)
+        if (libOn("papa")) {
+          await streamPapa(isHuge ? tinyFile() : makeFile(), false, delim);
+          const papaMain = await runMedian(warmRuns, () => streamPapa(makeFile(), false, delim));
+          results.push({ dataset: name, sizeBytes, operation: "stream", header: true, cast: false, mode: "PapaParse (main)", worker: false, ...papaMain });
+
+          const papaWorker = await runMedian(warmRuns, () => streamPapa(makeFile(), true, delim));
+          results.push({ dataset: name, sizeBytes, operation: "stream", header: true, cast: false, mode: "PapaParse (worker)", worker: true, ...papaWorker });
+        }
+
+        // 4. @std/csv (CsvParseStream over File.stream())
+        if (libOn("stdcsv")) {
+          await streamStdCsv(isHuge ? tinyFile() : makeFile(), delim);
+          const stdRes = await runMedian(warmRuns, () => streamStdCsv(makeFile(), delim));
+          results.push({ dataset: name, sizeBytes, operation: "stream", header: true, cast: false, mode: "@std/csv", worker: false, ...stdRes });
+        }
+
+        // 5. csv (csv-parse/browser/esm streaming over File.stream())
+        if (libOn("csv")) {
+          await streamCsvParse(isHuge ? tinyFile() : makeFile(), delim);
+          const csvRes = await runMedian(warmRuns, () => streamCsvParse(makeFile(), delim));
+          results.push({ dataset: name, sizeBytes, operation: "stream", header: true, cast: false, mode: "csv", worker: false, ...csvRes });
+        }
+      }
+
+      return {
+        userAgent: navigator.userAgent,
+        results,
+      };
+    };
   </script>
 </body>
 </html>
 `;
 
-  fs.writeFileSync(path.join(TMP_DIR, "bench.html"), html, "utf8");
+  await Bun.write(path.join(TMP_DIR, "bench.html"), html);
 }
 
 function startStaticServer() {
   return Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch(req) {
+    async fetch(req) {
       const url = new URL(req.url);
       const secHeaders = {
         "cross-origin-opener-policy": "same-origin",
@@ -467,18 +595,19 @@ function startStaticServer() {
       };
       if (url.pathname.startsWith("/datasets/")) {
         const fileName = path.basename(url.pathname);
-        const filePath = path.join(DATASETS_DIR, fileName);
-        if (!fs.existsSync(filePath)) {
+        const file = Bun.file(path.join(DATASETS_DIR, fileName));
+        if (!(await file.exists())) {
           return new Response("Not found", { status: 404 });
         }
-        return new Response(Bun.file(filePath), {
+        return new Response(file, {
           headers: { "content-type": "text/csv; charset=utf-8", ...secHeaders },
         });
       }
 
       const rel = url.pathname === "/" ? "bench.html" : url.pathname.slice(1);
       const filePath = path.join(TMP_DIR, path.basename(rel));
-      if (!fs.existsSync(filePath)) {
+      const file = Bun.file(filePath);
+      if (!(await file.exists())) {
         return new Response("Not found", { status: 404 });
       }
 
@@ -490,7 +619,7 @@ function startStaticServer() {
             ? "application/javascript; charset=utf-8"
             : "application/octet-stream";
 
-      return new Response(Bun.file(filePath), {
+      return new Response(file, {
         headers: { "content-type": contentType, ...secHeaders },
       });
     },
@@ -545,12 +674,13 @@ function formatTable(results: Array<BenchMetric>): void {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
+  const args = Bun.argv.slice(2);
   const jsonIdx = args.indexOf("--json");
   const jsonPath = jsonIdx !== -1 ? args[jsonIdx + 1] : undefined;
   const header = !args.includes("--no-header");
   const cast = args.includes("--cast");
   const isEncode = args.includes("--encode");
+  const isStream = args.includes("--stream");
   let libFilterRaw: string | undefined;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--lib" && i + 1 < args.length) {libFilterRaw = args[++i];}
@@ -577,11 +707,11 @@ async function main(): Promise<void> {
       .filter(Boolean);
   })();
 
-  const chromeBin = findChromeBinary();
+  const chromeBin = await findChromeBinary();
   await buildBenchBundle();
 
   const server = startStaticServer();
-  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "csvjs-chrome-"));
+  const profileDir = await mkdtemp(path.join(os.tmpdir(), "csvjs-chrome-"));
 
   const chrome = Bun.spawn(
     [
@@ -638,7 +768,9 @@ async function main(): Promise<void> {
     const evalRes = await cdp.send("Runtime.evaluate", {
       expression: isEncode
         ? `window.__runEncodeBench(${JSON.stringify(allowedLibs)})`
-        : `window.__runBench(${JSON.stringify(allowedLibs)}, ${JSON.stringify(header)}, ${JSON.stringify(cast)})`,
+        : isStream
+          ? `window.__runStreamBench(${JSON.stringify(allowedLibs)})`
+          : `window.__runBench(${JSON.stringify(allowedLibs)}, ${JSON.stringify(header)}, ${JSON.stringify(cast)})`,
       awaitPromise: true,
       returnByValue: true,
     });
@@ -656,7 +788,7 @@ async function main(): Promise<void> {
     console.log(`Browser: ${value.userAgent}`);
     formatTable(value.results);
     if (jsonPath) {
-      fs.writeFileSync(jsonPath, JSON.stringify(value, null, 2), "utf8");
+      await Bun.write(jsonPath, JSON.stringify(value, null, 2));
       console.log(`Wrote JSON to ${jsonPath}`);
     }
   } finally {
@@ -664,8 +796,8 @@ async function main(): Promise<void> {
     chrome.kill();
     await chrome.exited;
     void server.stop(true);
-    fs.rmSync(profileDir, { recursive: true, force: true });
-    fs.rmSync(TMP_DIR, { recursive: true, force: true });
+    await rm(profileDir, { recursive: true, force: true });
+    await rm(TMP_DIR, { recursive: true, force: true });
   }
 }
 

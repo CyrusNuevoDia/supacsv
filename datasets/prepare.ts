@@ -1,8 +1,6 @@
-import { createHash } from "node:crypto";
-import fs from "node:fs";
-import { open } from "node:fs/promises";
+import { mkdir, rename, unlink } from "node:fs/promises";
 import path from "node:path";
-import * as CSV from "../ts/src/index";
+import { parse } from "../ts/src/index";
 
 interface DatasetSpec {
   name: string;
@@ -53,7 +51,7 @@ const DATASETS: DatasetSpec[] = [
   },
 ];
 
-const outDir = import.meta.dir;
+const DATASETS_DIR = import.meta.dir;
 
 function encodeMinimalTSVCell(cell: string): string {
   if (
@@ -67,17 +65,17 @@ function encodeMinimalTSVCell(cell: string): string {
   return cell;
 }
 
-function writeTSVCounterpart(csvPath: string): void {
+async function writeTSVCounterpart(csvPath: string): Promise<void> {
   const tsvName = path.basename(csvPath, ".csv") + ".tsv";
   const tsvPath = path.join(path.dirname(csvPath), tsvName);
-  if (fs.existsSync(tsvPath) && fs.statSync(tsvPath).size > 0) {
-    const bytes = fs.statSync(tsvPath).size;
-    console.log(`cached  ${tsvName.padEnd(22)} ${(bytes / 1024).toFixed(1).padStart(9)} KB  (TSV)`);
+  const tsvFile = Bun.file(tsvPath);
+  if ((await tsvFile.exists()) && tsvFile.size > 0) {
+    console.log(`cached  ${tsvName.padEnd(22)} ${(tsvFile.size / 1024).toFixed(1).padStart(9)} KB  (TSV)`);
     return;
   }
 
-  const csvText = fs.readFileSync(csvPath, "utf8");
-  const rows = CSV.parse(csvText, { delimiter: ",", header: false, cast: false }) as string[][];
+  const csvText = await Bun.file(csvPath).text();
+  const rows = parse(csvText, { delimiter: ",", header: false, cast: false }) as string[][];
   const lines = new Array<string>(rows.length);
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r]!;
@@ -88,48 +86,48 @@ function writeTSVCounterpart(csvPath: string): void {
     lines[r] = line;
   }
   const tsvText = lines.join("\n") + "\n";
-  fs.writeFileSync(tsvPath, tsvText, "utf8");
-  const bytes = Buffer.byteLength(tsvText, "utf8");
+  const bytes = await Bun.write(tsvPath, tsvText);
   console.log(`created ${tsvName.padEnd(22)} ${(bytes / 1024).toFixed(1).padStart(9)} KB  (${rows.length} lines, TSV)`);
 }
 
-function writeScaledCSV(sourcePath: string, outName: string, multiplier: number): void {
+async function writeScaledCSV(sourcePath: string, outName: string, multiplier: number): Promise<void> {
   const outPath = path.join(path.dirname(sourcePath), outName);
-  const srcBytes = fs.readFileSync(sourcePath);
+  const srcBytes = await Bun.file(sourcePath).bytes();
   const nlPos = srcBytes.indexOf(10);
   if (nlPos === -1) throw new Error(`Missing newline in ${sourcePath}`);
 
   const header = srcBytes.subarray(0, nlPos + 1);
-  let body = srcBytes.subarray(nlPos + 1);
+  let body: Uint8Array = srcBytes.subarray(nlPos + 1);
   const needsTrailingNL = body[body.length - 1] !== 10;
-  const lineEndBytes = header[nlPos - 1] === 13 ? Buffer.from("\r\n") : Buffer.from("\n");
   if (needsTrailingNL) {
-    body = Buffer.concat([body, lineEndBytes]);
+    const nl = header[nlPos - 1] === 13 ? new Uint8Array([13, 10]) : new Uint8Array([10]);
+    const joined = new Uint8Array(body.length + nl.length);
+    joined.set(body);
+    joined.set(nl, body.length);
+    body = joined;
   }
 
   const expectedBytes = header.length + body.length * multiplier;
-  if (fs.existsSync(outPath) && fs.statSync(outPath).size === expectedBytes) {
+  const outFile = Bun.file(outPath);
+  if ((await outFile.exists()) && outFile.size === expectedBytes) {
     console.log(`cached  ${outName.padEnd(22)} ${(expectedBytes / 1048576).toFixed(1).padStart(9)} MB  (${multiplier}x)`);
     return;
   }
 
-  const fd = fs.openSync(outPath, "w");
-  try {
-    fs.writeSync(fd, header);
-    for (let i = 0; i < multiplier; i++) {
-      fs.writeSync(fd, body);
-    }
-  } finally {
-    fs.closeSync(fd);
+  const writer = outFile.writer();
+  writer.write(header);
+  for (let i = 0; i < multiplier; i++) {
+    writer.write(body);
   }
+  await writer.end();
   console.log(`created ${outName.padEnd(22)} ${(expectedBytes / 1048576).toFixed(1).padStart(9)} MB  (${multiplier}x scaled CSV)`);
 }
 
 async function fetchDataset(spec: DatasetSpec): Promise<void> {
-  const outPath = path.join(outDir, spec.name);
-  if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
-    const bytes = fs.statSync(outPath).size;
-    console.log(`cached  ${spec.name.padEnd(22)} ${(bytes / 1024).toFixed(1).padStart(9)} KB  (${spec.description})`);
+  const outPath = path.join(DATASETS_DIR, spec.name);
+  const outFile = Bun.file(outPath);
+  if ((await outFile.exists()) && outFile.size > 0) {
+    console.log(`cached  ${spec.name.padEnd(22)} ${(outFile.size / 1024).toFixed(1).padStart(9)} KB  (${spec.description})`);
   } else {
     let lastErr: unknown;
     let fetched = false;
@@ -143,8 +141,7 @@ async function fetchDataset(spec: DatasetSpec): Promise<void> {
         if (text.length === 0 || text.trimStart().startsWith("<!DOCTYPE") || text.trimStart().startsWith("<html")) {
           throw new Error("Response looks like HTML instead of CSV");
         }
-        fs.writeFileSync(outPath, text, "utf8");
-        const bytes = Buffer.byteLength(text, "utf8");
+        const bytes = await Bun.write(outPath, text);
         const lines = text.split(/\r?\n/).filter((l) => l.length > 0).length;
         console.log(
           `fetched ${spec.name.padEnd(22)} ${(bytes / 1024).toFixed(1).padStart(9)} KB  ~${lines} lines  (${spec.description})`
@@ -161,11 +158,11 @@ async function fetchDataset(spec: DatasetSpec): Promise<void> {
   }
 
   if (spec.generateTSV) {
-    writeTSVCounterpart(outPath);
+    await writeTSVCounterpart(outPath);
   }
   if (spec.scaledMultipliers) {
     for (const scaled of spec.scaledMultipliers) {
-      writeScaledCSV(outPath, scaled.name, scaled.multiplier);
+      await writeScaledCSV(outPath, scaled.name, scaled.multiplier);
     }
   }
 }
@@ -328,17 +325,20 @@ const iot: ChallengingDataset = {
 };
 
 async function fileHash(filePath: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
-  return hash.digest("hex");
+  const hasher = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(filePath).stream()) {
+    hasher.update(chunk);
+  }
+  return hasher.digest("hex");
 }
 
 async function generateChallenging(spec: ChallengingDataset): Promise<void> {
-  const filePath = path.join(outDir, spec.name + ".csv");
+  const filePath = path.join(DATASETS_DIR, spec.name + ".csv");
   let status = "cached";
-  if (!fs.existsSync(filePath) || await fileHash(filePath) !== spec.sha256) {
+  if (!(await Bun.file(filePath).exists()) || (await fileHash(filePath)) !== spec.sha256) {
     const temp = filePath + `.${process.pid}.tmp`;
-    const file = await open(temp, "wx");
+    const writer = Bun.file(temp).writer();
+    let closed = false;
     try {
       const random = seededRandom(spec.seed);
       const delimiter = spec.delimiter ?? ",";
@@ -347,30 +347,32 @@ async function generateChallenging(spec: ChallengingDataset): Promise<void> {
       for (let i = 0; i < spec.rows; i++) {
         chunk += spec.row(i, random).join(delimiter) + newline;
         if ((i + 1) % 512 === 0) {
-          await file.writeFile(chunk);
+          writer.write(chunk);
           chunk = "";
         }
       }
-      if (chunk) await file.writeFile(chunk);
+      if (chunk) writer.write(chunk);
+      await writer.end();
+      closed = true;
       const digest = await fileHash(temp);
       if (digest !== spec.sha256) throw new Error(`Unexpected SHA-256 for ${spec.name}: ${digest}`);
-      fs.renameSync(temp, filePath);
+      await rename(temp, filePath);
       status = "created";
     } finally {
-      await file.close();
-      if (fs.existsSync(temp)) fs.unlinkSync(temp);
+      if (!closed) await writer.end();
+      if (await Bun.file(temp).exists()) await unlink(temp);
     }
   }
-  console.log(`${status}  ${spec.name}.csv  ${spec.rows} rows  ${fs.statSync(filePath).size} bytes`);
+  console.log(`${status}  ${spec.name}.csv  ${spec.rows} rows  ${Bun.file(filePath).size} bytes`);
 }
 
 export async function ensureChallengingDatasets(): Promise<void> {
-  fs.mkdirSync(outDir, { recursive: true });
+  await mkdir(DATASETS_DIR, { recursive: true });
   for (const spec of [crm, telemetry, i18n, ledger, logs, iot]) await generateChallenging(spec);
 }
 
 if (import.meta.main) {
-  fs.mkdirSync(outDir, { recursive: true });
+  await mkdir(DATASETS_DIR, { recursive: true });
   for (const spec of DATASETS) {
     await fetchDataset(spec);
   }

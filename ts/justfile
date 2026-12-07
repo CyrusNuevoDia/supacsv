@@ -237,12 +237,14 @@ benchmark *args="":
       bun run scripts/benchmark/browser.ts --lib "$LIB_FILTER" --json "$DATA_DIR/chrome-parse-raw.json"
       bun run scripts/benchmark/browser.ts --cast --lib "$LIB_FILTER" --json "$DATA_DIR/chrome-parse-cast.json"
       bun run scripts/benchmark/browser.ts --encode --lib "$LIB_FILTER" --json "$DATA_DIR/chrome-encode.json"
+      bun run scripts/benchmark/browser.ts --stream --lib "$LIB_FILTER" --json "$DATA_DIR/chrome-stream.json"
       bun run scripts/benchmark/export-csv.ts chrome --data-dir "$DATA_DIR"
       bun run scripts/benchmark/charts.ts chrome
     else
       bun run scripts/benchmark/browser.ts --lib "$LIB_FILTER"
       bun run scripts/benchmark/browser.ts --cast --lib "$LIB_FILTER"
       bun run scripts/benchmark/browser.ts --encode --lib "$LIB_FILTER"
+      bun run scripts/benchmark/browser.ts --stream --lib "$LIB_FILTER"
     fi
   }
 

@@ -1,4 +1,3 @@
-import fs from "node:fs";
 import path from "node:path";
 import type { stringify as csvStringify } from "../../src/index";
 
@@ -6,29 +5,28 @@ interface CSVModule {
   stringify: typeof csvStringify;
 }
 
-const benchDir = import.meta.dirname;
-const DATASETS_DIR = path.resolve(benchDir, "..", "..", "..", "datasets");
-const BENCH_DIR = path.resolve(benchDir, "..", "..", "benchmarks");
-fs.mkdirSync(BENCH_DIR, { recursive: true });
+const REPO_ROOT = path.resolve(import.meta.dir, "..", "..", "..");
+const DATASETS_DIR = path.join(REPO_ROOT, "datasets");
+const BENCH_DIR = path.resolve(import.meta.dir, "..", "..", "benchmarks");
 
 const distEntry = new URL("../../dist/index.mjs", import.meta.url).href;
 const CSV = (await import(distEntry)) as CSVModule;
 
-const rt = process.argv[2] as "bun" | "node" | "chrome";
-const dataDirIdx = process.argv.indexOf("--data-dir");
+const rt = Bun.argv[2] as "bun" | "node" | "chrome";
+const dataDirIdx = Bun.argv.indexOf("--data-dir");
 const DATA =
-  dataDirIdx !== -1 && process.argv[dataDirIdx + 1]
-    ? process.argv[dataDirIdx + 1]!
+  dataDirIdx !== -1 && Bun.argv[dataDirIdx + 1]
+    ? Bun.argv[dataDirIdx + 1]!
     : "/tmp/supacsv-bench";
 
-function readJson<T>(p: string): T {
-  return JSON.parse(fs.readFileSync(p, "utf8")) as T;
+async function readJson<T>(p: string): Promise<T> {
+  return (await Bun.file(p).json()) as T;
 }
 
-function readJsonl<T>(p: string): Array<T> {
-  if (!fs.existsSync(p)) {return [];}
-  return fs
-    .readFileSync(p, "utf8")
+async function readJsonl<T>(p: string): Promise<Array<T>> {
+  const file = Bun.file(p);
+  if (!(await file.exists())) {return [];}
+  return (await file.text())
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l.startsWith("{"))
@@ -86,14 +84,14 @@ if (rt === "bun" || rt === "node") {
     peakHeapDeltaMB: number;
   }
 
-  const mitataPayload = readJson<{ runtime: string; results: Array<MitataRow> }>(
+  const mitataPayload = await readJson<{ runtime: string; results: Array<MitataRow> }>(
     path.join(DATA, `mitata-${rt}.json`)
   );
-  const inmem = readJsonl<RamRow>(path.join(DATA, `ram-inmem-${rt}.jsonl`));
-  const encRam = readJsonl<RamRow>(path.join(DATA, `ram-encode-${rt}.jsonl`));
-  const colRam = readJsonl<RamRow>(path.join(DATA, `ram-columnar-${rt}.jsonl`));
-  const s1m = readJsonl<RamRow>(path.join(DATA, `ram-stream-${rt}.jsonl`));
-  const s10m = readJsonl<RamRow>(path.join(DATA, `ram-10m-${rt}.jsonl`));
+  const inmem = await readJsonl<RamRow>(path.join(DATA, `ram-inmem-${rt}.jsonl`));
+  const encRam = await readJsonl<RamRow>(path.join(DATA, `ram-encode-${rt}.jsonl`));
+  const colRam = await readJsonl<RamRow>(path.join(DATA, `ram-columnar-${rt}.jsonl`));
+  const s1m = await readJsonl<RamRow>(path.join(DATA, `ram-stream-${rt}.jsonl`));
+  const s10m = await readJsonl<RamRow>(path.join(DATA, `ram-10m-${rt}.jsonl`));
 
   const outRows: Array<Record<string, unknown>> = [];
   const seenKeys = new Set<string>();
@@ -163,8 +161,8 @@ if (rt === "bun" || rt === "node") {
 
   // 2. Streaming 1M and 10M
   for (const row of [...s1m, ...s10m]) {
-    const fullPath = path.join(DATASETS_DIR, row.file);
-    const size = fs.existsSync(fullPath) ? fs.statSync(fullPath).size : 0;
+    const file = Bun.file(path.join(DATASETS_DIR, row.file));
+    const size = (await file.exists()) ? file.size : 0;
     pushUnique({
       runtime: mitataPayload.runtime,
       dataset: row.file,
@@ -181,13 +179,13 @@ if (rt === "bun" || rt === "node") {
 
   const csvOut = CSV.stringify(outRows, { header: true, newline: "\n" });
   const outPath = path.join(BENCH_DIR, `${rt}.csv`);
-  fs.writeFileSync(outPath, csvOut + "\n", "utf8");
+  await Bun.write(outPath, csvOut + "\n");
   console.log(`Wrote ${outRows.length} rows to ${outPath}`);
 } else if (rt === "chrome") {
   interface ChromeRow {
     dataset: string;
     sizeBytes: number;
-    operation?: "parse" | "encode";
+    operation?: "parse" | "encode" | "stream";
     header?: boolean;
     cast?: boolean | null;
     mode: string;
@@ -203,10 +201,11 @@ if (rt === "bun" || rt === "node") {
     "chrome-parse-raw.json",
     "chrome-parse-cast.json",
     "chrome-encode.json",
+    "chrome-stream.json",
     "chrome-bench.json",
   ]) {
     const p = path.join(DATA, f);
-    if (fs.existsSync(p)) {candidateFiles.push(p);}
+    if (await Bun.file(p).exists()) {candidateFiles.push(p);}
   }
 
   if (candidateFiles.length === 0) {
@@ -218,16 +217,17 @@ if (rt === "bun" || rt === "node") {
   let chromeLabel = "Chrome 158";
 
   for (const filePath of candidateFiles) {
-    const payload = readJson<{ userAgent: string; results: Array<ChromeRow> }>(filePath);
+    const payload = await readJson<{ userAgent: string; results: Array<ChromeRow> }>(filePath);
     const verMatch = payload.userAgent.match(/Chrome\/(\d+)/);
     if (verMatch?.[1]) {chromeLabel = `Chrome ${verMatch[1]}`;}
 
     const inferredEncode = path.basename(filePath).includes("encode");
+    const inferredStream = path.basename(filePath).includes("stream");
     const inferredCast = path.basename(filePath).includes("cast");
 
     for (const r of payload.results) {
       const mb = r.sizeBytes / (1024 * 1024);
-      const operation = r.operation ?? (inferredEncode ? "encode" : "parse");
+      const operation = r.operation ?? (inferredEncode ? "encode" : inferredStream ? "stream" : "parse");
       const header = r.header ?? true;
       const cast =
         operation === "encode" ? "" : r.cast !== undefined && r.cast !== null ? r.cast : inferredCast;
@@ -255,6 +255,6 @@ if (rt === "bun" || rt === "node") {
 
   const csvOut = CSV.stringify(outRows, { header: true, newline: "\n" });
   const outPath = path.join(BENCH_DIR, "chrome.csv");
-  fs.writeFileSync(outPath, csvOut + "\n", "utf8");
+  await Bun.write(outPath, csvOut + "\n");
   console.log(`Wrote ${outRows.length} rows to ${outPath}`);
 }

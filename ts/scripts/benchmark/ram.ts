@@ -1,3 +1,10 @@
+/**
+ * Isolated Peak RSS Δ probe for Bun and Node.
+ *
+ * Usage:
+ *   bun run scripts/benchmark/ram.ts <filename> <lib> [--stream|--encode|--columnar] [--cast] [--no-header] [--adaptive]
+ *   node --expose-gc scripts/benchmark/ram.ts <filename> <lib> [--stream|--encode|--columnar] [--cast] [--no-header] [--adaptive]
+ */
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -21,8 +28,8 @@ interface PolarsReadOpts {
   inferSchemaLength?: number;
 }
 
-const benchDir = import.meta.dirname;
-const datasetsDir = path.resolve(benchDir, "..", "..", "..", "datasets");
+const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
+const DATASETS_DIR = path.join(REPO_ROOT, "datasets");
 
 const file = process.argv[2];
 const rawLib = process.argv[3];
@@ -47,7 +54,7 @@ const streamWarmups = parseNumFlag("--warmups", 0);
 
 if (!file || !rawLib) {
   console.error(
-    "Usage: ram.ts <filename> <supacsv|papa|d3|stdcsv|csvsync|fastcsv|csvparser|neatcsv|polars> [--stream|--encode|--columnar] [--cast] [--adaptive]"
+    "Usage: ram.ts <filename> <supacsv|papa|d3|stdcsv|csvsync|fastcsv|csvparser|neatcsv|polars> [--stream|--encode|--columnar] [--cast] [--no-header] [--adaptive]"
   );
   process.exit(1);
 }
@@ -56,7 +63,7 @@ if (!file || !rawLib) {
 const lib = rawLib === "csvjs-wasm" || rawLib === "csvjs-str" || rawLib === "supacsv/parallel" ? "supacsv" : rawLib;
 const outLib = rawLib;
 
-const fullPath = path.join(datasetsDir, file);
+const fullPath = path.join(DATASETS_DIR, file);
 const delim = file.endsWith(".tsv") ? "\t" : ",";
 const isTsv = delim === "\t";
 const fileSize = fs.statSync(fullPath).size;

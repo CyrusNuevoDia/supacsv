@@ -21,12 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cases import OUT_CSV, filter_suite
 from speed import _bench_case
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
+BENCH_SCRIPTS_DIR = Path(__file__).resolve().parent
 
 
 def _probe_ram(mode: str, dataset: str, lib: str) -> dict[str, Any]:
     proc = subprocess.run(
-        [sys.executable, str(SCRIPTS_DIR / "ram.py"), mode, dataset, lib],
+        [sys.executable, str(BENCH_SCRIPTS_DIR / "ram.py"), mode, dataset, lib],
         capture_output=True,
         text=True,
         check=True,
@@ -100,7 +100,9 @@ def main() -> None:
             w.writeheader()
             w.writerows(rows)
         print(f"\nWrote {len(rows)} rows to {OUT_CSV}")
-        subprocess.run([sys.executable, str(SCRIPTS_DIR / "charts.py")], check=True)
+        subprocess.run(
+            [sys.executable, str(BENCH_SCRIPTS_DIR / "charts.py")], check=True
+        )
     elif flt is None and OUT_CSV.exists():
         updates = {(r["mode"], r["dataset"], r["library"]): r for r in rows}
         with OUT_CSV.open("r", encoding="utf-8", newline="") as f:
@@ -113,7 +115,9 @@ def main() -> None:
             w.writeheader()
             w.writerows(merged)
         print(f"\nUpdated {len(rows)} rows in {OUT_CSV}")
-        subprocess.run([sys.executable, str(SCRIPTS_DIR / "charts.py")], check=True)
+        subprocess.run(
+            [sys.executable, str(BENCH_SCRIPTS_DIR / "charts.py")], check=True
+        )
 
 
 if __name__ == "__main__":

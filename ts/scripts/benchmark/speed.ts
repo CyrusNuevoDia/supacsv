@@ -1,3 +1,10 @@
+/**
+ * Mitata throughput runner for Bun and Node.
+ *
+ * Usage:
+ *   bun run scripts/benchmark/speed.ts [filter] [--lib a,b,c|*] [--json <path>] [--quiet]
+ *   node scripts/benchmark/speed.ts [filter] [--lib a,b,c|*] [--json <path>] [--quiet]
+ */
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -34,8 +41,8 @@ const CSV = (await import(distEntry)) as CSVModule;
 const parallelEntry = new URL("../../dist/parallel-threads.mjs", import.meta.url).href;
 const { parse: parallelParse, terminateWorkers } = (await import(parallelEntry)) as ParallelModule;
 
-const benchDir = import.meta.dirname;
-const datasetsDir = path.resolve(benchDir, "..", "..", "..", "datasets");
+const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..", "..");
+const DATASETS_DIR = path.join(REPO_ROOT, "datasets");
 
 // Parse CLI args: [filter] [--lib a,b,c|*] [--json <path>] [--quiet]
 let filterArg: string | undefined;
@@ -108,7 +115,7 @@ function isLibEnabled(name: string): boolean {
 }
 
 function loadOptionalDataset(filename: string): { text: string; bytes: Uint8Array } | null {
-  const fullPath = path.join(datasetsDir, filename);
+  const fullPath = path.join(DATASETS_DIR, filename);
   if (!fs.existsSync(fullPath)) {return null;}
   const text = fs.readFileSync(fullPath, "utf8");
   return { text, bytes: new TextEncoder().encode(text) };
@@ -335,13 +342,13 @@ const datasets: Array<{
   delim: "," | "\t";
   columnar?: boolean;
 }> = [
-  { file: "titanic.csv", label: "titanic.csv (59 KiB)", delim: "," },
-  { file: "titanic.tsv", label: "titanic.tsv (57 KiB)", delim: "\t" },
-  { file: "airports.csv", label: "airports.csv (12.2 MiB)", delim: "," },
-  { file: "i18n-catalog-utf8.csv", label: "i18n-catalog-utf8.csv (15.9 MiB)", delim: "," },
-  { file: "crm-multiline-crlf.csv", label: "crm-multiline-crlf.csv (14.9 MiB)", delim: "," },
-  { file: "telemetry-wide-120cols.csv", label: "telemetry-wide-120cols.csv (17.8 MiB)", delim: "," },
-  { file: "iot-numeric-dense.csv", label: "iot-numeric-dense.csv (18.5 MiB)", delim: ",", columnar: true },
+  { file: "titanic.csv", label: "titanic.csv (59 KB)", delim: "," },
+  { file: "titanic.tsv", label: "titanic.tsv (57 KB)", delim: "\t" },
+  { file: "airports.csv", label: "airports.csv (12.2 MB)", delim: "," },
+  { file: "i18n-catalog-utf8.csv", label: "i18n-catalog-utf8.csv (15.9 MB)", delim: "," },
+  { file: "crm-multiline-crlf.csv", label: "crm-multiline-crlf.csv (14.9 MB)", delim: "," },
+  { file: "telemetry-wide-120cols.csv", label: "telemetry-wide-120cols.csv (17.8 MB)", delim: "," },
+  { file: "iot-numeric-dense.csv", label: "iot-numeric-dense.csv (18.5 MB)", delim: ",", columnar: true },
 ];
 
 for (const ds of datasets) {
@@ -420,7 +427,7 @@ for (const task of tasks) {
     }
     const ms = stats.p50 / 1e6;
     console.log(
-      `  ${task.name.padEnd(26)} ${mbPerSec.toFixed(1).padStart(7)} MiB/s  (${ms.toFixed(3).padStart(9)} ms p50)`
+      `  ${task.name.padEnd(26)} ${mbPerSec.toFixed(1).padStart(7)} MB/s  (${ms.toFixed(3).padStart(9)} ms p50)`
     );
   }
 }
