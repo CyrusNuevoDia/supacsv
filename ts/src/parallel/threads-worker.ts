@@ -8,7 +8,8 @@ import {
 } from "../stringify";
 import { getWASMSIMDScanner } from "../parse/wasm-simd";
 import type { CSVOptions } from "../types";
-import { createFileSlice, parseBytesPackedColumnar, type PackedGroups, type PackedInputReader, type PackedSliceResult } from "./string-column";
+import { countLinesFast, createFileSlice, parseBytesPackedColumnar } from './string-column';
+import type { PackedGroups, PackedInputReader, PackedSliceResult } from './string-column';
 import { getCompiledPackerModule } from "./wasm-packer";
 
 const UTF8_ENCODER = new TextEncoder();
@@ -22,7 +23,7 @@ export interface ParseSliceRequest {
   filePath?: string;
   sab?: SharedArrayBuffer;
   buffer?: ArrayBuffer;
-  blocks?: ArrayBuffer[];
+  blocks?: Array<ArrayBuffer>;
   start: number;
   end: number;
   delimCode: number;
@@ -31,14 +32,26 @@ export interface ParseSliceRequest {
   sourceIndices: Int32Array | null;
   estimatedRows: number;
   allowF64Sab?: boolean;
+  outputSab?: SharedArrayBuffer;
+  rowStart?: number;
+  expectedRows?: number;
+  totalRows?: number;
+}
+
+export interface CountLinesRequest {
+  id: number;
+  kind: "count-lines";
+  sab: SharedArrayBuffer;
+  start: number;
+  end: number;
 }
 
 export interface EncodeSliceRequest {
   id: number;
   kind: "encode-slice";
-  rows?: readonly unknown[];
-  columns?: readonly (Float64Array | readonly unknown[])[];
-  keys?: readonly string[];
+  rows?: ReadonlyArray<unknown>;
+  columns?: ReadonlyArray<Float64Array | ReadonlyArray<unknown>>;
+  keys?: ReadonlyArray<string>;
   rowCount?: number;
   includeHeader: boolean;
   options: CSVOptions;
@@ -49,18 +62,34 @@ export interface MergeF64Request {
   kind: "merge-f64";
   colIdx: number;
   totalRows: number;
-  sabs: SharedArrayBuffer[];
-  offs: number[];
-  lens: number[];
+  sabs: Array<SharedArrayBuffer>;
+  offs: Array<number>;
+  lens: Array<number>;
 }
 
-export type ThreadWorkerRequest = ParseSliceRequest | EncodeSliceRequest | MergeF64Request;
+export type ThreadWorkerRequest =
+  | ParseSliceRequest
+  | CountLinesRequest
+  | EncodeSliceRequest
+  | MergeF64Request;
 
 export interface ParseSliceResponse extends PackedSliceResult {
   id: number;
   kind: "parse-ok";
-  groupData?: ArrayBuffer[];
-  groupSlabs?: ArrayBuffer[];
+  groupData?: Array<ArrayBuffer>;
+  groupSlabs?: Array<ArrayBuffer>;
+}
+
+export interface ParseDirectResponse {
+  id: number;
+  kind: "parse-direct-ok";
+  rowCount: number;
+}
+
+export interface CountLinesResponse {
+  id: number;
+  kind: "count-lines-ok";
+  count: number;
 }
 
 export interface EncodeSliceResponse {
@@ -88,11 +117,13 @@ export interface WorkerErrorResponse {
 
 export type ThreadWorkerResponse =
   | ParseSliceResponse
+  | ParseDirectResponse
+  | CountLinesResponse
   | EncodeSliceResponse
   | MergeF64Response
   | WorkerErrorResponse;
 
-function readOwnedBlocks(buffers: ArrayBuffer[], length: number): PackedInputReader {
+function readOwnedBlocks(buffers: Array<ArrayBuffer>, length: number): PackedInputReader {
   const blocks = buffers.map(buffer => new Uint8Array(buffer));
   const stride = blocks[0]!.length;
   return {
@@ -118,7 +149,7 @@ function readOwnedBlocks(buffers: ArrayBuffer[], length: number): PackedInputRea
 function transferColumns(
   result: PackedSliceResult,
   shared: SharedArrayBuffer | null,
-  transfer: ArrayBuffer[]
+  transfer: Array<ArrayBuffer>
 ): void {
   let sharedOffset = 0;
   for (const col of result.columns) {
@@ -131,21 +162,56 @@ function transferColumns(
       col.f64 = new Float64Array(shared, sharedOffset, values.length);
       col.f64.set(values);
       sharedOffset += values.byteLength;
-    } else {
-      transfer.push(col.f64!.buffer as ArrayBuffer);
+    } else if (!(col.f64!.buffer instanceof SharedArrayBuffer)) {
+      transfer.push(col.f64!.buffer);
     }
   }
 }
 
 if (parentPort) {
-  if (workerData?.scannerModule) getWASMSIMDScanner(workerData.scannerModule);
-  if (workerData?.packerModule) getCompiledPackerModule(workerData.packerModule);
+  const initData = workerData as
+    | { scannerModule?: WebAssembly.Module; packerModule?: WebAssembly.Module }
+    | null
+    | undefined;
+  if (initData?.scannerModule) {getWASMSIMDScanner(initData.scannerModule);}
+  if (initData?.packerModule) {getCompiledPackerModule(initData.packerModule);}
   parentPort.on("message", (msg: ThreadWorkerRequest) => {
     try {
+      if (msg.kind === "count-lines") {
+        const view = HAS_NODE_BUFFER
+          ? Buffer.from(msg.sab, msg.start, msg.end - msg.start)
+          : new Uint8Array(msg.sab, msg.start, msg.end - msg.start);
+        const count = countLinesFast(view, 0, view.length);
+        const response: CountLinesResponse = {
+          id: msg.id,
+          kind: "count-lines-ok",
+          count,
+        };
+        parentPort!.postMessage(response);
+        return;
+      }
+
       if (msg.kind === "parse-slice") {
         const fd = msg.filePath === undefined ? null : fs.openSync(msg.filePath, "r");
         let result;
         let groups: PackedGroups | undefined;
+        let directF64Out: Array<Float64Array> | undefined;
+        if (
+          msg.outputSab !== undefined &&
+          msg.rowStart !== undefined &&
+          msg.expectedRows !== undefined &&
+          msg.totalRows !== undefined
+        ) {
+          const outCols = msg.sourceIndices ? msg.sourceIndices.length : msg.colCount;
+          directF64Out = new Array<Float64Array>(outCols);
+          for (let c = 0; c < outCols; c++) {
+            directF64Out[c] = new Float64Array(
+              msg.outputSab,
+              (c * msg.totalRows + msg.rowStart) * 8,
+              msg.expectedRows
+            );
+          }
+        }
         try {
           let slice: Uint8Array | PackedInputReader;
           if (fd !== null) {
@@ -170,10 +236,28 @@ if (parentPort) {
             msg.cast,
             msg.sourceIndices,
             msg.estimatedRows,
-            groups
+            groups,
+            directF64Out
           );
         } finally {
-          if (fd !== null) fs.closeSync(fd);
+          if (fd !== null) {fs.closeSync(fd);}
+        }
+
+        if (
+          directF64Out !== undefined &&
+          result.rowCount === msg.expectedRows &&
+          result.columns.length === directF64Out.length &&
+          result.columns.every(
+            (col) => col.kind === "f64" && !col.missingRows && col.f64!.buffer === msg.outputSab
+          )
+        ) {
+          const response: ParseDirectResponse = {
+            id: msg.id,
+            kind: "parse-direct-ok",
+            rowCount: result.rowCount,
+          };
+          parentPort!.postMessage(response);
+          return;
         }
 
         // Only a multi-column numeric merge benefits from shared storage. String and
@@ -192,7 +276,7 @@ if (parentPort) {
           shared = reusableF64Sab;
         }
 
-        const transfer: ArrayBuffer[] = [];
+        const transfer: Array<ArrayBuffer> = [];
         transferColumns(result, shared, transfer);
         const response: ParseSliceResponse = {
           id: msg.id,
@@ -203,7 +287,7 @@ if (parentPort) {
         if (groups?.slabs.length) {
           response.groupData = groups.data;
           response.groupSlabs = groups.slabs;
-          for (const buffer of groups.data) transfer.push(buffer);
+          for (const buffer of groups.data) {transfer.push(buffer);}
           for (const slab of groups.slabs) {
             transfer.push(slab);
             response.rowCount += new Int32Array(slab, 0, 1)[0]!;
@@ -232,7 +316,7 @@ if (parentPort) {
         }
 
         const encoded = UTF8_ENCODER.encode(text);
-        const buf = encoded.buffer as ArrayBuffer;
+        const buf = encoded.buffer;
         const response: EncodeSliceResponse = {
           id: msg.id,
           kind: "encode-ok",
@@ -249,20 +333,20 @@ if (parentPort) {
         const dst = HAS_NODE_BUFFER && bLen >= 8192 ? Buffer.allocUnsafeSlow(bLen) : null;
         const useSlow =
           dst !== null && (dst.byteOffset & 7) === 0 && dst.buffer.byteLength === bLen;
-        const outBuf = useSlow ? (dst.buffer as ArrayBuffer) : new ArrayBuffer(bLen);
+        const outBuf = useSlow ? (dst.buffer) : new ArrayBuffer(bLen);
         const dstView = useSlow ? dst : new Uint8Array(outBuf);
         let byteOff = 0;
         for (let s = 0; s < msg.sabs.length; s++) {
           const cBytes = msg.lens[s]! * 8;
-          if (cBytes === 0) continue;
+          if (cBytes === 0) {continue;}
           if (HAS_NODE_BUFFER) {
-            Buffer.from(msg.sabs[s]!, msg.offs[s]!, cBytes).copy(dstView as Buffer, byteOff);
+            Buffer.from(msg.sabs[s]!, msg.offs[s], cBytes).copy(dstView as Buffer, byteOff);
           } else {
-            dstView.set(new Uint8Array(msg.sabs[s]!, msg.offs[s]!, cBytes), byteOff);
+            dstView.set(new Uint8Array(msg.sabs[s]!, msg.offs[s], cBytes), byteOff);
           }
           byteOff += cBytes;
         }
-        if (useSlow && byteOff < bLen) dst!.fill(0, byteOff, bLen);
+        if (useSlow && byteOff < bLen) {dst.fill(0, byteOff, bLen);}
         const response: MergeF64Response = {
           id: msg.id,
           kind: "merge-f64-ok",
@@ -273,11 +357,11 @@ if (parentPort) {
         };
         parentPort!.postMessage(response, [outBuf]);
       }
-    } catch (err) {
+    } catch (error) {
       const response: WorkerErrorResponse = {
         id: msg.id,
         kind: "error",
-        message: err instanceof Error ? err.message : String(err),
+        message: error instanceof Error ? error.message : String(error),
       };
       parentPort!.postMessage(response);
     }

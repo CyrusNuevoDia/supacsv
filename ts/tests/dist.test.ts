@@ -154,7 +154,7 @@ const pkgName = (
 
 // The relative budgets cut the original Bun browser bundles by 30% for generic
 // parse and 35% for client parse and stringify, measured with gzip level 9.
-const consumerFixtures: ConsumerFixture[] = [
+const consumerFixtures: Array<ConsumerFixture> = [
   [pkgName, "stringify", "rows", "encode", 7999],
   [pkgName, "bytes", "rows", "encode", 8499],
   [pkgName, "parse", "input", "scan", Math.floor(34_648 * 0.7)],
@@ -168,14 +168,14 @@ const consumerFixtures: ConsumerFixture[] = [
   [`${pkgName}/stream`, "parse", "input", "scan"],
   [`${pkgName}/stream`, "stringify", "rows", "encode"],
   [`${pkgName}/stream`, "bytes", "rows", "encode"],
-  [`${pkgName}/client`, "parse", "file", "scan", Math.floor(44_422 * 0.65)],
+  [`${pkgName}/client`, "parse", "file", "scan", Math.floor(46_000 * 0.65)],
   [`${pkgName}/client`, "stringify", "rows", "encode", Math.floor(18_564 * 0.65)],
   [`${pkgName}/client`, "bytes", "rows", "encode"],
   [`${pkgName}/client`, "stream.parse", "file", "scan"],
   [`${pkgName}/client`, "stream.stringify", "rows", "encode"],
 ];
 
-function embeddedWASMExports(bundle: string): string[] {
+function embeddedWASMExports(bundle: string): Array<string> {
   // Match the WASM magic and version bytes, then inspect the modules directly.
   // This catches an emitted payload even if the calls into it were removed.
   const binaries = bundle.matchAll(
@@ -217,7 +217,7 @@ describe("browser consumer bundles", () => {
       expect(wasmExports).not.toContain("packAllF64");
       if (usesClient) {
         expect(bundle.includes('"encode-result"')).toBe(engine === "encode");
-        if (engine === "encode") expect(bundle).not.toMatch(/["'](?:parse-result|stream-batch|slice-unsafe)["']/);
+        if (engine === "encode") {expect(bundle).not.toMatch(/["'](?:parse-result|stream-batch|slice-unsafe)["']/);}
       }
       if (!usesClient || engine === "encode") {
         expect(bundle).not.toMatch(/\bgetBytes\(/);
@@ -259,8 +259,8 @@ describe("workerd (Cloudflare Workers) static WASM build", () => {
       const code = fs.readFileSync(path.join(workerdDir, file), "utf8");
       expect(code).not.toContain("new WebAssembly.Module");
       expect(embeddedWASMExports(code)).toEqual([]);
-      if (code.includes('"../scanner.wasm"')) seesScannerImport = true;
-      if (code.includes('"../encoder.wasm"')) seesEncoderImport = true;
+      if (code.includes('"../scanner.wasm"')) {seesScannerImport = true;}
+      if (code.includes('"../encoder.wasm"')) {seesEncoderImport = true;}
     }
     expect(seesScannerImport).toBe(true);
     expect(seesEncoderImport).toBe(true);

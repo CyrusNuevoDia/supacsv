@@ -1,16 +1,16 @@
 import { escapeQuotes, escapeTemplateText, encodeHeaderRow } from "../encode-fields";
 import { parse } from "../parse/index";
 import { parse as streamParse } from "../stream";
-import { CAST_LEAD, DEFAULT_DESERIALIZE, parseBooleanFromBytes, parseNumberFromString } from "../parse/cast";
+import {
+  CAST_LEAD,
+  DEFAULT_DESERIALIZE,
+  parseBooleanFromBytes,
+  parseNumberFromBytes,
+} from "../parse/cast";
 import { detectCellDelimiterBytes, detectLineDelimiterBytes } from "../parse/detect";
 import { parseBytesJS } from "../parse/bytes";
-import {
-  getWASMSIMDScanner,
-  WASM_CHUNK_SIZE,
-  WASM_CROSSOVER_BYTES,
-  WASM_INPUT_OFFSET,
-  type WASMSIMDScanner,
-} from "../parse/wasm-simd";
+import { getWASMSIMDScanner, WASM_CHUNK_SIZE, WASM_CROSSOVER_BYTES, WASM_INPUT_OFFSET } from '../parse/wasm-simd';
+import type { WASMSIMDScanner } from '../parse/wasm-simd';
 import {
   createColumnarEncodeSession,
   createEncodeSession,
@@ -18,10 +18,10 @@ import {
 } from "../stringify";
 import type { CSVColumnData, CSVOptions, ResolvedEncodeOptions } from "../types";
 
-const SPAN_FALSE = 0x3ffc;
-const SPAN_TRUE = 0x3ffd;
-const SPAN_NUM = 0x3ffe;
-const SPAN_OTHER_LEN = 0x3fff;
+const SPAN_FALSE = 0x3f_fc;
+const SPAN_TRUE = 0x3f_fd;
+const SPAN_NUM = 0x3f_fe;
+const SPAN_OTHER_LEN = 0x3f_ff;
 
 /** Packed WASM chunk spans: `(localStart << 14) | len`, booleans (`SPAN_FALSE`/`SPAN_TRUE`), `SPAN_NUM` (`nums`), or `SPAN_OTHER_LEN` (`other`). */
 export interface SpanBatch {
@@ -29,7 +29,7 @@ export interface SpanBatch {
   text: string;
   spans: Uint32Array;
   nums?: Float64Array;
-  other: unknown[];
+  other: Array<unknown>;
   numMask: number;
   boolMask: number;
   otherMask: number;
@@ -45,35 +45,35 @@ export interface PackedRows {
   width: number;
   lengths: Uint16Array;
   text: string;
-  other: unknown[];
+  other: Array<unknown>;
 }
 
 export interface DictionaryColumn {
-  dictionary: unknown[];
+  dictionary: Array<unknown>;
   indices: Uint16Array;
 }
 
 export type ColumnPart = CSVColumnData | PackedStrings | DictionaryColumn;
 
-export type EncodeColumnSlice = Float64Array | readonly unknown[] | PackedStrings;
+export type EncodeColumnSlice = Float64Array | ReadonlyArray<unknown> | PackedStrings;
 
 export type EncodePayload =
-  | { type: "encode"; data: readonly unknown[]; keys?: readonly string[] }
+  | { type: "encode"; data: ReadonlyArray<unknown>; keys?: ReadonlyArray<string> }
   | {
       type: "encode-columnar";
-      columns: readonly EncodeColumnSlice[];
-      keys?: readonly string[];
+      columns: ReadonlyArray<EncodeColumnSlice>;
+      keys?: ReadonlyArray<string>;
       rowCount: number;
       tags?: string;
     }
   | {
       type: "encode-flat";
-      numCols: readonly (Float64Array | readonly unknown[])[];
-      cells: readonly unknown[];
-      colMap?: readonly number[];
+      numCols: ReadonlyArray<Float64Array | ReadonlyArray<unknown>>;
+      cells: ReadonlyArray<unknown>;
+      colMap?: ReadonlyArray<number>;
       stride?: number;
       tags?: string;
-      keys?: readonly string[];
+      keys?: ReadonlyArray<string>;
       rowCount: number;
     };
 
@@ -158,12 +158,12 @@ export type WorkerToClientMessage =
       canSplit: boolean;
       options?: CSVOptions;
       delimCode?: number;
-      headers?: string[];
+      headers?: Array<string>;
     }
   | {
       type: "stream-batch";
       id: number;
-      rows: unknown[] | PackedRows | SpanBatch;
+      rows: Array<unknown> | PackedRows | SpanBatch;
       startIndex: number;
       headOffset?: number;
     }
@@ -181,9 +181,10 @@ export type WorkerToClientMessage =
 
 interface WorkerScopeLike {
   onmessage: ((event: MessageEvent<ClientToWorkerMessage>) => void) | null;
-  postMessage(message: WorkerToClientMessage, transfer?: Transferable[]): void;
+  postMessage(message: WorkerToClientMessage, transfer?: Array<Transferable>): void;
 }
 
+// oxlint-disable-next-line quality/no-chained-type-assertions -- DedicatedWorkerGlobalScope is not in DOM lib
 const workerScope = self as unknown as WorkerScopeLike;
 const cancelledIds = new Set<number>();
 
@@ -212,7 +213,7 @@ function yieldTurn(): Promise<void> {
  * landed inside a multiline quoted value). Fast-paths quote-free slices via indexOf(34).
  */
 function checkSliceBoundarySafe(bytes: Uint8Array, delimCode: number): boolean {
-  if (bytes.indexOf(34) < 0) return true;
+  if (bytes.indexOf(34) < 0) {return true;}
   const lastQuote = bytes.lastIndexOf(34);
   // After ordinary field text a quote can only close a field or be literal.
   // With no further quotes the following physical newline ends a record.
@@ -250,18 +251,65 @@ function checkSliceBoundarySafe(bytes: Uint8Array, delimCode: number): boolean {
   return state !== 2;
 }
 
+/**
+ * Deterministically locates a record-ending LF within `bytes[start..end)` using only bytes
+ * inside that probe window, so adjacent workers sharing the same probe window agree on the
+ * exact byte offset even across multiline quoted fields.
+ * Returns the byte offset immediately after the LF, or -1 if no provably safe cut exists.
+ */
+function findBoundaryCut(bytes: Uint8Array, start: number, end: number, delimCode: number): number {
+  const firstQuote = bytes.indexOf(34, start);
+  if (firstQuote < 0 || firstQuote >= end) {
+    const nl = bytes.indexOf(10, start);
+    if (nl < 0 || nl + 1 >= end || bytes[nl + 1] === 0xef || !hasContent(bytes, nl + 1, end)) {
+      return -1;
+    }
+    return nl + 1;
+  }
+
+  // Track all 4 possible parser states at `start` as a bitmask:
+  // bit 0 = CELL_START, bit 1 = IN_CELL, bit 2 = IN_QUOTE, bit 3 = QUOTE_MAYBE_END.
+  // Once all paths converge to {CELL_START} (mask === 1) at an LF, that LF is provably
+  // outside quotes regardless of the unknown state before `start`.
+  let mask = 0b1111;
+  for (let i = start; i < end - 1; i++) {
+    const b = bytes[i]!;
+    let next = 0;
+    if (b === 34) {
+      if (mask & 0b0001) {next |= 0b0100;} // CELL_START -> IN_QUOTE
+      if (mask & 0b0010) {next |= 0b0010;} // IN_CELL -> IN_CELL (literal quote)
+      if (mask & 0b0100) {next |= 0b1000;} // IN_QUOTE -> QUOTE_MAYBE_END
+      if (mask & 0b1000) {next |= 0b0100;} // QUOTE_MAYBE_END -> IN_QUOTE (escaped "")
+    } else if (b === delimCode || b === 10 || b === 13) {
+      if (mask & 0b1011) {next |= 0b0001;} // CELL_START / IN_CELL / QUOTE_MAYBE_END -> CELL_START
+      if (mask & 0b0100) {next |= 0b0100;} // IN_QUOTE -> IN_QUOTE
+    } else {
+      if (mask & 0b1011) {next |= 0b0010;} // CELL_START / IN_CELL / QUOTE_MAYBE_END -> IN_CELL
+      if (mask & 0b0100) {next |= 0b0100;} // IN_QUOTE -> IN_QUOTE
+    }
+    mask = next;
+    if (b === 10 && mask === 1) {
+      const cut = i + 1;
+      if (bytes[cut] !== 0xef && hasContent(bytes, cut, end)) {
+        return cut;
+      }
+    }
+  }
+  return -1;
+}
+
 async function resolvePayload(
   payload: string | ArrayBuffer | Blob
 ): Promise<string | Uint8Array> {
-  if (typeof payload === "string") return payload;
-  if (payload instanceof ArrayBuffer) return new Uint8Array(payload);
+  if (typeof payload === "string") {return payload;}
+  if (payload instanceof ArrayBuffer) {return new Uint8Array(payload);}
   return new Uint8Array(await payload.arrayBuffer());
 }
 
 function addTransferableBuffer(
   value: unknown,
   seen: Set<ArrayBuffer>,
-  out: Transferable[]
+  out: Array<Transferable>
 ): void {
   if (value instanceof ArrayBuffer) {
     if (!seen.has(value)) {
@@ -278,7 +326,7 @@ function addTransferableBuffer(
   }
 }
 
-function collectTransferables(value: unknown, isColumnar: boolean): Transferable[] {
+function collectTransferables(value: unknown, isColumnar: boolean): Array<Transferable> {
   if (value === null || typeof value !== "object") {
     return [];
   }
@@ -289,7 +337,7 @@ function collectTransferables(value: unknown, isColumnar: boolean): Transferable
   }
 
   const seen = new Set<ArrayBuffer>();
-  const out: Transferable[] = [];
+  const out: Array<Transferable> = [];
 
   if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
     addTransferableBuffer(value, seen, out);
@@ -305,7 +353,7 @@ function collectTransferables(value: unknown, isColumnar: boolean): Transferable
 
   // Support columnar results (e.g. `{ col: Float64Array }` or nested objects).
   for (const prop of Object.values(value as Record<string, unknown>)) {
-    if (prop === null || typeof prop !== "object") continue;
+    if (prop === null || typeof prop !== "object") {continue;}
     if (prop instanceof ArrayBuffer || ArrayBuffer.isView(prop)) {
       addTransferableBuffer(prop, seen, out);
     } else if (!Array.isArray(prop)) {
@@ -350,7 +398,7 @@ function decodeUTF8CellFast(bytes: Uint8Array, start: number, end: number): stri
       i++;
     } else if (b0 >= 0xc2 && b0 <= 0xdf && i + 1 < end) {
       const b1 = bytes[i + 1]!;
-      if ((b1 & 0xc0) !== 0x80) return utf8LossyDecoder.decode(bytes.subarray(start, end));
+      if ((b1 & 0xc0) !== 0x80) {return utf8LossyDecoder.decode(bytes.subarray(start, end));}
       out += String.fromCharCode(((b0 & 0x1f) << 6) | (b1 & 0x3f));
       i += 2;
     } else if (b0 >= 0xe0 && b0 <= 0xef && i + 2 < end) {
@@ -376,10 +424,10 @@ function decodeUTF8CellFast(bytes: Uint8Array, start: number, end: number): stri
 function decodeSpanText(scanner: WASMSIMDScanner, length: number): string {
   const { memoryU32, memoryU8, nonAsciiMap } = scanner;
   for (let offset = 0; offset < length; offset += 64) {
-    if (nonAsciiMap[offset >>> 6] === 0) continue;
+    if (nonAsciiMap[offset >>> 6] === 0) {continue;}
     const first = (WASM_INPUT_OFFSET + offset) >>> 2;
     for (let word = first; word < first + 16; word++) {
-      memoryU32[word] = memoryU32[word]! & 0x7f7f7f7f;
+      memoryU32[word] = memoryU32[word]! & 0x7f_7f_7f_7f;
     }
   }
   return utf8LossyDecoder.decode(memoryU8.subarray(WASM_INPUT_OFFSET, WASM_INPUT_OFFSET + length));
@@ -391,25 +439,25 @@ const BOUNDARY_PROBE_BYTES = 4096;
 
 function hasContent(bytes: Uint8Array, start = 0, end = bytes.length): boolean {
   for (let i = start; i < end; i++) {
-    if (bytes[i]! > 32) return true;
+    if (bytes[i]! > 32) {return true;}
   }
   return false;
 }
 
 function isRangeASCII(nonAsciiMap: Uint8Array, localStart: number, localEnd: number): boolean {
-  if (localStart >= localEnd) return true;
+  if (localStart >= localEnd) {return true;}
   const b0 = localStart >>> 6;
   const b1 = (localEnd - 1) >>> 6;
-  if (b0 === b1) return nonAsciiMap[b0] === 0;
+  if (b0 === b1) {return nonAsciiMap[b0] === 0;}
   for (let b = b0; b <= b1; b++) {
-    if (nonAsciiMap[b] !== 0) return false;
+    if (nonAsciiMap[b] !== 0) {return false;}
   }
   return true;
 }
 
 function isBytesASCII(bytes: Uint8Array, start: number, end: number): boolean {
   for (let i = start; i < end; i++) {
-    if (bytes[i]! >= 128) return false;
+    if (bytes[i]! >= 128) {return false;}
   }
   return true;
 }
@@ -420,55 +468,55 @@ function isAllASCII(bytes: Uint8Array): boolean {
   const unaligned = (4 - (bytes.byteOffset & 3)) & 3;
   const pre = Math.min(len, unaligned);
   for (; i < pre; i++) {
-    if (bytes[i]! >= 128) return false;
+    if (bytes[i]! >= 128) {return false;}
   }
   const words = (len - i) >>> 2;
   if (words > 0) {
     const u32 = new Uint32Array(bytes.buffer, bytes.byteOffset + i, words);
     for (let w = 0; w < words; w++) {
-      if ((u32[w]! & 0x80808080) !== 0) return false;
+      if ((u32[w]! & 0x80_80_80_80) !== 0) {return false;}
     }
     i += words << 2;
   }
   for (; i < len; i++) {
-    if (bytes[i]! >= 128) return false;
+    if (bytes[i]! >= 128) {return false;}
   }
   return true;
 }
 
 function utf8HasBOM(bytes: Uint8Array): boolean {
   for (let i = bytes.indexOf(0xef); i !== -1; i = bytes.indexOf(0xef, i + 1)) {
-    if (bytes[i + 1] === 0xbb && bytes[i + 2] === 0xbf) return true;
+    if (bytes[i + 1] === 0xbb && bytes[i + 2] === 0xbf) {return true;}
   }
   return false;
 }
 
 function chooseParseInput(data: string | Uint8Array): string | Uint8Array {
-  if (typeof data === "string" || data.length < 64 * 1024 || isAllASCII(data)) return data;
+  if (typeof data === "string" || data.length < 64 * 1024 || isAllASCII(data)) {return data;}
   try {
     const text = utf8Decoder.decode(data);
     // The byte parser strips a BOM at the start of a field as well as at the start of the file.
-    if (!text.includes("\uFEFF")) return text;
+    if (!text.includes("\uFEFF")) {return text;}
   } catch {
     // Keep byte-parser replacement behavior for invalid UTF-8.
   }
   return data;
 }
 
-function dictionaryColumn(values: unknown[]): DictionaryColumn | undefined {
+function dictionaryColumn(values: Array<unknown>): DictionaryColumn | undefined {
   // A repeated sample amortizes a dictionary over the rest of this slice.
-  if (values.length < 512 || new Set(values.slice(0, 512)).size > 448) return;
+  if (values.length < 512 || new Set(values.slice(0, 512)).size > 448) {return;}
   const seen = new Map<unknown, number>();
   const indices = new Uint16Array(values.length);
-  const limit = Math.min(65536, values.length / 2);
+  const limit = Math.min(65_536, values.length / 2);
   for (let i = 0; i < values.length; i++) {
     const value = values[i];
     // Map considers -0 and +0 equal, whereas a Number cast preserves the sign.
-    if (Object.is(value, -0)) return;
+    if (Object.is(value, -0)) {return;}
     let index = seen.get(value);
     if (index === undefined) {
       index = seen.size;
-      if (index >= limit) return;
+      if (index >= limit) {return;}
       seen.set(value, index);
     }
     indices[i] = index;
@@ -476,12 +524,12 @@ function dictionaryColumn(values: unknown[]): DictionaryColumn | undefined {
   return { dictionary: Array.from(seen.keys()), indices };
 }
 
-function packColumn(values: CSVColumnData, transfer: Transferable[]): ColumnPart {
+function packColumn(values: CSVColumnData, transfer: Array<Transferable>): ColumnPart {
   if (values instanceof Float64Array) {
     transfer.push(values.buffer as ArrayBuffer);
     return values;
   }
-  if (values.length === 0) return values;
+  if (values.length === 0) {return values;}
   const repeated = dictionaryColumn(values);
   if (repeated) {
     transfer.push(repeated.indices.buffer as ArrayBuffer);
@@ -491,10 +539,10 @@ function packColumn(values: CSVColumnData, transfer: Transferable[]): ColumnPart
   let characters = 0;
   for (let i = 0; i < values.length; i++) {
     const value = values[i];
-    if (typeof value !== "string") return values;
+    if (typeof value !== "string") {return values;}
     characters += value.length;
     // Keep a single transport string comfortably below engine allocation limits.
-    if (characters > 16 * 1024 * 1024) return values;
+    if (characters > 16 * 1024 * 1024) {return values;}
     if (value.length > 255 && lengths instanceof Uint8Array) {
       const wide = new Uint32Array(values.length);
       wide.set(lengths);
@@ -528,15 +576,15 @@ async function handleParse(
       }
     }
 
-    const rows = parse(packColumns ? chooseParseInput(data) : data, options);
+    const rows: unknown = parse(packColumns ? chooseParseInput(data) : data, options);
     if (cancelledIds.has(id)) {
       cancelledIds.delete(id);
       return;
     }
 
     if (packColumns && options.layout === "columns") {
-      const transfer: Transferable[] = [];
-      const columns = rows as unknown as CSVColumnData[] | Record<string, CSVColumnData>;
+      const transfer: Array<Transferable> = [];
+      const columns = rows as Array<CSVColumnData> | Record<string, CSVColumnData>;
       const result = Array.isArray(columns)
         ? columns.map(column => packColumn(column, transfer))
         : Object.fromEntries(Object.entries(columns).map(([key, column]) => [key, packColumn(column, transfer)]));
@@ -550,35 +598,36 @@ async function handleParse(
     } else {
       workerScope.postMessage({ type: "parse-result", id, rows });
     }
-  } catch (err) {
+  } catch (error) {
     cancelledIds.delete(id);
-    postError(id, err);
+    postError(id, error);
   }
 }
 
 /** Compact one rectangular batch. A non-string cell occupies one slot in other. */
-function packRows(rows: unknown[]): PackedRows | undefined {
+function packRows(rows: Array<unknown>): PackedRows | undefined {
   const sample = rows[0];
-  if (!Array.isArray(sample) || sample.length === 0 || sample.length * rows.length > 128_000) return;
+  if (!Array.isArray(sample) || sample.length === 0 || sample.length * rows.length > 128_000) {return;}
   const width = sample.length;
   const totalCells = width * rows.length;
   const lengths = new Uint16Array(totalCells);
   const parts = new Array<string>(totalCells);
   let partCount = 0;
-  const other: unknown[] = [];
+  const other: Array<unknown> = [];
   let characters = 0;
   let index = 0;
   for (const row of rows) {
-    if (!Array.isArray(row) || row.length !== width) return;
+    if (!Array.isArray(row) || row.length !== width) {return;}
+    const cells = row as ReadonlyArray<unknown>;
     for (let c = 0; c < width; c++) {
-      const cell = row[c];
+      const cell = cells[c];
       if (typeof cell === "string") {
-        if (cell.length >= 65535 || (characters += cell.length) > 1024 * 1024) return;
+        if (cell.length >= 65_535 || (characters += cell.length) > 1024 * 1024) {return;}
         lengths[index++] = cell.length;
         parts[partCount++] = cell;
       } else {
         other.push(cell);
-        lengths[index++] = 65535;
+        lengths[index++] = 65_535;
       }
     }
   }
@@ -590,21 +639,21 @@ function peelStreamHeader(bytes: Uint8Array, coreOptions: CSVOptions, totalSize:
   const headEnd = Math.min(bytes.length, HEAD_SAMPLE_BYTES);
   const bomOffset =
     headEnd >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
-  if (bomOffset >= headEnd) return null;
+  if (bomOffset >= headEnd) {return null;}
 
   const explicitLine = coreOptions.newline;
   const explicitCell = coreOptions.delimiter;
   const head = bytes.subarray(0, headEnd);
   const lineDelim = explicitLine || detectLineDelimiterBytes(head);
-  if (lineDelim === "\r") return null;
+  if (lineDelim === "\r") {return null;}
   const cellDelim = explicitCell || detectCellDelimiterBytes(head, lineDelim);
-  if (cellDelim.length !== 1 || cellDelim.charCodeAt(0) >= 128) return null;
+  if (cellDelim.length !== 1 || cellDelim.charCodeAt(0) >= 128) {return null;}
 
   const first = head[bomOffset]!;
-  if (first === 10 || first === 13) return null;
+  if (first === 10 || first === 13) {return null;}
 
   const delimCode = cellDelim.charCodeAt(0);
-  if (delimCode === 34) return null;
+  if (delimCode === 34) {return null;}
 
   let dataStart = bomOffset;
   let header = coreOptions.header ?? true;
@@ -616,8 +665,8 @@ function peelStreamHeader(bytes: Uint8Array, coreOptions: CSVOptions, totalSize:
       const b = head[i]!;
       if (quoted) {
         if (b === 34) {
-          if (i + 1 < headEnd && head[i + 1] === 34) i++;
-          else quoted = false;
+          if (i + 1 < headEnd && head[i + 1] === 34) {i++;}
+          else {quoted = false;}
         }
         continue;
       }
@@ -636,15 +685,15 @@ function peelStreamHeader(bytes: Uint8Array, coreOptions: CSVOptions, totalSize:
         atFieldStart = false;
       }
     }
-    if (headerEnd < 0 || headerEnd >= totalSize || headerEnd >= bytes.length) return null;
+    if (headerEnd < 0 || headerEnd >= totalSize || headerEnd >= bytes.length) {return null;}
     const parsedHeaders = (
       parseBytesJS(
         bytes.subarray(0, headerEnd),
         { header: false, cast: false, cellDelimiter: cellDelim, lineDelimiter: lineDelim },
         DEFAULT_DESERIALIZE
-      ) as string[][]
+      ) as Array<Array<string>>
     )[0];
-    if (!parsedHeaders || parsedHeaders.length === 0) return null;
+    if (!parsedHeaders || parsedHeaders.length === 0) {return null;}
     dataStart = headerEnd;
     header = parsedHeaders;
   }
@@ -671,7 +720,7 @@ async function streamBytesWithWASM(
   headOffset?: number
 ): Promise<{ done: boolean; fallbackOffset: number; rowIndex: number }> {
   const scanner = getWASMSIMDScanner();
-  if (!scanner) return { done: false, fallbackOffset: startOffset, rowIndex: 0 };
+  if (!scanner) {return { done: false, fallbackOffset: startOffset, rowIndex: 0 };}
 
   const totalLen = bytes.length;
   const { memoryU8, headerI32, tapeU32, nonAsciiMap } = scanner;
@@ -697,8 +746,12 @@ async function streamBytesWithWASM(
     const hasQuotes = headerI32[1]! !== 0;
 
     const spansBuf = new Uint32Array(eventCount + 1);
-    const chunkStr = hasNonAscii ? decodeSpanText(scanner, chunkLen) : utf8LossyDecoder.decode(chunk);
-    const other: unknown[] = [];
+    let chunkStr: string | undefined;
+    const getChunkStr = (): string =>
+      (chunkStr ??= hasNonAscii ? decodeSpanText(scanner, chunkLen) : utf8LossyDecoder.decode(chunk));
+    const other: Array<unknown> = [];
+    let usedText = false;
+    let rowUsedText = false;
     let numMask = 0;
     let boolMask = 0;
     let otherMask = 0;
@@ -761,7 +814,7 @@ async function streamBytesWithWASM(
         const first = bytes[absS]!;
         const ld = first < 128 ? CAST_LEAD[first]! : 0;
         if (ld === 1) {
-          const num = parseNumberFromString(chunkStr, ls, le);
+          const num = parseNumberFromBytes(bytes, absS, absE);
           if (num !== undefined) {
             pushNum(num);
             return;
@@ -775,9 +828,10 @@ async function streamBytesWithWASM(
         }
       }
       if (len < SPAN_FALSE) {
+        usedText = true;
         spansBuf[sp++] = (ls << 14) | len;
       } else {
-        pushOther(chunkStr.slice(ls, le));
+        pushOther(getChunkStr().slice(ls, le));
       }
     };
 
@@ -797,6 +851,7 @@ async function streamBytesWithWASM(
         !isRangeASCII(nonAsciiMap, tailStart, lp) &&
         !isBytesASCII(bytes, chunkStart + tailStart, chunkStart + lp);
       if (!hasEscaped && tailStart >= lp && qLen < SPAN_FALSE && !contentNonAscii) {
+        if (qLen > 0) {usedText = true;}
         spansBuf[sp++] = (contentStart << 14) | qLen;
         return;
       }
@@ -805,18 +860,18 @@ async function streamBytesWithWASM(
           ? ""
           : contentNonAscii
             ? decodeUTF8CellFast(bytes, chunkStart + contentStart, chunkStart + contentEnd)
-            : chunkStr.slice(contentStart, contentEnd);
-      if (hasEscaped) str = str.replace(/""/g, '"');
+            : getChunkStr().slice(contentStart, contentEnd);
+      if (hasEscaped) {str = str.replaceAll('""', '"');}
       if (tailStart < lp) {
         str += tailNonAscii
           ? decodeUTF8CellFast(bytes, chunkStart + tailStart, chunkStart + lp)
-          : chunkStr.slice(tailStart, lp);
+          : getChunkStr().slice(tailStart, lp);
       }
       pushOther(str);
     };
 
     const finishRow = (nextAbs: number): boolean => {
-      if (expectedWidth === 0 && col <= 32) expectedWidth = col;
+      if (expectedWidth === 0 && col <= 32) {expectedWidth = col;}
       if (col === 0 || col !== expectedWidth) {
         raggedAtAbs = rowStartAbs;
         return false;
@@ -829,6 +884,7 @@ async function streamBytesWithWASM(
       rowNumMask = numMask;
       rowBoolMask = boolMask;
       rowOtherMask = otherMask;
+      rowUsedText = usedText;
       rowStartAbs = nextAbs;
       return true;
     };
@@ -862,7 +918,7 @@ async function streamBytesWithWASM(
         pushUnquotedCell(localCellStart, lp);
         col++;
         localCellStart = nextLocal;
-        if (!finishRow(chunkStart + nextLocal)) break;
+        if (!finishRow(chunkStart + nextLocal)) {break;}
       }
     } else {
       for (let k = 0; k < eventCount; k++) {
@@ -898,7 +954,7 @@ async function streamBytesWithWASM(
           pushUnquotedCell(localCellStart, lp);
           col++;
           localCellStart = nextLocal;
-          if (kind !== 0 && !finishRow(chunkStart + nextLocal)) break;
+          if (kind !== 0 && !finishRow(chunkStart + nextLocal)) {break;}
         } else if (state === 1) {
           if (kind === 3) {
             if (absPos + 1 < totalLen && bytes[absPos + 1] === 34) {
@@ -911,7 +967,7 @@ async function streamBytesWithWASM(
             }
           }
         } else {
-          if (kind === 3) continue;
+          if (kind === 3) {continue;}
           let nextLocal = lp + 1;
           if (kind !== 0 && kind === 2 && absPos + 1 < totalLen && bytes[absPos + 1] === 10) {
             skipPos = absPos + 1;
@@ -921,7 +977,7 @@ async function streamBytesWithWASM(
           col++;
           state = 0;
           localCellStart = nextLocal;
-          if (kind !== 0 && !finishRow(chunkStart + nextLocal)) break;
+          if (kind !== 0 && !finishRow(chunkStart + nextLocal)) {break;}
         }
       }
     }
@@ -947,18 +1003,19 @@ async function streamBytesWithWASM(
     if (!isLastChunk || raggedAtAbs >= 0) {
       // Only publish complete records. The next scan starts at the unfinished
       // row, so its quotes and UTF-8 sequences have their original context.
-      if (rowStartAbs === chunkStart) return { done: false, fallbackOffset: chunkStart, rowIndex };
+      if (rowStartAbs === chunkStart) {return { done: false, fallbackOffset: chunkStart, rowIndex };}
       sp = rowSpStart;
       numSp = rowNumStart;
       other.length = rowOtherStart;
       numMask = rowNumMask;
       boolMask = rowBoolMask;
       otherMask = rowOtherMask;
+      usedText = rowUsedText;
     }
 
     if (batchRows > 0) {
       const spans = sp * 2 < spansBuf.length ? spansBuf.slice(0, sp) : spansBuf.subarray(0, sp);
-      const transfer: Transferable[] = [spans.buffer];
+      const transfer: Array<Transferable> = [spans.buffer];
       let nums: Float64Array | undefined;
       if (numSp > 0) {
         nums = numsBuf.slice(0, numSp);
@@ -968,7 +1025,16 @@ async function streamBytesWithWASM(
         {
           type: "stream-batch",
           id,
-          rows: { width: expectedWidth, text: chunkStr, spans, nums, other, numMask, boolMask, otherMask },
+          rows: {
+            width: expectedWidth,
+            text: usedText ? getChunkStr() : "",
+            spans,
+            nums,
+            other,
+            numMask,
+            boolMask,
+            otherMask,
+          },
           startIndex: rowIndex,
           headOffset: batchesSent === 0 ? headOffset : undefined,
         },
@@ -1006,7 +1072,7 @@ async function emitStandardStream(
   headOffset?: number
 ): Promise<void> {
   const size = batchSize > 0 ? batchSize : 2000;
-  let batch: unknown[] = [];
+  let batch: Array<unknown> = [];
   let startIndex = startRowIndex;
   let rowIndex = startRowIndex;
   let batchesSent = 0;
@@ -1038,8 +1104,8 @@ async function emitStandardStream(
       cancelledIds.delete(id);
       return;
     }
-    if (batch.length === 0) startIndex = rowIndex;
-    if (rowWidth !== undefined && Array.isArray(row) && row.length > rowWidth) row.length = rowWidth;
+    if (batch.length === 0) {startIndex = rowIndex;}
+    if (rowWidth !== undefined && Array.isArray(row) && row.length > rowWidth) {row.length = rowWidth;}
     batch.push(row);
     rowIndex++;
     if (batch.length >= size) {
@@ -1059,7 +1125,7 @@ async function emitStandardStream(
     cancelledIds.delete(id);
     return;
   }
-  if (batch.length > 0) postBatch();
+  if (batch.length > 0) {postBatch();}
   workerScope.postMessage({ type: "stream-end", id });
 }
 
@@ -1140,12 +1206,17 @@ async function handleStreamHead(
 
     let sliceEnd = bytes.length;
     if (checkBoundary) {
-      const nl = bytes.indexOf(10, nominalEnd);
-      if (nl < 0 || nl + 1 >= bytes.length || bytes[nl + 1] === 0xef || !hasContent(bytes, nl + 1)) {
+      const cut = findBoundaryCut(
+        bytes,
+        nominalEnd,
+        Math.min(bytes.length, nominalEnd + BOUNDARY_PROBE_BYTES),
+        head.delimCode
+      );
+      if (cut < 0) {
         workerScope.postMessage({ type: "stream-meta", id, canSplit: false });
         return;
       }
-      sliceEnd = nl + 1;
+      sliceEnd = cut;
       if (!checkSliceBoundarySafe(bytes.subarray(head.dataStart, sliceEnd), head.delimCode)) {
         workerScope.postMessage({ type: "stream-meta", id, canSplit: false });
         return;
@@ -1175,9 +1246,9 @@ async function handleStreamHead(
       rowWidth,
       compactRows
     );
-  } catch (err) {
+  } catch (error) {
     cancelledIds.delete(id);
-    postError(id, err);
+    postError(id, error);
   }
 }
 
@@ -1213,32 +1284,27 @@ async function handleStream(
       let sliceStart = 0;
       let sliceEnd = data.length;
       if (trimHead) {
-        const nl = data.indexOf(10);
-        if (
-          nl < 0 ||
-          nl + 1 >= data.length ||
-          data[nl + 1] === 0xef ||
-          !hasContent(data, nl + 1, Math.min(data.length, nl + 1 + BOUNDARY_PROBE_BYTES))
-        ) {
+        const cut = findBoundaryCut(data, 0, Math.min(data.length, BOUNDARY_PROBE_BYTES), delimCode);
+        if (cut < 0) {
           workerScope.postMessage({ type: "slice-unsafe", id, offset: 0 });
           return;
         }
-        sliceStart = nl + 1;
+        sliceStart = cut;
         trimSliceStart = sliceStart;
       }
       if (checkBoundary) {
         if (nominalEnd !== undefined) {
-          const tailNl = data.indexOf(10, nominalEnd);
-          if (
-            tailNl < 0 ||
-            tailNl + 1 >= data.length ||
-            data[tailNl + 1] === 0xef ||
-            !hasContent(data, tailNl + 1)
-          ) {
+          const cut = findBoundaryCut(
+            data,
+            nominalEnd,
+            Math.min(data.length, nominalEnd + BOUNDARY_PROBE_BYTES),
+            delimCode
+          );
+          if (cut < 0) {
             workerScope.postMessage({ type: "slice-unsafe", id, offset: sliceStart });
             return;
           }
-          sliceEnd = tailNl + 1;
+          sliceEnd = cut;
         }
         if (!checkSliceBoundarySafe(data.subarray(sliceStart, sliceEnd), delimCode)) {
           workerScope.postMessage({ type: "slice-unsafe", id, offset: sliceStart });
@@ -1251,14 +1317,14 @@ async function handleStream(
     }
 
     await handleStreamSlice(id, data, options, batchSize, delimCode, rowWidth, compactRows, trimHead ? trimSliceStart : undefined);
-  } catch (err) {
+  } catch (error) {
     cancelledIds.delete(id);
-    postError(id, err);
+    postError(id, error);
   }
 }
 
-function unpackEncodeColumn(column: EncodeColumnSlice): Float64Array | readonly unknown[] {
-  if (column instanceof Float64Array || Array.isArray(column)) return column;
+function unpackEncodeColumn(column: EncodeColumnSlice): Float64Array | ReadonlyArray<unknown> {
+  if (column instanceof Float64Array || Array.isArray(column)) {return column;}
   const { text, lengths } = column as PackedStrings;
   const values = new Array<string>(lengths.length);
   let offset = 0;
@@ -1273,8 +1339,8 @@ function unpackEncodeColumn(column: EncodeColumnSlice): Float64Array | readonly 
 const utf8Encoder = new TextEncoder();
 
 type FlatEncodeBatchFn = (
-  numCols: readonly (Float64Array | readonly unknown[])[],
-  cells: readonly unknown[],
+  numCols: ReadonlyArray<Float64Array | ReadonlyArray<unknown>>,
+  cells: ReadonlyArray<unknown>,
   rowCount: number,
   hdr: string,
   hasHdr: boolean,
@@ -1282,7 +1348,7 @@ type FlatEncodeBatchFn = (
 ) => string;
 
 type ColEncodeBatchFn = (
-  cols: readonly (Float64Array | readonly unknown[])[],
+  cols: ReadonlyArray<Float64Array | ReadonlyArray<unknown>>,
   rowCount: number,
   hdr: string,
   hasHdr: boolean,
@@ -1291,8 +1357,8 @@ type ColEncodeBatchFn = (
 
 interface WorkerEncodeConfig {
   resolved: ResolvedEncodeOptions;
-  keys?: readonly string[];
-  colMap?: readonly number[];
+  keys?: ReadonlyArray<string>;
+  colMap?: ReadonlyArray<number>;
   stride?: number;
   tags?: string;
   hdr: string;
@@ -1311,10 +1377,10 @@ function buildBatchRowParts(
   delim: string,
   count: number,
   getExpr: (i: number) => string
-): { vars: string[]; guards: string[]; fast: string; slow: string } {
+) {
   const dLit = escapeTemplateText(delim);
   const vars = new Array<string>(count);
-  const guards: string[] = [];
+  const guards: Array<string> = [];
   const fast = new Array<string>(count);
   const slow = new Array<string>(count);
   for (let i = 0; i < count; i++) {
@@ -1346,15 +1412,15 @@ function buildBatchRowParts(
 
 function getFlatEncodeBatchFn(
   stride: number,
-  colMap: readonly number[],
+  colMap: ReadonlyArray<number>,
   tags: string,
   delim: string,
   nl: string
 ): FlatEncodeBatchFn | null {
-  if (workerJitDisabled || colMap.length > 64) return null;
+  if (workerJitDisabled || colMap.length > 64) {return null;}
   const key = `${stride}|${colMap.join(",")}|${tags}|${delim.length}:${delim}${nl}`;
   const cached = flatEncodeCache.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {return cached;}
   try {
     const { vars, guards, fast, slow } = buildBatchRowParts(tags, delim, colMap.length, (i) => {
       const cm = colMap[i]!;
@@ -1372,7 +1438,7 @@ function getFlatEncodeBatchFn(
       `buf.length=n;out+=prefix+buf.join(nlStr);` +
       `}return out;`;
     const fn = new Function("numCols", "cells", "rowCount", "hdr", "hasHdr", "esc", body) as FlatEncodeBatchFn;
-    if (flatEncodeCache.size >= 64) flatEncodeCache.delete(flatEncodeCache.keys().next().value!);
+    if (flatEncodeCache.size >= 64) {flatEncodeCache.delete(flatEncodeCache.keys().next().value!);}
     flatEncodeCache.set(key, fn);
     return fn;
   } catch {
@@ -1387,13 +1453,13 @@ function getColEncodeBatchFn(
   delim: string,
   nl: string
 ): ColEncodeBatchFn | null {
-  if (workerJitDisabled || colsCount > 64) return null;
+  if (workerJitDisabled || colsCount > 64) {return null;}
   const key = `${colsCount}|${tags}|${delim.length}:${delim}${nl}`;
   const cached = colEncodeCache.get(key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {return cached;}
   try {
-    const decls: string[] = [];
-    for (let i = 0; i < colsCount; i++) decls.push(`c${i}=cols[${i}]`);
+    const decls: Array<string> = [];
+    for (let i = 0; i < colsCount; i++) {decls.push(`c${i}=cols[${i}]`);}
     const { vars, guards, fast, slow } = buildBatchRowParts(tags, delim, colsCount, (i) => `c${i}[r]`);
     const rowExpr = guards.length
       ? `(${guards.join("&&")})?\`${fast}\`:\`${slow}\``
@@ -1408,7 +1474,7 @@ function getColEncodeBatchFn(
       `buf.length=n;out+=prefix+buf.join(nlStr);` +
       `}return out;`;
     const fn = new Function("cols", "rowCount", "hdr", "hasHdr", "esc", body) as ColEncodeBatchFn;
-    if (colEncodeCache.size >= 64) colEncodeCache.delete(colEncodeCache.keys().next().value!);
+    if (colEncodeCache.size >= 64) {colEncodeCache.delete(colEncodeCache.keys().next().value!);}
     colEncodeCache.set(key, fn);
     return fn;
   } catch {
@@ -1420,7 +1486,7 @@ function getColEncodeBatchFn(
 function handleEncode(msg: Extract<ClientToWorkerMessage, EncodePayload>): void {
   const { id } = msg;
   try {
-    if (cancelledIds.delete(id)) return;
+    if (cancelledIds.delete(id)) {return;}
     let cfg = msg.configId !== undefined ? encodeConfigs.get(msg.configId) : undefined;
     if (!cfg || msg.options !== undefined) {
       const options = msg.options!;
@@ -1445,7 +1511,7 @@ function handleEncode(msg: Extract<ClientToWorkerMessage, EncodePayload>): void 
       }
       cfg = { resolved, keys, colMap, stride, tags, hdr, hasHdr };
       if (msg.configId !== undefined) {
-        if (encodeConfigs.size >= 32) encodeConfigs.delete(encodeConfigs.keys().next().value!);
+        if (encodeConfigs.size >= 32) {encodeConfigs.delete(encodeConfigs.keys().next().value!);}
         encodeConfigs.set(msg.configId, cfg);
       }
     }
@@ -1459,7 +1525,7 @@ function handleEncode(msg: Extract<ClientToWorkerMessage, EncodePayload>): void 
         const vector = vectors[cfg.colMap?.[c] ?? c];
         const tag = tags[c]!;
         const next = vector instanceof Float64Array ? "f" : tag === "f" ? "x" : tag;
-        if (next !== tag) tags = tags.slice(0, c) + next + tags.slice(c + 1);
+        if (next !== tag) {tags = tags.slice(0, c) + next + tags.slice(c + 1);}
       }
       if (tags !== cfg.tags) {
         cfg.tags = tags;
@@ -1490,10 +1556,10 @@ function handleEncode(msg: Extract<ClientToWorkerMessage, EncodePayload>): void 
       } else {
         // Fallback when JIT is disabled by CSP: reconstruct columns for core encoder.
         const cols = colMap.map((cm) => {
-          if (cm >= 0) return msg.numCols[cm]!;
+          if (cm >= 0) {return msg.numCols[cm]!;}
           const off = -1 - cm;
           const arr = new Array<unknown>(msg.rowCount);
-          for (let r = 0, si = off; r < msg.rowCount; r++, si += stride) arr[r] = msg.cells[si];
+          for (let r = 0, si = off; r < msg.rowCount; r++, si += stride) {arr[r] = msg.cells[si];}
           return arr;
         });
         text = createColumnarEncodeSession(cols, keys ?? [], msg.rowCount, resolved, DEFAULT_SERIALIZE)
@@ -1555,14 +1621,14 @@ function handleEncode(msg: Extract<ClientToWorkerMessage, EncodePayload>): void 
       const buffer = utf8Encoder.encode(csv).buffer;
       workerScope.postMessage({ type: "encode-result", id, buffer }, [buffer]);
     }
-  } catch (err) {
-    postError(id, err);
+  } catch (error) {
+    postError(id, error);
   }
 }
 
 workerScope.onmessage = (event: MessageEvent<ClientToWorkerMessage>) => {
   const msg = event.data;
-  if (!msg) return;
+  if (!msg) {return;}
 
   if (msg.type === "cancel") {
     cancelledIds.add(msg.id);

@@ -8,7 +8,24 @@ import {
   stringify,
   terminateWorker,
 } from "../src/client";
-import * as CSV from "../src/index";
+import {
+  bytes as coreBytes,
+  parse as coreParse,
+  stream as coreStream,
+  stringify as coreStringify,
+} from "../src/index";
+
+const CSV = { bytes: coreBytes, parse: coreParse, stream: coreStream, stringify: coreStringify };
+
+interface ClientModule {
+  BooleanColumn: typeof BooleanColumn;
+  bytes: typeof encodeBytes;
+  parse: typeof parse;
+  stream: typeof stream;
+  StringColumn: typeof StringColumn;
+  stringify: typeof stringify;
+  terminateWorker: typeof terminateWorker;
+}
 
 const WORKER_URL = new URL("../src/client/worker.ts", import.meta.url);
 
@@ -38,7 +55,7 @@ function unpackColumn(col: unknown): unknown {
 }
 
 function unpackColumns(cols: unknown): unknown {
-  if (Array.isArray(cols)) return cols.map(unpackColumn);
+  if (Array.isArray(cols)) {return cols.map(unpackColumn);}
   if (cols && typeof cols === "object") {
     return Object.fromEntries(
       Object.entries(cols as Record<string, unknown>).map(([k, v]) => [k, unpackColumn(v)])
@@ -94,7 +111,7 @@ describe("client parse & stream inputs", () => {
   });
 
   test("keeps explicit stream headers fixed across bundled worker batches", async () => {
-    const client: typeof import("../src/client") = await import(new URL("../dist/client.mjs", import.meta.url).href);
+    const client: ClientModule = await import(new URL("../dist/client.mjs", import.meta.url).href);
     const header = ["id", "text"];
     const bytes = new TextEncoder().encode(("1," + "x".repeat(400) + "\n").repeat(8192));
     const options = { header, cast: false };
@@ -103,7 +120,7 @@ describe("client parse & stream inputs", () => {
     let last: unknown;
     try {
       await client.stream.parse(new Blob([bytes]), options, row => {
-        if (count++ === 0) header[0] = "changed";
+        if (count++ === 0) {header[0] = "changed";}
         last = row;
       });
       expect(count).toBe(8192);
@@ -120,14 +137,14 @@ describe("client parse & stream inputs", () => {
     const file = new File([bytes], "sample.csv", { type: "text/csv" });
 
     for (const input of [SAMPLE_CSV, bytes, blob, file]) {
-      const iterRows: unknown[] = [];
+      const iterRows: Array<unknown> = [];
       for await (const row of stream.parse(input, { header: true, worker: false })) {
         iterRows.push(row);
       }
       expect(iterRows).toEqual(expected);
 
-      const cbRows: unknown[] = [];
-      const cbIndices: number[] = [];
+      const cbRows: Array<unknown> = [];
+      const cbIndices: Array<number> = [];
       await stream.parse(input, { header: true, worker: false }, (row, idx) => {
         cbRows.push(row);
         cbIndices.push(idx);
@@ -137,7 +154,7 @@ describe("client parse & stream inputs", () => {
     }
 
     // Callback-only overload (no options)
-    const noOptsRows: unknown[] = [];
+    const noOptsRows: Array<unknown> = [];
     await stream.parse(SAMPLE_CSV, (row) => {
       noOptsRows.push(row);
     });
@@ -304,7 +321,7 @@ describe("worker streaming, lifecycle, and AbortSignal", () => {
     const csv = generateLargeCSV(250_000); // ~5,000+ rows (> 2 batches of 2000)
     const expected = CSV.parse(csv, { header: true });
 
-    const streamed: unknown[] = [];
+    const streamed: Array<unknown> = [];
     for await (const row of stream.parse(csv, {
       header: true,
       worker: true,
@@ -314,17 +331,17 @@ describe("worker streaming, lifecycle, and AbortSignal", () => {
     }
     expect(streamed.length).toBe(expected.length);
     expect(streamed[0]).toEqual(expected[0]);
-    expect(streamed[streamed.length - 1]).toEqual(expected[expected.length - 1]);
+    expect(streamed.at(-1)).toEqual(expected.at(-1));
 
     // Early break
-    const partial: unknown[] = [];
+    const partial: Array<unknown> = [];
     for await (const row of stream.parse(csv, {
       header: true,
       worker: true,
       workerUrl: WORKER_URL,
     })) {
       partial.push(row);
-      if (partial.length === 5) break;
+      if (partial.length === 5) {break;}
     }
     expect(partial.length).toBe(5);
     expect(partial).toEqual(expected.slice(0, 5));
@@ -442,7 +459,7 @@ describe("multi-worker File.slice() pool", () => {
     targetBytes: number,
     options: { quoted?: boolean; multiline?: boolean; mixedScoreAtEnd?: boolean } = {}
   ): string {
-    const lines: string[] = ["id,name,score,active,notes"];
+    const lines: Array<string> = ["id,name,score,active,notes"];
     let bytes = lines[0]!.length + 1;
     let i = 0;
     while (bytes < targetBytes) {
@@ -483,7 +500,7 @@ describe("multi-worker File.slice() pool", () => {
     expect(parsedFile[Math.floor(expected.length / 2)]).toEqual(
       expected[Math.floor(expected.length / 2)]
     );
-    expect(parsedFile[expected.length - 1]).toEqual(expected[expected.length - 1]);
+    expect(parsedFile[expected.length - 1]).toEqual(expected.at(-1));
 
     // Parallel Uint8Array parse (cast: false) — caller buffer must stay intact
     const expectedRaw = CSV.parse<Record<string, unknown>>(bytes, { header: true, cast: false });
@@ -495,11 +512,11 @@ describe("multi-worker File.slice() pool", () => {
     });
     expect(parsedU8.length).toBe(expectedRaw.length);
     expect(parsedU8[0]).toEqual(expectedRaw[0]);
-    expect(parsedU8[expectedRaw.length - 1]).toEqual(expectedRaw[expectedRaw.length - 1]);
+    expect(parsedU8[expectedRaw.length - 1]).toEqual(expectedRaw.at(-1));
     expect(bytes.byteLength).toBeGreaterThan(3 * 1024 * 1024);
 
     // Parallel ordered stream.parse() on File
-    const streamed: Record<string, unknown>[] = [];
+    const streamed: Array<Record<string, unknown>> = [];
     for await (const row of stream.parse<Record<string, unknown>>(file, {
       header: true,
       cast: true,
@@ -513,7 +530,7 @@ describe("multi-worker File.slice() pool", () => {
     for (let i = 0; i < expected.length; i += 997) {
       expect(streamed[i]).toEqual(expected[i]);
     }
-    expect(streamed[expected.length - 1]).toEqual(expected[expected.length - 1]);
+    expect(streamed[expected.length - 1]).toEqual(expected.at(-1));
   });
 
   test("multiline quoted fields straddling slice boundaries fall back seamlessly with exact parity", async () => {
@@ -532,9 +549,9 @@ describe("multi-worker File.slice() pool", () => {
     for (let i = 0; i < expected.length; i += 503) {
       expect(parsed[i]).toEqual(expected[i]);
     }
-    expect(parsed[expected.length - 1]).toEqual(expected[expected.length - 1]);
+    expect(parsed[expected.length - 1]).toEqual(expected.at(-1));
 
-    const streamed: Record<string, unknown>[] = [];
+    const streamed: Array<Record<string, unknown>> = [];
     for await (const row of stream.parse<Record<string, unknown>>(blob, {
       header: true,
       cast: true,
@@ -547,7 +564,7 @@ describe("multi-worker File.slice() pool", () => {
     for (let i = 0; i < expected.length; i += 503) {
       expect(streamed[i]).toEqual(expected[i]);
     }
-    expect(streamed[expected.length - 1]).toEqual(expected[expected.length - 1]);
+    expect(streamed[expected.length - 1]).toEqual(expected.at(-1));
   });
 
   test("layout: 'columns' merges Float64Array and mixed-type promotion across slices accurately", async () => {
@@ -562,7 +579,7 @@ describe("multi-worker File.slice() pool", () => {
       header: true,
       cast: true,
       layout: "columns",
-    }) as Record<string, Float64Array | unknown[]>;
+    }) as Record<string, Float64Array | Array<unknown>>;
 
     const actual = (await parse(blob, {
       header: true,
@@ -570,7 +587,7 @@ describe("multi-worker File.slice() pool", () => {
       layout: "columns",
       worker: "auto",
       workerUrl: WORKER_URL,
-    })) as unknown as Record<string, Float64Array | StringColumn | BooleanColumn | unknown[]>;
+    })) as unknown as Record<string, Float64Array | StringColumn | BooleanColumn | Array<unknown>>;
 
     // `id` is pure numeric across all slices -> stays Float64Array
     expect(actual.id).toBeInstanceOf(Float64Array);
@@ -584,9 +601,9 @@ describe("multi-worker File.slice() pool", () => {
     expect(actual.score).toBeInstanceOf(StringColumn);
     const actualScore = actual.score as StringColumn;
     expect(actualScore.length).toBe(expected.score!.length);
-    expect(actualScore.get(0)).toBe((expected.score as string[])[0]);
+    expect(actualScore.get(0)).toBe((expected.score as Array<string>)[0]);
     expect(actualScore.get(actualScore.length - 1)).toBe(
-      (expected.score as string[])[expected.score!.length - 1]
+      (expected.score as Array<string>)[expected.score!.length - 1]
     );
 
     // Column projection with layout: "columns"
@@ -595,7 +612,7 @@ describe("multi-worker File.slice() pool", () => {
       cast: true,
       layout: "columns",
       columns: ["id", "notes"],
-    }) as Record<string, Float64Array | unknown[]>;
+    }) as Record<string, Float64Array | Array<unknown>>;
     const actualProj = (await parse(blob, {
       header: true,
       cast: true,
@@ -603,13 +620,13 @@ describe("multi-worker File.slice() pool", () => {
       columns: ["id", "notes"],
       worker: "auto",
       workerUrl: WORKER_URL,
-    })) as unknown as Record<string, Float64Array | StringColumn | BooleanColumn | unknown[]>;
+    })) as unknown as Record<string, Float64Array | StringColumn | BooleanColumn | Array<unknown>>;
     expect(Object.keys(actualProj)).toEqual(["id", "notes"]);
     expect(actualProj.id).toBeInstanceOf(Float64Array);
     expect(actualProj.id!.length).toBe(expectedProj.id!.length);
     expect(actualProj.notes).toBeInstanceOf(StringColumn);
     expect((actualProj.notes as StringColumn).get(actualProj.notes!.length - 1)).toBe(
-      (expectedProj.notes as string[])[expectedProj.notes!.length - 1]
+      (expectedProj.notes as Array<string>)[expectedProj.notes!.length - 1]
     );
   });
 
@@ -686,10 +703,10 @@ describe("client worker transport regressions", () => {
     const record = "one,two,three,4,5,6,seven,eight,nine,10";
     const file = new Blob([(record + "\n").repeat(count)]);
     let received = 0;
-    for await (const row of stream.parse<string[]>(file, { ...worker, header: false, cast: false, idleTimeoutMs: 0 })) {
+    for await (const row of stream.parse<Array<string>>(file, { ...worker, header: false, cast: false, idleTimeoutMs: 0 })) {
       received++;
-      if (received === 1) await Bun.sleep(120);
-      if (received === count) expect(row.join(",")).toBe(record);
+      if (received === 1) {await Bun.sleep(120);}
+      if (received === count) {expect(row.join(",")).toBe(record);}
     }
     expect(received).toBe(count);
   });
@@ -699,7 +716,7 @@ describe("client worker transport regressions", () => {
     const signal = new AbortController();
     let received = 0;
     await expect(stream.parse(file, { ...worker, signal: signal.signal }, () => {
-      if (++received === 3) signal.abort();
+      if (++received === 3) {signal.abort();}
     })).rejects.toMatchObject({ name: "AbortError" });
     expect(received).toBe(3);
 
@@ -716,7 +733,7 @@ describe("client worker transport regressions", () => {
     const failure = new Error("consumer stopped");
     received = 0;
     await expect(stream.parse(file, { workerUrl: WORKER_URL }, () => {
-      if (++received === 3) throw failure;
+      if (++received === 3) {throw failure;}
     })).rejects.toBe(failure);
     expect(received).toBe(3);
     expect(await parse(SAMPLE_TSV, worker)).toEqual(CSV.parse(SAMPLE_TSV));
@@ -739,7 +756,7 @@ describe("client worker transport regressions", () => {
     const padding = "é".repeat(270);
     const rows = ["__proto__,label,text,mixed,numeric"];
     for (let i = 0; i < 12_000; i++) {
-      const label = i < 6_000 ? "repeat" : "label-" + i;
+      const label = i < 6000 ? "repeat" : "label-" + i;
       const mixed = ["0", "-0", "one", "true"][i % 4];
       rows.push(`${i},${label},${padding}\0🌲${i},${mixed},${i % 2 ? "-0" : "0"}`);
     }
@@ -763,7 +780,7 @@ describe("client worker transport regressions", () => {
     expect<unknown>(unpackColumns(await parse(file, { ...worker, ...columns }))).toEqual(
       CSV.parse(bytes, columns)
     );
-    const streamed: unknown[] = [];
+    const streamed: Array<unknown> = [];
     await stream.parse(file, { ...worker, ...core }, row => streamed.push(row));
     expect(streamed).toEqual(expected);
   });
@@ -772,21 +789,21 @@ describe("client worker transport regressions", () => {
     const bytes = new TextEncoder().encode("id,value\n" + "1,façade,\uFEFFvalue\n".repeat(300));
     const expected = CSV.parse(bytes, { cast: false });
     for (const options of [{ worker: false } as const, worker]) {
-      const received: unknown[] = [];
+      const received: Array<unknown> = [];
       await stream.parse(new Blob([bytes]), { ...options, cast: false }, row => received.push(row));
       expect(received).toEqual(expected);
-      const iterated: unknown[] = [];
-      for await (const row of stream.parse(bytes, { ...options, cast: false })) iterated.push(row);
+      const iterated: Array<unknown> = [];
+      for await (const row of stream.parse(bytes, { ...options, cast: false })) {iterated.push(row);}
       expect(iterated).toEqual(expected);
     }
   });
 
   test("custom byte separators retain field BOM and skip semantics across streamed chunks", async () => {
-    const input = new TextEncoder().encode("ignore||a@@b||" + '1@@"\uFEFFé||note"||'.repeat(8_000));
+    const input = new TextEncoder().encode("ignore||a@@b||" + '1@@"\uFEFFé||note"||'.repeat(8000));
     for (const options of [{ worker: false } as const, worker]) {
       const core = { header: true, cast: false, delimiter: "@@", newline: "||", skip: 1 } as const;
       const expected = CSV.parse(input, core);
-      const rows: unknown[] = [];
+      const rows: Array<unknown> = [];
       await stream.parse(new Blob([input]), { ...options, ...core }, (row) => rows.push(row));
       expect(rows).toEqual(expected);
     }
@@ -802,16 +819,16 @@ describe("client worker transport regressions", () => {
     expect<unknown>(unpackColumns(await parse(input, { ...columns, ...worker }))).toEqual(
       CSV.parse(bytes, columns)
     );
-    const rows: unknown[] = [];
+    const rows: Array<unknown> = [];
     await stream.parse(input, { ...core, ...worker }, row => rows.push(row));
     expect(rows).toEqual(expected);
   });
 
   test("singleton workers detect delimiters from the same bytes as CSV.parse", async () => {
-    const data = new TextEncoder().encode("é".repeat(5_000) + ";b\n" + "x;y\n".repeat(15_000));
+    const data = new TextEncoder().encode("é".repeat(5000) + ";b\n" + "x;y\n".repeat(15_000));
     const expected = CSV.parse(data, { header: true, cast: false });
     expect(await parse(data, { ...worker, header: true, cast: false })).toEqual(expected);
-    const rows: unknown[] = [];
+    const rows: Array<unknown> = [];
     await stream.parse(data, { ...worker, header: true, cast: false }, row => rows.push(row));
     expect(rows).toEqual(expected);
   });
@@ -926,7 +943,7 @@ describe("client stringify, bytes, stream.stringify, and stream.bytes", () => {
           worker: "auto",
           workerUrl: WORKER_URL,
         })
-      )) as Uint8Array<ArrayBuffer>[]
+      )) as Array<Uint8Array<ArrayBuffer>>
     );
     expect(await streamBlob.text()).toBe(expected);
   });
@@ -940,10 +957,10 @@ describe("client stringify, bytes, stream.stringify, and stream.bytes", () => {
     const expected = CSV.stringify(rows, { header: true, newline: "\n" });
 
     function* syncGen() {
-      for (const r of rows) yield r;
+      for (const r of rows) {yield r;}
     }
     async function* asyncGen() {
-      for (const r of rows) yield r;
+      for (const r of rows) {yield r;}
     }
 
     const syncMain = await stringify(syncGen(), { header: true, newline: "\n", worker: false });
@@ -1026,7 +1043,7 @@ describe("client stringify, bytes, stream.stringify, and stream.bytes", () => {
     await expect(stringify("not-an-array" as unknown as never)).rejects.toThrow(
       "Incompatible format!"
     );
-    await expect(encodeBytes({} as unknown as never)).rejects.toThrow("Incompatible format!");
+    await expect(encodeBytes({})).rejects.toThrow("Incompatible format!");
     await expect(encodeBytes({ a: 123 } as unknown as never)).rejects.toThrow("Incompatible format!");
   });
 
@@ -1122,7 +1139,7 @@ describe("client stringify, bytes, stream.stringify, and stream.bytes", () => {
           expect(ev.ratio).toBeUndefined();
         }
       }
-      const last = events[events.length - 1]!;
+      const last = events.at(-1)!;
       expect(last.completedRows).toBe(expectedRows);
       expect(last.encodedBytes).toBe(expectedBytes);
       if (expectTotal) {
@@ -1203,10 +1220,10 @@ describe("client stringify, bytes, stream.stringify, and stream.bytes", () => {
 
     // 4. Sync Iterable & AsyncIterable (totalRows & ratio must be undefined)
     function* syncIter() {
-      for (const r of bigRows.slice(0, 3200)) yield r;
+      for (const r of bigRows.slice(0, 3200)) {yield r;}
     }
     async function* asyncIter() {
-      for (const r of bigRows.slice(0, 3200)) yield r;
+      for (const r of bigRows.slice(0, 3200)) {yield r;}
     }
 
     const syncEvents: typeof smallEvents = [];
@@ -1231,7 +1248,7 @@ describe("client stringify, bytes, stream.stringify, and stream.bytes", () => {
 });
 
 test("the bundled row pool preserves strings, casts, and exceptional batches in file order", async () => {
-  const client: typeof import("../src/client") = await import(new URL("../dist/client.mjs", import.meta.url).href);
+  const client: ClientModule = await import(new URL("../dist/client.mjs", import.meta.url).href);
   const padding = "x".repeat(256);
   const lines = ["\uFEFFid,name,name,#40,active,text"];
   for (let i = 0; i < 13_000; i++) {
@@ -1264,8 +1281,8 @@ test("the bundled row pool preserves strings, casts, and exceptional batches in 
 
 describe("client worker encode byte parity", () => {
   async function expectWorkerBytes(
-    rows: readonly (readonly unknown[] | Record<string, unknown>)[],
-    header: string[]
+    rows: ReadonlyArray<ReadonlyArray<unknown> | Record<string, unknown>>,
+    header: Array<string>
   ) {
     const options = { header, delimiter: ";", newline: "\r\n" };
     const actual = await encodeBytes(rows, { ...options, worker: true, workerUrl: WORKER_URL });
@@ -1279,8 +1296,8 @@ describe("client worker encode byte parity", () => {
   }
 
   test("keeps array widths with a short explicit header and a late ragged row", async () => {
-    const rows: unknown[][] = Array.from({ length: 4300 }, (_, i) => [
-      [i, Infinity, -Infinity, NaN, -0][i % 5],
+    const rows: Array<Array<unknown>> = Array.from({ length: 4300 }, (_, i) => [
+      [i, Infinity, -Infinity, Number.NaN, -0][i % 5],
       `row ${i}; "note"\n`,
       i % 2 === 0,
     ]);
@@ -1361,7 +1378,7 @@ describe("client worker encode byte parity", () => {
     let pulledAfterPause = 0;
     async function* produce() {
       try {
-        for (let i = 0; i < 2000; i++) yield [i];
+        for (let i = 0; i < 2000; i++) {yield [i];}
         await resumed;
         for (let i = 0; i < 100; i++) {
           pulledAfterPause++;
@@ -1398,7 +1415,7 @@ describe("client worker encode byte parity", () => {
 
   test("keeps workers alive while an async producer pauses between batches", async () => {
     const rows = Array.from({ length: 2030 }, (_, i) => ({ value: i }));
-    const completed: number[] = [];
+    const completed: Array<number> = [];
     let resume!: () => void;
     const firstBatchComplete = new Promise<void>((resolve) => {
       resume = resolve;
@@ -1427,8 +1444,8 @@ describe("client worker encode byte parity", () => {
 
   test("auto workers encode projected object cells with the same bytes as CSV.stringify", async () => {
     const url = new URL("../dist/client.mjs", import.meta.url);
-    const client: typeof import("../src/client") = await import(url.href);
-    const mixed = [NaN, -0, null, undefined, true, 7n, Symbol("cell"), { toString: () => 'a;"b' }];
+    const client: ClientModule = await import(url.href);
+    const mixed = [Number.NaN, -0, null, undefined, true, 7n, Symbol("cell"), { toString: () => 'a;"b' }];
     const rows = Array.from({ length: 4300 }, (_, i) => ({
       "#40": i < 2000 ? i + 0.5 : mixed[i % mixed.length],
       ['a"\n\u2028']: i,
@@ -1449,8 +1466,8 @@ describe("client worker encode byte parity", () => {
 
   test("auto workers preserve rectangular and ragged array widths independently of header labels", async () => {
     const url = new URL("../dist/client.mjs", import.meta.url);
-    const client: typeof import("../src/client") = await import(url.href);
-    const rows: unknown[][] = Array.from({ length: 4300 }, (_, i) => [i, "value", i % 2 === 0]);
+    const client: ClientModule = await import(url.href);
+    const rows: Array<Array<unknown>> = Array.from({ length: 4300 }, (_, i) => [i, "value", i % 2 === 0]);
     rows[4200] = [];
     rows[4250] = [Symbol("extra"), "cells", { toString: () => "at" }, "end"];
     try {
@@ -1465,7 +1482,7 @@ describe("client worker encode byte parity", () => {
 
   test("auto workers preserve selected property reads and coercion order", async () => {
     const url = new URL("../dist/client.mjs", import.meta.url);
-    const client: typeof import("../src/client") = await import(url.href);
+    const client: ClientModule = await import(url.href);
     const options = { header: ["a", "b"] };
     const makeRows = (length: number) => Array.from({ length }, () => {
       let reads = 0;
@@ -1492,7 +1509,7 @@ describe("client worker encode byte parity", () => {
 
   test("encodes named columns in the built client with its bundled worker", async () => {
     const url = new URL("../dist/client.mjs", import.meta.url);
-    const client: typeof import("../src/client") = await import(url.href);
+    const client: ClientModule = await import(url.href);
     const rowCount = 4300;
     const backing = Float64Array.from({ length: rowCount + 2 }, (_, i) => i - 0.5);
     const numbers = backing.subarray(1, -1);
@@ -1555,9 +1572,9 @@ describe("bundled worker fast-path parity regressions", () => {
 
   test("bundled SpanBatch streaming preserves nums, booleans, UTF-8, long cells, __proto__, and earlyLaunch fallbacks", async () => {
     const url = new URL("../dist/client.mjs", import.meta.url);
-    const client: typeof import("../src/client") = await import(url.href);
+    const client: ClientModule = await import(url.href);
     const hdr = "id,flag,float17,city,__proto__,note";
-    const lines: string[] = [hdr];
+    const lines: Array<string> = [hdr];
     for (let i = 0; i < 60_000; i++) {
       const flag = i % 2 === 0 ? "true" : "false";
       const f17 = i % 3 === 0 ? "38.7040221234567891" : "-74.9336899876543219";
@@ -1572,20 +1589,20 @@ describe("bundled worker fast-path parity regressions", () => {
 
     try {
       // earlyLaunch (explicit delimiter) callback
-      const cbRows: unknown[] = [];
+      const cbRows: Array<unknown> = [];
       await client.stream.parse(blob, { header: true, cast: true, delimiter: "," }, (r) => cbRows.push(r));
       expect(cbRows).toEqual(expected);
 
       // preload (autodetect delimiter) async iterator
-      const iterRows: unknown[] = [];
-      for await (const r of client.stream.parse(blob, { header: true, cast: true })) iterRows.push(r);
+      const iterRows: Array<unknown> = [];
+      for await (const r of client.stream.parse(blob, { header: true, cast: true })) {iterRows.push(r);}
       expect(iterRows).toEqual(expected);
 
       // Explicit \r newline skips earlyLaunch cleanly and matches CSV.parse
       const crText = "a,b\r" + "1,x\r".repeat(800_000);
       const crBlob = new Blob([crText], { type: "text/csv" });
       expect(crBlob.size).toBeGreaterThanOrEqual(3 * 1024 * 1024);
-      const crRows: unknown[] = [];
+      const crRows: Array<unknown> = [];
       await client.stream.parse(crBlob, { header: true, delimiter: ",", newline: "\r" }, (r) => crRows.push(r));
       expect(crRows).toEqual(CSV.parse(crText, { header: true, newline: "\r" }));
 
@@ -1595,7 +1612,7 @@ describe("bundled worker fast-path parity regressions", () => {
       const raggedText = `a,b,c\n${headChunk}9,8\n${tailChunk}`;
       const raggedBlob = new Blob([raggedText], { type: "text/csv" });
       expect(raggedBlob.size).toBeGreaterThanOrEqual(3 * 1024 * 1024);
-      const raggedOut: unknown[] = [];
+      const raggedOut: Array<unknown> = [];
       await client.stream.parse(raggedBlob, { header: true, delimiter: "," }, (r) => raggedOut.push(r));
       expect(raggedOut).toEqual(CSV.parse(raggedText, { header: true }));
 
@@ -1603,7 +1620,7 @@ describe("bundled worker fast-path parity regressions", () => {
       const controller = new AbortController();
       await expect(
         client.stream.parse(blob, { header: true, delimiter: ",", signal: controller.signal }, (_r, idx) => {
-          if (idx === 10) controller.abort(new Error("stop early"));
+          if (idx === 10) {controller.abort(new Error("stop early"));}
         })
       ).rejects.toThrow("stop early");
     } finally {
@@ -1613,7 +1630,7 @@ describe("bundled worker fast-path parity regressions", () => {
 
   test("worker TSV batches resume at a split CRLF and replay a partial quoted record once", async () => {
     const url = new URL("../dist/client.mjs", import.meta.url);
-    const client: typeof import("../src/client") = await import(url.href);
+    const client: ClientModule = await import(url.href);
     const options = { header: false, cast: true, delimiter: "\t", newline: "\r\n", worker: true } as const;
     const block = 256 * 1024;
     const line = `7\tfalse\t"東京"\t${"v".repeat(1024)}\r\n`;
@@ -1625,7 +1642,7 @@ describe("bundled worker fast-path parity regressions", () => {
     const second = "3\ttrue\tx\tcomplete\r\n" + prefix + "q".repeat(block - prefix.length - 12) + '\nend"\r\n';
     const text = pad + second + line.repeat(3200) + "8\tlast";
     const expected = CSV.parse(text, options);
-    const rows: unknown[] = [];
+    const rows: Array<unknown> = [];
     try {
       await client.stream.parse(new Blob([text]), options, (row, index) => {
         expect(index).toBe(rows.length);
@@ -1639,7 +1656,7 @@ describe("bundled worker fast-path parity regressions", () => {
 
   test("bundled encode configId cache handles late non-numeric demotion and sequential option switches", async () => {
     const url = new URL("../dist/client.mjs", import.meta.url);
-    const client: typeof import("../src/client") = await import(url.href);
+    const client: ClientModule = await import(url.href);
     const rows = Array.from({ length: 7500 }, (_, i) => ({
       id: i,
       // Passes all 9 initial descriptor probes (0..3, 17, 200, 0.25N, 0.5N, 0.75N, N-1), demotes mid-stream at 4100
@@ -1668,7 +1685,7 @@ describe("bundled worker fast-path parity regressions", () => {
 
   test("inline >=1.5MB splitting and heterogeneous SpanBatch UTF-8/mask transitions preserve parity", async () => {
     const url = new URL("../dist/client.mjs", import.meta.url);
-    const client: typeof import("../src/client") = await import(url.href);
+    const client: ClientModule = await import(url.href);
 
     // 1. >=1.5MB quoted + multiline quoted field crossing midpoint cut (tests fallback + clean split)
     const rowNormal = '1,"alpha","beta",3.5\n';
@@ -1696,14 +1713,14 @@ describe("bundled worker fast-path parity regressions", () => {
     );
 
     // 2. Heterogeneous >=3MB SpanBatch: early plain ASCII chunk -> mid chunk with nums/bools/2-4byte UTF-8 + bad bytes -> late ASCII chunk
-    const chunks: Uint8Array[] = [new TextEncoder().encode("id,flag,label,note\n")];
+    const chunks: Array<Uint8Array> = [new TextEncoder().encode("id,flag,label,note\n")];
     const plainRow = new TextEncoder().encode("plain,text,austin,ok\n");
-    for (let i = 0; i < 45_000; i++) chunks.push(plainRow); // fills slice 0 & first 256KB chunk with zero masks
+    for (let i = 0; i < 45_000; i++) {chunks.push(plainRow);} // fills slice 0 & first 256KB chunk with zero masks
     const mixedLeft = new TextEncoder().encode('42,true,"Orăștie 日本 🚀","ok""q"\n43,false,');
     const mixedBad = new Uint8Array([0xff, 0xc0, 0xaf, 0xed, 0xa0, 0x80]); // invalid, overlong, UTF-16 surrogate
     const mixedRight = new TextEncoder().encode(",done\n");
-    for (let i = 0; i < 15_000; i++) chunks.push(mixedLeft, mixedBad, mixedRight);
-    for (let i = 0; i < 65_000; i++) chunks.push(plainRow);
+    for (let i = 0; i < 15_000; i++) {chunks.push(mixedLeft, mixedBad, mixedRight);}
+    for (let i = 0; i < 65_000; i++) {chunks.push(plainRow);}
     const totalLen = chunks.reduce((s, c) => s + c.length, 0);
     const merged = new Uint8Array(totalLen);
     let pos = 0;
@@ -1714,15 +1731,50 @@ describe("bundled worker fast-path parity regressions", () => {
     expect(merged.byteLength).toBeGreaterThanOrEqual(3 * 1024 * 1024);
     const expectedStream = CSV.parse(merged, { header: true, cast: true });
     try {
-      const gotCb: unknown[] = [];
+      const gotCb: Array<unknown> = [];
       await client.stream.parse(new Blob([merged]), { header: true, cast: true, delimiter: "," }, r => gotCb.push(r));
       expect(gotCb).toEqual(expectedStream);
 
-      const gotIter: unknown[] = [];
+      const gotIter: Array<unknown> = [];
       for await (const r of client.stream.parse(new Blob([merged]), { header: true, cast: true, delimiter: "," })) {
         gotIter.push(r);
       }
       expect(gotIter).toEqual(expectedStream);
+    } finally {
+      client.terminateWorker();
+    }
+  });
+
+  test("parallel multiline CRLF quoted CSV with BOM and pure-numeric SpanBatch match CSV.parse", async () => {
+    const url = new URL("../dist/client.mjs", import.meta.url);
+    const client: ClientModule = await import(url.href);
+    try {
+      // 1. >=3.5 MB BOM + CRLF + multiline quoted fields + escaped quotes (exercises findBoundaryCut)
+      const bom = "\ufeff";
+      const header = "id,company,address,notes,seats\r\n";
+      const row =
+        'C-1,"Foundry Supply","3572 Harbor Ave, Suite 299\r\nReceiving Desk\r\nBoston, US",' +
+        '"Line one.\r\nCustomer said, ""Confirm paperwork.""\r\nLine three.",218\r\n';
+      const multilineCsv = bom + header + row.repeat(Math.ceil((3.6 * 1024 * 1024) / row.length));
+      const multilineBytes = new TextEncoder().encode(multilineCsv);
+      const multilineBlob = new Blob([multilineBytes], { type: "text/csv" });
+
+      expect(await client.parse(multilineBlob, { header: true, cast: false, delimiter: "," })).toEqual(
+        CSV.parse(multilineBytes, { header: true, cast: false, delimiter: "," })
+      );
+      expect(await client.parse(multilineBlob, { header: true, cast: true, delimiter: "," })).toEqual(
+        CSV.parse(multilineBytes, { header: true, cast: true, delimiter: "," })
+      );
+
+      // 2. >=3.2 MB pure-numeric CSV (exercises lazy chunkStr / empty text SpanBatch)
+      const numRow = "101,0.91780086,-0.79803491,102.07,2.7e-7,201\n";
+      const numCsv = "a,b,c,d,e,f\n" + numRow.repeat(Math.ceil((3.2 * 1024 * 1024) / numRow.length));
+      const numBytes = new TextEncoder().encode(numCsv);
+      const numBlob = new Blob([numBytes], { type: "text/csv" });
+
+      expect(await client.parse(numBlob, { header: true, cast: true, delimiter: "," })).toEqual(
+        CSV.parse(numBytes, { header: true, cast: true, delimiter: "," })
+      );
     } finally {
       client.terminateWorker();
     }
