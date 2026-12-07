@@ -16,12 +16,26 @@ use super::{
 use crate::core::detect::{detect_delimiter, detect_newline, is_blank_ws};
 use crate::core::scanner::ScanConfig;
 use crate::core::skip::skip_rows;
-use crate::py_util::{new_compact_ascii_str, new_field_str, py_from_owned_ptr};
+use crate::py_util::{new_compact_ascii_str, new_field_str, new_py_str, py_from_owned_ptr};
+use crate::py_writer::dict::dense;
 
+unsafe extern "C" {
+    fn _PyDict_SetItem_KnownHash(
+        dict: *mut ffi::PyObject,
+        key: *mut ffi::PyObject,
+        value: *mut ffi::PyObject,
+        hash: ffi::Py_hash_t,
+    ) -> std::ffi::c_int;
+}
+
+const FIRST_BLOCK_SIZE: usize = 128 * 1024;
 const PRODUCER_BLOCK_SIZE: usize = 512 * 1024;
+const PARALLEL_BLOCK_SIZE: usize = 256 * 1024;
 const STREAM_DETECT_MIN_BYTES: usize = 4096;
 const CHANNEL_CAPACITY: usize = 3;
-const CACHE_SLOTS: usize = 4096;
+const INITIAL_CACHE_SLOTS: usize = 64;
+const CACHE_SLOTS: usize = 8192;
+const CACHE_PROBE_EARLY_ROWS: u16 = 256;
 const CACHE_PROBE_ROWS: u16 = 1024;
 
 #[derive(Default)]
@@ -33,13 +47,14 @@ struct CacheSlot {
 }
 
 /// Insert-only, 2-way cache-line-aligned flat-arena per-column string cache.
-/// Never overwrites or frees on miss (zero miss churn), and drops its table after
-/// `CACHE_PROBE_ROWS` if the column's hit rate is below ~9%.
+/// Starts tiny (64 slots = 1 KB) to stay L1d-resident on low-cardinality columns,
+/// grows up to 4096 slots if needed, and drops early if hit rate is too low.
 struct ArenaStringCache {
     slots: Vec<CacheSlot>,
     arena: Vec<u8>,
     seen: u16,
     hits: u16,
+    occupied: u16,
     disabled: bool,
 }
 
@@ -50,6 +65,7 @@ impl ArenaStringCache {
             arena: Vec::new(),
             seen: 0,
             hits: 0,
+            occupied: 0,
             disabled: false,
         }
     }
@@ -68,9 +84,69 @@ impl ArenaStringCache {
             let tail = unsafe { ptr.add(len - 4).cast::<u32>().read_unaligned() } as u64;
             h ^= head ^ (tail << 32);
         } else {
-            h ^= unsafe { (*ptr as u64) | ((*ptr.add(len - 1) as u64) << 8) };
+            h ^= unsafe {
+                (*ptr as u64)
+                    | ((*ptr.add(len >> 1) as u64) << 8)
+                    | ((*ptr.add(len - 1) as u64) << 16)
+            };
         }
         h.wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    }
+
+    #[inline(always)]
+    unsafe fn bytes_eq(a: *const u8, b: *const u8, len: usize) -> bool {
+        if len >= 8 {
+            if len <= 16 {
+                let ha = unsafe { a.cast::<u64>().read_unaligned() };
+                let hb = unsafe { b.cast::<u64>().read_unaligned() };
+                let ta = unsafe { a.add(len - 8).cast::<u64>().read_unaligned() };
+                let tb = unsafe { b.add(len - 8).cast::<u64>().read_unaligned() };
+                return ha == hb && ta == tb;
+            }
+            return unsafe {
+                std::slice::from_raw_parts(a, len) == std::slice::from_raw_parts(b, len)
+            };
+        }
+        if len >= 4 {
+            let ha = unsafe { a.cast::<u32>().read_unaligned() };
+            let hb = unsafe { b.cast::<u32>().read_unaligned() };
+            let ta = unsafe { a.add(len - 4).cast::<u32>().read_unaligned() };
+            let tb = unsafe { b.add(len - 4).cast::<u32>().read_unaligned() };
+            return ha == hb && ta == tb;
+        }
+        // `ArenaStringCache` only caches `len >= 2`.
+        let ha = unsafe { a.cast::<u16>().read_unaligned() };
+        let hb = unsafe { b.cast::<u16>().read_unaligned() };
+        let ta = unsafe { *a.add(len - 1) };
+        let tb = unsafe { *b.add(len - 1) };
+        ha == hb && ta == tb
+    }
+
+    #[cold]
+    fn grow_slots(&mut self) {
+        let new_cap = match self.slots.len() {
+            64 => 512,
+            512 => 8192,
+            _ => return,
+        };
+        let mut new_slots = Vec::new();
+        new_slots.resize_with(new_cap, CacheSlot::default);
+        let mask = new_cap - 2;
+        for slot in self.slots.drain(..) {
+            if slot.value.is_some() {
+                let off = slot.off as usize;
+                let len = slot.len as usize;
+                let hash = Self::hash_key(&self.arena[off..off + len]);
+                let base = ((hash >> 51) as usize) & mask;
+                for idx in [base, base + 1] {
+                    if new_slots[idx].value.is_none() {
+                        new_slots[idx] = slot;
+                        break;
+                    }
+                }
+            }
+        }
+        self.slots = new_slots;
     }
 
     /// Returns `(ptr, owned, just_disabled)`.
@@ -90,13 +166,15 @@ impl ArenaStringCache {
             return Ok((ptr, true, self.disabled));
         }
         if self.slots.is_empty() {
-            self.slots.resize_with(CACHE_SLOTS, CacheSlot::default);
-            self.arena.reserve(16_384);
+            self.slots
+                .resize_with(INITIAL_CACHE_SLOTS, CacheSlot::default);
+            self.arena.reserve(1024);
         }
         // 2-way probe within the same 32-byte half-cache-line (2 x 16B slots).
         let hash = Self::hash_key(bytes);
-        let base = ((hash >> 52) as usize) & (CACHE_SLOTS - 2);
-        let tag = (hash >> 36) as u16;
+        let mask = self.slots.len() - 2;
+        let base = ((hash >> 51) as usize) & mask;
+        let tag = (hash >> 35) as u16;
         let len16 = len as u16;
         let mut empty_idx: Option<usize> = None;
         for idx in [base, base + 1] {
@@ -104,7 +182,8 @@ impl ArenaStringCache {
             if let Some(ref cached) = slot.value {
                 if slot.len == len16 && slot.tag == tag {
                     let off = slot.off as usize;
-                    if unsafe { self.arena.get_unchecked(off..off + len) } == bytes {
+                    if unsafe { Self::bytes_eq(self.arena.as_ptr().add(off), bytes.as_ptr(), len) }
+                    {
                         if self.seen < CACHE_PROBE_ROWS {
                             self.seen += 1;
                             self.hits += 1;
@@ -124,7 +203,9 @@ impl ArenaStringCache {
         };
         if self.seen < CACHE_PROBE_ROWS {
             self.seen += 1;
-            if self.seen == CACHE_PROBE_ROWS && self.hits < 96 {
+            if (self.seen == CACHE_PROBE_EARLY_ROWS && self.hits < 12)
+                || (self.seen == CACHE_PROBE_ROWS && self.hits < 96)
+            {
                 self.disabled = true;
                 self.slots = Vec::new();
                 self.arena = Vec::new();
@@ -140,6 +221,26 @@ impl ArenaStringCache {
             slot.tag = tag;
             self.arena.extend_from_slice(bytes);
             slot.value = Some(unsafe { py_from_borrowed_ptr(py, value) });
+            self.occupied += 1;
+            if usize::from(self.occupied) * 2 > self.slots.len() && self.slots.len() < CACHE_SLOTS {
+                self.grow_slots();
+            }
+        } else if empty_idx.is_none() && self.slots.len() < CACHE_SLOTS {
+            self.grow_slots();
+            let mask = self.slots.len() - 2;
+            let base = ((hash >> 51) as usize) & mask;
+            for idx in [base, base + 1] {
+                if self.slots[idx].value.is_none() && self.arena.len() + len <= u32::MAX as usize {
+                    let slot = unsafe { self.slots.get_unchecked_mut(idx) };
+                    slot.off = self.arena.len() as u32;
+                    slot.len = len16;
+                    slot.tag = tag;
+                    self.arena.extend_from_slice(bytes);
+                    slot.value = Some(unsafe { py_from_borrowed_ptr(py, value) });
+                    self.occupied += 1;
+                    break;
+                }
+            }
         }
         Ok((value, true, false))
     }
@@ -269,6 +370,162 @@ pub(crate) struct ProducerConfig {
     pub(crate) cast_auto: bool,
 }
 
+fn find_record_cut_exact(buf: &[u8], delim0: u8) -> Option<usize> {
+    let len = buf.len();
+    let mut i = 0usize;
+    let mut end = 0usize;
+    let mut in_quote = false;
+    let mut at_field_start = true;
+    while i < len {
+        if in_quote {
+            match memchr::memchr(b'"', &buf[i..]) {
+                Some(rel) => {
+                    let q = i + rel;
+                    if q + 1 == len {
+                        break;
+                    }
+                    if buf[q + 1] == b'"' {
+                        i = q + 2;
+                    } else {
+                        in_quote = false;
+                        at_field_start = false;
+                        i = q + 1;
+                    }
+                }
+                None => break,
+            }
+            continue;
+        }
+        if at_field_start && buf[i] == b'"' {
+            in_quote = true;
+            at_field_start = false;
+            i += 1;
+            continue;
+        }
+        match memchr::memchr3(delim0, b'\n', b'\r', &buf[i..]) {
+            Some(rel) => {
+                let h = i + rel;
+                let ch = buf[h];
+                if ch == delim0 {
+                    at_field_start = true;
+                    i = h + 1;
+                } else if ch == b'\r' {
+                    if h + 1 == len {
+                        break;
+                    }
+                    i = h + if buf[h + 1] == b'\n' { 2 } else { 1 };
+                    end = i;
+                    at_field_start = true;
+                } else {
+                    i = h + 1;
+                    end = i;
+                    at_field_start = true;
+                }
+            }
+            None => break,
+        }
+    }
+    (end > 0).then_some(end)
+}
+
+#[inline]
+fn find_record_cut(buf: &[u8], delim0: u8, standard_nl: bool) -> Option<usize> {
+    if !standard_nl || matches!(delim0, b'"' | b'\r' | b'\n') {
+        return None;
+    }
+    let complete = buf.strip_suffix(b"\r").unwrap_or(buf);
+    let pos = memchr::memrchr2(b'\r', b'\n', complete)?;
+    let cand = pos + 1;
+    let slice = &buf[..cand];
+    if memchr::memchr(b'"', slice).is_none() {
+        return Some(cand);
+    }
+    let mut in_quote = false;
+    let mut i = 0usize;
+    while let Some(rel) = memchr::memchr(b'"', &slice[i..]) {
+        let q = i + rel;
+        if in_quote {
+            if slice[q + 1] == b'"' {
+                i = q + 2;
+            } else {
+                in_quote = false;
+                i = q + 1;
+            }
+        } else {
+            if q == 0 || slice[q - 1] == delim0 || matches!(slice[q - 1], b'\n' | b'\r') {
+                in_quote = true;
+            }
+            i = q + 1;
+        }
+    }
+    if !in_quote {
+        return Some(cand);
+    }
+    find_record_cut_exact(buf, delim0)
+}
+
+#[inline]
+fn scan_owned_block(
+    mut block: OwnedBlock,
+    cut: usize,
+    final_block: bool,
+    scan_cfg: ScanConfig<'_>,
+    schema: Schema,
+) -> (OwnedBlock, usize, Schema) {
+    let row_ends = std::mem::take(&mut block.row_ends);
+    let kinds = std::mem::take(&mut block.kinds);
+    let values = std::mem::take(&mut block.values);
+    let escaped = std::mem::take(&mut block.escaped);
+
+    let scanned = Block::<false>::scan_reusing(
+        &block.raw[..cut],
+        scan_cfg,
+        schema,
+        final_block,
+        row_ends,
+        kinds,
+        values,
+        escaped,
+    );
+    let used = scanned.complete_bytes;
+    let next_schema = scanned.schema;
+    block.row_ends = scanned.row_ends;
+    block.kinds = scanned.kinds;
+    block.values = scanned.values;
+    block.escaped = scanned.escaped;
+    block.is_ascii = used == 0 || block.raw[..used].is_ascii();
+    (block, used, next_schema)
+}
+
+#[inline]
+fn mark_owned_block_repeats(
+    block: &mut OwnedBlock,
+    float_pool: &mut RepeatedFloats,
+    schema: Schema,
+) {
+    if float_pool.columns.is_empty() || block.row_ends.is_empty() {
+        return;
+    }
+    let mut tmp = Block::<false> {
+        source: &block.raw,
+        schema,
+        final_block: false,
+        open_quote: false,
+        complete_bytes: 0,
+        row_ends: std::mem::take(&mut block.row_ends),
+        kinds: std::mem::take(&mut block.kinds),
+        values: std::mem::take(&mut block.values),
+        escaped: Vec::new(),
+        physical_lines: Vec::new(),
+        embedded: 0,
+        complete_rows: 0,
+    };
+    float_pool.mark_repeats(&mut tmp);
+    block.row_ends = tmp.row_ends;
+    block.kinds = tmp.kinds;
+    block.values = tmp.values;
+}
+
 fn run_producer(
     mut source: BlockStreamSource,
     cfg: ProducerConfig,
@@ -288,11 +545,15 @@ fn run_producer(
     let delim_opt = cfg.delimiter;
     let nl_opt = cfg.newline;
 
-    let mut read_more = |buf: &mut Vec<u8>, eof: &mut bool, target: usize| -> io::Result<()> {
+    let read_more = |src: &mut BlockStreamSource,
+                     buf: &mut Vec<u8>,
+                     eof: &mut bool,
+                     target: usize|
+     -> io::Result<()> {
         if *eof {
             return Ok(());
         }
-        let n = source.read_into(buf, target)?;
+        let n = src.read_into(buf, target)?;
         if n == 0 {
             *eof = true;
         }
@@ -302,7 +563,7 @@ fn run_producer(
     // Strip BOM if enabled.
     if !bom_checked {
         while carry.len() < 3 && !eof {
-            if let Err(e) = read_more(&mut carry, &mut eof, PRODUCER_BLOCK_SIZE) {
+            if let Err(e) = read_more(&mut source, &mut carry, &mut eof, FIRST_BLOCK_SIZE) {
                 let _ = tx.send(Err(e));
                 return;
             }
@@ -318,7 +579,7 @@ fn run_producer(
             if eof {
                 return;
             }
-            if let Err(e) = read_more(&mut carry, &mut eof, PRODUCER_BLOCK_SIZE) {
+            if let Err(e) = read_more(&mut source, &mut carry, &mut eof, FIRST_BLOCK_SIZE) {
                 let _ = tx.send(Err(e));
                 return;
             }
@@ -347,7 +608,7 @@ fn run_producer(
         && ((delim_opt.is_none() || nl_opt.is_none()) && carry.len() < STREAM_DETECT_MIN_BYTES
             || (!seen_content && is_blank_ws(&carry)))
     {
-        if let Err(e) = read_more(&mut carry, &mut eof, PRODUCER_BLOCK_SIZE) {
+        if let Err(e) = read_more(&mut source, &mut carry, &mut eof, FIRST_BLOCK_SIZE) {
             let _ = tx.send(Err(e));
             return;
         }
@@ -373,8 +634,10 @@ fn run_producer(
         cast: cfg.cast_auto,
     };
     let mut float_pool: Option<RepeatedFloats> = None;
+    let mut workers = 1usize;
 
-    // 2. Main streaming loop: read -> scan into OwnedBlock -> send.
+    // 2. Scan and emit initial block(s) sequentially until schema header/float_pool are initialized
+    //    so parallel workers never need to coordinate header width or startup latency stays minimal.
     while !stop.load(Ordering::Acquire) {
         let mut block = match recycle_rx.try_recv() {
             Ok(mut b) => {
@@ -387,16 +650,16 @@ fn run_producer(
         std::mem::swap(&mut block.raw, &mut carry);
         carry.clear();
 
-        if !eof && block.raw.len() < PRODUCER_BLOCK_SIZE {
-            let to_read = PRODUCER_BLOCK_SIZE - block.raw.len();
-            if let Err(e) = read_more(&mut block.raw, &mut eof, to_read) {
+        if !eof && block.raw.len() < FIRST_BLOCK_SIZE {
+            let to_read = FIRST_BLOCK_SIZE - block.raw.len();
+            if let Err(e) = read_more(&mut source, &mut block.raw, &mut eof, to_read) {
                 let _ = tx.send(Err(e));
                 return;
             }
         }
 
         if block.raw.is_empty() {
-            break;
+            return;
         }
 
         let (cut, final_block) = if eof {
@@ -404,9 +667,8 @@ fn run_producer(
         } else {
             let complete = block.raw.strip_suffix(b"\r").unwrap_or(&block.raw);
             let Some(pos) = memchr::memrchr2(b'\r', b'\n', complete) else {
-                // Single record longer than current buffer; keep accumulating.
                 std::mem::swap(&mut carry, &mut block.raw);
-                if let Err(e) = read_more(&mut carry, &mut eof, PRODUCER_BLOCK_SIZE) {
+                if let Err(e) = read_more(&mut source, &mut carry, &mut eof, FIRST_BLOCK_SIZE) {
                     let _ = tx.send(Err(e));
                     return;
                 }
@@ -415,49 +677,58 @@ fn run_producer(
             (pos + 1, false)
         };
 
-        let row_ends = std::mem::take(&mut block.row_ends);
-        let kinds = std::mem::take(&mut block.kinds);
-        let values = std::mem::take(&mut block.values);
-        let escaped = std::mem::take(&mut block.escaped);
-
-        let mut scanned = Block::<false>::scan_reusing(
-            &block.raw[..cut],
-            scan_cfg,
-            schema,
-            final_block,
-            row_ends,
-            kinds,
-            values,
-            escaped,
-        );
-        let used = scanned.complete_bytes;
+        let (mut block, used, next_schema) =
+            scan_owned_block(block, cut, final_block, scan_cfg, schema);
 
         if used == 0 && !final_block {
-            // Unclosed quote spanning the entire chunk; accumulate more bytes.
-            block.row_ends = scanned.row_ends;
-            block.kinds = scanned.kinds;
-            block.values = scanned.values;
-            block.escaped = scanned.escaped;
             std::mem::swap(&mut carry, &mut block.raw);
-            if let Err(e) = read_more(&mut carry, &mut eof, PRODUCER_BLOCK_SIZE) {
+            if let Err(e) = read_more(&mut source, &mut carry, &mut eof, PRODUCER_BLOCK_SIZE) {
                 let _ = tx.send(Err(e));
                 return;
             }
             continue;
         }
 
-        if !scanned.row_ends.is_empty() {
-            let floats =
-                float_pool.get_or_insert_with(|| RepeatedFloats::sample(&scanned, usize::MAX));
-            floats.mark_repeats(&mut scanned);
+        if !block.row_ends.is_empty() {
+            let mut tmp = Block::<false> {
+                source: &block.raw,
+                schema: next_schema,
+                final_block,
+                open_quote: false,
+                complete_bytes: used,
+                row_ends: std::mem::take(&mut block.row_ends),
+                kinds: std::mem::take(&mut block.kinds),
+                values: std::mem::take(&mut block.values),
+                escaped: Vec::new(),
+                physical_lines: Vec::new(),
+                embedded: 0,
+                complete_rows: 0,
+            };
+            let floats = float_pool.get_or_insert_with(|| RepeatedFloats::sample(&tmp, usize::MAX));
+            floats.mark_repeats(&mut tmp);
+            block.row_ends = tmp.row_ends;
+            block.kinds = tmp.kinds;
+            block.values = tmp.values;
         }
-        schema = scanned.schema;
+        schema = next_schema;
 
-        block.row_ends = scanned.row_ends;
-        block.kinds = scanned.kinds;
-        block.values = scanned.values;
-        block.escaped = scanned.escaped;
-        block.is_ascii = block.raw[..used].is_ascii();
+        if !schema.header && float_pool.is_some() && cfg.cast_auto {
+            // Parallelize when the initial block is unquoted and cast-dense (where
+            // autocasting/scanning dominates a single core). Quoted/string-heavy files
+            // are consumer-bound and avoid multi-thread quote-cut/allocation overhead.
+            let has_quote =
+                !block.escaped.is_empty() || memchr::memchr(b'"', &block.raw[..used]).is_some();
+            if !has_quote && !block.kinds.is_empty() {
+                let numeric_or_bool = block
+                    .kinds
+                    .iter()
+                    .filter(|k| !matches!(k, Kind::Source | Kind::Escaped))
+                    .count();
+                if numeric_or_bool * 3 >= block.kinds.len() {
+                    workers = crate::core::worker_budget(4, 4);
+                }
+            }
+        }
 
         if used < block.raw.len() {
             carry.extend_from_slice(&block.raw[used..]);
@@ -468,15 +739,243 @@ fn run_producer(
         }
 
         if eof && carry.is_empty() {
+            return;
+        }
+        if !schema.header && float_pool.is_some() {
             break;
         }
     }
+
+    if stop.load(Ordering::Acquire) || (eof && carry.is_empty()) {
+        return;
+    }
+
+    let workers = if scan_cfg.standard_newline
+        && scan_cfg.delim.len() == 1
+        && !matches!(scan_cfg.delim[0], b'"' | b'\r' | b'\n')
+    {
+        workers
+    } else {
+        1
+    };
+
+    if workers <= 1 {
+        while !stop.load(Ordering::Acquire) {
+            let mut block = match recycle_rx.try_recv() {
+                Ok(mut b) => {
+                    b.clear_for_reuse();
+                    b
+                }
+                Err(_) => OwnedBlock::new(),
+            };
+            std::mem::swap(&mut block.raw, &mut carry);
+            carry.clear();
+            if !eof && block.raw.len() < PRODUCER_BLOCK_SIZE {
+                let to_read = PRODUCER_BLOCK_SIZE - block.raw.len();
+                if let Err(e) = read_more(&mut source, &mut block.raw, &mut eof, to_read) {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+            }
+            if block.raw.is_empty() {
+                break;
+            }
+            let (cut, final_block) = if eof {
+                (block.raw.len(), true)
+            } else {
+                let complete = block.raw.strip_suffix(b"\r").unwrap_or(&block.raw);
+                let Some(pos) = memchr::memrchr2(b'\r', b'\n', complete) else {
+                    std::mem::swap(&mut carry, &mut block.raw);
+                    if let Err(e) =
+                        read_more(&mut source, &mut carry, &mut eof, PRODUCER_BLOCK_SIZE)
+                    {
+                        let _ = tx.send(Err(e));
+                        return;
+                    }
+                    continue;
+                };
+                (pos + 1, false)
+            };
+            let (mut block, used, next_schema) =
+                scan_owned_block(block, cut, final_block, scan_cfg, schema);
+            if used == 0 && !final_block {
+                std::mem::swap(&mut carry, &mut block.raw);
+                if let Err(e) = read_more(&mut source, &mut carry, &mut eof, PRODUCER_BLOCK_SIZE) {
+                    let _ = tx.send(Err(e));
+                    return;
+                }
+                continue;
+            }
+            schema = next_schema;
+            if let Some(ref mut floats) = float_pool {
+                mark_owned_block_repeats(&mut block, floats, schema);
+            }
+            if used < block.raw.len() {
+                carry.extend_from_slice(&block.raw[used..]);
+            }
+            if !block.row_ends.is_empty() && tx.send(Ok(block)).is_err() {
+                return;
+            }
+            if eof && carry.is_empty() {
+                break;
+            }
+        }
+        return;
+    }
+
+    // 3. Parallel multi-worker block scanning with round-robin exact ordering.
+    enum WorkMsg {
+        Block {
+            block: OwnedBlock,
+            cut: usize,
+            final_block: bool,
+        },
+        IoErr(io::Error),
+    }
+
+    let delim0 = scan_cfg.delim[0];
+    let standard_nl = scan_cfg.standard_newline;
+    let stop_ref = &stop;
+
+    thread::scope(|scope| {
+        let mut work_txs = Vec::with_capacity(workers);
+        let mut done_rxs = Vec::with_capacity(workers);
+
+        for _ in 0..workers {
+            let (w_tx, w_rx) = mpsc::sync_channel::<WorkMsg>(0);
+            let (d_tx, d_rx) = mpsc::sync_channel::<io::Result<OwnedBlock>>(1);
+            work_txs.push(w_tx);
+            done_rxs.push(d_rx);
+            scope.spawn(move || {
+                while let Ok(msg) = w_rx.recv() {
+                    if stop_ref.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match msg {
+                        WorkMsg::IoErr(e) => {
+                            let _ = d_tx.send(Err(e));
+                            break;
+                        }
+                        WorkMsg::Block {
+                            block,
+                            cut,
+                            final_block,
+                        } => {
+                            let (scanned_block, _, _) =
+                                scan_owned_block(block, cut, final_block, scan_cfg, schema);
+                            if d_tx.send(Ok(scanned_block)).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        let (seq_recycle_tx, seq_recycle_rx) = mpsc::channel::<OwnedBlock>();
+        scope.spawn(move || {
+            let mut next_w = 0usize;
+            while !stop_ref.load(Ordering::Acquire) {
+                let mut block = match recycle_rx.try_recv().or_else(|_| seq_recycle_rx.try_recv()) {
+                    Ok(mut b) => {
+                        b.clear_for_reuse();
+                        b
+                    }
+                    Err(_) => OwnedBlock::new(),
+                };
+                std::mem::swap(&mut block.raw, &mut carry);
+                carry.clear();
+
+                if !eof && block.raw.len() < PARALLEL_BLOCK_SIZE {
+                    let to_read = PARALLEL_BLOCK_SIZE - block.raw.len();
+                    if let Err(e) = read_more(&mut source, &mut block.raw, &mut eof, to_read) {
+                        let _ = work_txs[next_w].send(WorkMsg::IoErr(e));
+                        return;
+                    }
+                }
+                if block.raw.is_empty() {
+                    break;
+                }
+
+                let (cut, final_block) = if eof {
+                    (block.raw.len(), true)
+                } else {
+                    let Some(cut) = find_record_cut(&block.raw, delim0, standard_nl) else {
+                        std::mem::swap(&mut carry, &mut block.raw);
+                        if let Err(e) =
+                            read_more(&mut source, &mut carry, &mut eof, PARALLEL_BLOCK_SIZE)
+                        {
+                            let _ = work_txs[next_w].send(WorkMsg::IoErr(e));
+                            return;
+                        }
+                        continue;
+                    };
+                    (cut, false)
+                };
+
+                if cut < block.raw.len() {
+                    carry.extend_from_slice(&block.raw[cut..]);
+                }
+
+                if work_txs[next_w]
+                    .send(WorkMsg::Block {
+                        block,
+                        cut,
+                        final_block,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                next_w += 1;
+                if next_w == workers {
+                    next_w = 0;
+                }
+
+                if eof && carry.is_empty() {
+                    break;
+                }
+            }
+        });
+
+        let mut next_w = 0usize;
+        while !stop_ref.load(Ordering::Acquire) {
+            let Ok(res) = done_rxs[next_w].recv() else {
+                break;
+            };
+            next_w += 1;
+            if next_w == workers {
+                next_w = 0;
+            }
+            match res {
+                Ok(mut block) => {
+                    if block.row_ends.is_empty() {
+                        let _ = seq_recycle_tx.send(block);
+                        continue;
+                    }
+                    if let Some(ref mut floats) = float_pool {
+                        mark_owned_block_repeats(&mut block, floats, schema);
+                    }
+                    if tx.send(Ok(block)).is_err() {
+                        stop_ref.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    stop_ref.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        }
+        drop(done_rxs);
+    });
 }
 
-pub(crate) enum NextRowStatus {
-    Row(Py<PyAny>),
-    Header(Vec<Vec<u8>>),
+pub(crate) enum FastRowStep {
+    Row(*mut ffi::PyObject),
     NeedBlock,
+    Eof,
 }
 
 pub(crate) struct BlockStreamConsumer {
@@ -491,6 +990,7 @@ pub(crate) struct BlockStreamConsumer {
     active_cache_mask: u128,
     numbers: BoxedNumbers,
     scratch_dict: Option<Py<PyAny>>,
+    scratch_dense_verified: bool,
 }
 
 impl BlockStreamConsumer {
@@ -499,15 +999,20 @@ impl BlockStreamConsumer {
         source: BlockStreamSource,
         cfg: ProducerConfig,
     ) -> PyResult<Self> {
-        let mut numbers = BoxedNumbers::default();
-        if cfg.cast_auto {
-            numbers.small_ints.reserve(262);
-            for value in -5..=256 {
-                numbers
-                    .small_ints
-                    .push(unsafe { py_from_owned_ptr(py, new_py_i64(py, value)?) });
+        let small_ints = if cfg.cast_auto {
+            let mut ints = Vec::with_capacity(1030);
+            for value in -5..=1024 {
+                ints.push(unsafe { py_from_owned_ptr(py, new_py_i64(py, value)?) });
             }
-        }
+            ints
+        } else {
+            Vec::new()
+        };
+        let numbers = BoxedNumbers {
+            small_ints,
+            floats: Vec::new(),
+            empty_str: Some(unsafe { py_from_owned_ptr(py, new_py_str(py, b"")?) }),
+        };
 
         let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
         let (recycle_tx, recycle_rx) = mpsc::channel();
@@ -531,6 +1036,7 @@ impl BlockStreamConsumer {
             active_cache_mask: 0,
             numbers,
             scratch_dict: None,
+            scratch_dense_verified: false,
         })
     }
 
@@ -546,7 +1052,9 @@ impl BlockStreamConsumer {
         self.active_cache_mask = 0;
         self.numbers.small_ints.clear();
         self.numbers.floats.clear();
+        self.numbers.empty_str = None;
         self.scratch_dict = None;
+        self.scratch_dense_verified = false;
     }
 
     pub(crate) fn visit(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
@@ -633,9 +1141,19 @@ impl BlockStreamConsumer {
     ) -> PyResult<(*mut ffi::PyObject, bool)> {
         match kind {
             Kind::Source => {
-                let off = (word >> 32) as usize;
                 let len = word as u32 as usize;
+                if len == 0 {
+                    return Ok((numbers.empty_str.as_ref().unwrap().as_ptr(), false));
+                }
+                let off = (word >> 32) as usize;
                 let bytes = unsafe { block.raw.get_unchecked(off..off + len) };
+                if len == 1 && (ASCII || bytes[0] < 128) {
+                    let ptr = unsafe { ffi::PyUnicode_FromOrdinal(i32::from(bytes[0])) };
+                    if ptr.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    return Ok((ptr, true));
+                }
                 if col < 128 && (*active_cache_mask & (1u128 << col)) != 0 {
                     let (ptr, owned, disabled) = unsafe {
                         string_columns
@@ -656,9 +1174,19 @@ impl BlockStreamConsumer {
                 }
             }
             Kind::Escaped => {
-                let off = (word >> 32) as usize;
                 let len = word as u32 as usize;
+                if len == 0 {
+                    return Ok((numbers.empty_str.as_ref().unwrap().as_ptr(), false));
+                }
+                let off = (word >> 32) as usize;
                 let bytes = unsafe { block.escaped.get_unchecked(off..off + len) };
+                if len == 1 && (ASCII || bytes[0] < 128) {
+                    let ptr = unsafe { ffi::PyUnicode_FromOrdinal(i32::from(bytes[0])) };
+                    if ptr.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    return Ok((ptr, true));
+                }
                 if col < 128 && (*active_cache_mask & (1u128 << col)) != 0 {
                     let (ptr, owned, disabled) = unsafe {
                         string_columns
@@ -729,9 +1257,19 @@ impl BlockStreamConsumer {
     ) -> PyResult<*mut ffi::PyObject> {
         match kind {
             Kind::Source => {
-                let off = (word >> 32) as usize;
                 let len = word as u32 as usize;
+                if len == 0 {
+                    return Ok(numbers.empty_str.as_ref().unwrap().clone_ref(py).into_ptr());
+                }
+                let off = (word >> 32) as usize;
                 let bytes = unsafe { block.raw.get_unchecked(off..off + len) };
+                if len == 1 && (ASCII || bytes[0] < 128) {
+                    let ptr = unsafe { ffi::PyUnicode_FromOrdinal(i32::from(bytes[0])) };
+                    if ptr.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    return Ok(ptr);
+                }
                 if col < 128 && (*active_cache_mask & (1u128 << col)) != 0 {
                     let (ptr, disabled) = unsafe {
                         string_columns
@@ -749,9 +1287,19 @@ impl BlockStreamConsumer {
                 }
             }
             Kind::Escaped => {
-                let off = (word >> 32) as usize;
                 let len = word as u32 as usize;
+                if len == 0 {
+                    return Ok(numbers.empty_str.as_ref().unwrap().clone_ref(py).into_ptr());
+                }
+                let off = (word >> 32) as usize;
                 let bytes = unsafe { block.escaped.get_unchecked(off..off + len) };
+                if len == 1 && (ASCII || bytes[0] < 128) {
+                    let ptr = unsafe { ffi::PyUnicode_FromOrdinal(i32::from(bytes[0])) };
+                    if ptr.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    return Ok(ptr);
+                }
                 if col < 128 && (*active_cache_mask & (1u128 << col)) != 0 {
                     let (ptr, disabled) = unsafe {
                         string_columns
@@ -796,18 +1344,248 @@ impl BlockStreamConsumer {
         }
     }
 
-    #[inline(always)]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn box_row<const ASCII: bool>(
+    fn box_frozendict_row<const ASCII: bool>(
         &mut self,
         py: Python<'_>,
         start: usize,
         end: usize,
-        has_header: bool,
-        frozen: bool,
-        frozen_dict: Option<&FrozenDictFactory>,
+        fd: &FrozenDictFactory,
         header_keys: &[Py<PyAny>],
+        header_hashes: &[ffi::Py_hash_t],
         dict_template: Option<&Py<PyAny>>,
+    ) -> PyResult<*mut ffi::PyObject> {
+        let block = self.current.as_ref().unwrap();
+        let kinds = &block.kinds[start..end];
+        let values = &block.values[start..end];
+        let width = (end - start).min(header_keys.len());
+        let ncols = header_keys.len();
+
+        let numbers = &mut self.numbers;
+        let string_columns = &mut self.string_columns;
+        let active_mask = &mut self.active_cache_mask;
+
+        let scratch_ptr = if let Some(ref sd) = self.scratch_dict {
+            sd.as_ptr()
+        } else {
+            let template = dict_template.expect("header mode has dict_template");
+            let copied = unsafe { ffi::PyDict_Copy(template.as_ptr()) };
+            if copied.is_null() {
+                return Err(PyErr::fetch(py));
+            }
+            let obj = unsafe { py_from_owned_ptr(py, copied) };
+            let ptr = obj.as_ptr();
+            self.scratch_dense_verified = dense::supported(py)
+                && ncols > 0
+                && unsafe { dense::entries_mut(ptr, ncols) }.is_some_and(|entries| {
+                    entries
+                        .iter()
+                        .zip(header_keys)
+                        .all(|(e, k)| e.key == k.as_ptr())
+                });
+            self.scratch_dict = Some(obj);
+            ptr
+        };
+
+        if self.scratch_dense_verified
+            && let Some(entries) = unsafe { dense::entries_mut(scratch_ptr, ncols) }
+        {
+            let entries_ptr = entries.as_mut_ptr();
+            for col in 0..width {
+                let (val, owned) = Self::box_field_dict::<ASCII>(
+                    py,
+                    block,
+                    col,
+                    kinds[col],
+                    values[col],
+                    numbers,
+                    string_columns,
+                    active_mask,
+                )?;
+                unsafe {
+                    let slot = &mut (*entries_ptr.add(col)).value;
+                    let old = *slot;
+                    if !owned {
+                        if val == old {
+                            continue;
+                        }
+                        ffi::Py_INCREF(val);
+                    }
+                    *slot = val;
+                    if !old.is_null() {
+                        ffi::Py_DECREF(old);
+                    }
+                }
+            }
+            if width < ncols {
+                let none_ptr = unsafe { ffi::Py_None() };
+                for col in width..ncols {
+                    unsafe {
+                        let slot = &mut (*entries_ptr.add(col)).value;
+                        let old = *slot;
+                        if old != none_ptr {
+                            ffi::Py_INCREF(none_ptr);
+                            *slot = none_ptr;
+                            if !old.is_null() {
+                                ffi::Py_DECREF(old);
+                            }
+                        }
+                    }
+                }
+            }
+            return unsafe { fd.freeze_borrowed(py, scratch_ptr) };
+        }
+
+        for col in 0..width {
+            let (val, owned) = Self::box_field_dict::<ASCII>(
+                py,
+                block,
+                col,
+                kinds[col],
+                values[col],
+                numbers,
+                string_columns,
+                active_mask,
+            )?;
+            let rc = unsafe {
+                _PyDict_SetItem_KnownHash(
+                    scratch_ptr,
+                    header_keys[col].as_ptr(),
+                    val,
+                    header_hashes[col],
+                )
+            };
+            if owned {
+                unsafe { ffi::Py_DECREF(val) };
+            }
+            if rc < 0 {
+                return Err(PyErr::fetch(py));
+            }
+        }
+        for col in width..ncols {
+            if unsafe {
+                _PyDict_SetItem_KnownHash(
+                    scratch_ptr,
+                    header_keys[col].as_ptr(),
+                    ffi::Py_None(),
+                    header_hashes[col],
+                )
+            } < 0
+            {
+                return Err(PyErr::fetch(py));
+            }
+        }
+        unsafe { fd.freeze_borrowed(py, scratch_ptr) }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn box_dict_row<const ASCII: bool>(
+        &mut self,
+        py: Python<'_>,
+        start: usize,
+        end: usize,
+        header_keys: &[Py<PyAny>],
+        header_hashes: &[ffi::Py_hash_t],
+        dict_template: Option<&Py<PyAny>>,
+    ) -> PyResult<*mut ffi::PyObject> {
+        let block = self.current.as_ref().unwrap();
+        let kinds = &block.kinds[start..end];
+        let values = &block.values[start..end];
+        let width = (end - start).min(header_keys.len());
+        let ncols = header_keys.len();
+
+        let numbers = &mut self.numbers;
+        let string_columns = &mut self.string_columns;
+        let active_mask = &mut self.active_cache_mask;
+
+        let template = dict_template.expect("header mode has dict_template");
+        let d = unsafe { ffi::PyDict_Copy(template.as_ptr()) };
+        if d.is_null() {
+            return Err(PyErr::fetch(py));
+        }
+        let row = unsafe { Bound::<PyAny>::from_owned_ptr(py, d) };
+        if dense::supported(py)
+            && ncols > 0
+            && let Some(entries) = unsafe { dense::entries_mut(d, ncols) }
+            && entries
+                .iter()
+                .zip(header_keys)
+                .all(|(e, k)| e.key == k.as_ptr())
+        {
+            let entries_ptr = entries.as_mut_ptr();
+            for col in 0..width {
+                let (val, owned) = Self::box_field_dict::<ASCII>(
+                    py,
+                    block,
+                    col,
+                    kinds[col],
+                    values[col],
+                    numbers,
+                    string_columns,
+                    active_mask,
+                )?;
+                unsafe {
+                    let slot = &mut (*entries_ptr.add(col)).value;
+                    let old = *slot;
+                    if !owned {
+                        if val == old {
+                            continue;
+                        }
+                        ffi::Py_INCREF(val);
+                    }
+                    *slot = val;
+                    if !old.is_null() {
+                        ffi::Py_DECREF(old);
+                    }
+                }
+            }
+            return Ok(row.into_ptr());
+        }
+        for col in 0..width {
+            let (val, owned) = Self::box_field_dict::<ASCII>(
+                py,
+                block,
+                col,
+                kinds[col],
+                values[col],
+                numbers,
+                string_columns,
+                active_mask,
+            )?;
+            let rc = unsafe {
+                _PyDict_SetItem_KnownHash(d, header_keys[col].as_ptr(), val, header_hashes[col])
+            };
+            if owned {
+                unsafe { ffi::Py_DECREF(val) };
+            }
+            if rc < 0 {
+                return Err(PyErr::fetch(py));
+            }
+        }
+        for col in width..ncols {
+            if unsafe {
+                _PyDict_SetItem_KnownHash(
+                    d,
+                    header_keys[col].as_ptr(),
+                    ffi::Py_None(),
+                    header_hashes[col],
+                )
+            } < 0
+            {
+                return Err(PyErr::fetch(py));
+            }
+        }
+        Ok(row.into_ptr())
+    }
+
+    #[inline(never)]
+    fn box_tuple_row<const ASCII: bool>(
+        &mut self,
+        py: Python<'_>,
+        start: usize,
+        end: usize,
     ) -> PyResult<*mut ffi::PyObject> {
         let block = self.current.as_ref().unwrap();
         let kinds = &block.kinds[start..end];
@@ -818,197 +1596,183 @@ impl BlockStreamConsumer {
         let string_columns = &mut self.string_columns;
         let active_mask = &mut self.active_cache_mask;
 
-        if has_header {
-            if let Some(fd) = frozen_dict {
-                let scratch_ptr = if let Some(ref sd) = self.scratch_dict {
-                    sd.as_ptr()
-                } else {
-                    let template = dict_template.expect("header mode has dict_template");
-                    let copied = unsafe { ffi::PyDict_Copy(template.as_ptr()) };
-                    if copied.is_null() {
-                        return Err(PyErr::fetch(py));
-                    }
-                    let obj = unsafe { py_from_owned_ptr(py, copied) };
-                    let ptr = obj.as_ptr();
-                    self.scratch_dict = Some(obj);
-                    ptr
-                };
+        let tuple = unsafe { ffi::PyTuple_New(width as ffi::Py_ssize_t) };
+        if tuple.is_null() {
+            return Err(PyErr::fetch(py));
+        }
+        let row = unsafe { Bound::<PyAny>::from_owned_ptr(py, tuple) };
+        for col in 0..width {
+            let val = Self::box_field_owned::<ASCII>(
+                py,
+                block,
+                col,
+                kinds[col],
+                values[col],
+                numbers,
+                string_columns,
+                active_mask,
+            )?;
+            unsafe { ffi::PyTuple_SET_ITEM(tuple, col as ffi::Py_ssize_t, val) };
+        }
+        Ok(row.into_ptr())
+    }
 
-                for col in 0..width {
-                    let (val, owned) = Self::box_field_dict::<ASCII>(
-                        py,
-                        block,
-                        col,
-                        kinds[col],
-                        values[col],
-                        numbers,
-                        string_columns,
-                        active_mask,
-                    )?;
-                    let rc =
-                        unsafe { ffi::PyDict_SetItem(scratch_ptr, header_keys[col].as_ptr(), val) };
-                    if owned {
-                        unsafe { ffi::Py_DECREF(val) };
-                    }
-                    if rc < 0 {
-                        return Err(PyErr::fetch(py));
-                    }
-                }
-                for key in &header_keys[width..] {
-                    if unsafe { ffi::PyDict_SetItem(scratch_ptr, key.as_ptr(), ffi::Py_None()) } < 0
-                    {
-                        return Err(PyErr::fetch(py));
-                    }
-                }
-                unsafe { fd.freeze_borrowed(py, scratch_ptr) }
-            } else {
-                let template = dict_template.expect("header mode has dict_template");
-                let d = unsafe { ffi::PyDict_Copy(template.as_ptr()) };
-                if d.is_null() {
-                    return Err(PyErr::fetch(py));
-                }
-                let row = unsafe { Bound::<PyAny>::from_owned_ptr(py, d) };
-                for col in 0..width {
-                    let (val, owned) = Self::box_field_dict::<ASCII>(
-                        py,
-                        block,
-                        col,
-                        kinds[col],
-                        values[col],
-                        numbers,
-                        string_columns,
-                        active_mask,
-                    )?;
-                    let rc = unsafe { ffi::PyDict_SetItem(d, header_keys[col].as_ptr(), val) };
-                    if owned {
-                        unsafe { ffi::Py_DECREF(val) };
-                    }
-                    if rc < 0 {
-                        return Err(PyErr::fetch(py));
-                    }
-                }
-                for key in &header_keys[width..] {
-                    if unsafe { ffi::PyDict_SetItem(d, key.as_ptr(), ffi::Py_None()) } < 0 {
-                        return Err(PyErr::fetch(py));
-                    }
-                }
-                Ok(row.into_ptr())
-            }
-        } else if frozen {
-            let tuple = unsafe { ffi::PyTuple_New(width as ffi::Py_ssize_t) };
-            if tuple.is_null() {
-                return Err(PyErr::fetch(py));
-            }
-            let row = unsafe { Bound::<PyAny>::from_owned_ptr(py, tuple) };
-            for col in 0..width {
-                let val = Self::box_field_owned::<ASCII>(
-                    py,
-                    block,
-                    col,
-                    kinds[col],
-                    values[col],
-                    numbers,
-                    string_columns,
-                    active_mask,
-                )?;
-                unsafe { ffi::PyTuple_SET_ITEM(tuple, col as ffi::Py_ssize_t, val) };
-            }
-            Ok(row.into_ptr())
+    #[inline(never)]
+    fn box_list_row<const ASCII: bool>(
+        &mut self,
+        py: Python<'_>,
+        start: usize,
+        end: usize,
+    ) -> PyResult<*mut ffi::PyObject> {
+        let block = self.current.as_ref().unwrap();
+        let kinds = &block.kinds[start..end];
+        let values = &block.values[start..end];
+        let width = end - start;
+
+        let numbers = &mut self.numbers;
+        let string_columns = &mut self.string_columns;
+        let active_mask = &mut self.active_cache_mask;
+
+        let list = unsafe { ffi::PyList_New(width as ffi::Py_ssize_t) };
+        if list.is_null() {
+            return Err(PyErr::fetch(py));
+        }
+        let row = unsafe { Bound::<PyAny>::from_owned_ptr(py, list) };
+        for col in 0..width {
+            let val = Self::box_field_owned::<ASCII>(
+                py,
+                block,
+                col,
+                kinds[col],
+                values[col],
+                numbers,
+                string_columns,
+                active_mask,
+            )?;
+            unsafe { ffi::PyList_SET_ITEM(list, col as ffi::Py_ssize_t, val) };
+        }
+        Ok(row.into_ptr())
+    }
+
+    #[cold]
+    fn extract_header(&self, start: usize, end: usize) -> Vec<Vec<u8>> {
+        let block = self.current.as_ref().unwrap();
+        (start..end)
+            .map(|i| block.bytes(block.kinds[i], block.values[i]).to_vec())
+            .collect()
+    }
+
+    #[cold]
+    fn init_string_columns(&mut self, width: usize) {
+        let n = width.min(128);
+        self.string_columns
+            .resize_with(n, ArenaStringCache::probing);
+        self.active_cache_mask = if n == 128 {
+            u128::MAX
         } else {
-            let list = unsafe { ffi::PyList_New(width as ffi::Py_ssize_t) };
-            if list.is_null() {
-                return Err(PyErr::fetch(py));
-            }
-            let row = unsafe { Bound::<PyAny>::from_owned_ptr(py, list) };
-            for col in 0..width {
-                let val = Self::box_field_owned::<ASCII>(
-                    py,
-                    block,
-                    col,
-                    kinds[col],
-                    values[col],
-                    numbers,
-                    string_columns,
-                    active_mask,
-                )?;
-                unsafe { ffi::PyList_SET_ITEM(list, col as ffi::Py_ssize_t, val) };
-            }
-            Ok(row.into_ptr())
+            (1u128 << n) - 1
+        };
+    }
+
+    #[inline(always)]
+    pub(crate) fn has_buffered_row(&self) -> bool {
+        if let Some(ref block) = self.current {
+            self.row_idx < block.row_ends.len()
+        } else {
+            false
         }
     }
 
-    /// Box one row from the current block, or return `Header` / `NeedBlock`.
-    #[inline]
+    /// Extract header row if `has_header && need_header` and a row is buffered.
+    #[cold]
+    pub(crate) fn try_take_header(&mut self) -> Option<Vec<Vec<u8>>> {
+        let block = self.current.as_ref()?;
+        if self.row_idx >= block.row_ends.len() {
+            return None;
+        }
+        let start = self.field_start;
+        let end = block.row_ends[self.row_idx] as usize;
+        self.row_idx += 1;
+        self.field_start = end;
+        Some(self.extract_header(start, end))
+    }
+
+    /// Box one row from the current block, returning `None` if a new block is needed.
+    #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn next_row_buffered(
+    pub(crate) fn next_row_ptr(
         &mut self,
         py: Python<'_>,
         has_header: bool,
-        need_header: bool,
         frozen: bool,
         frozen_dict: Option<&FrozenDictFactory>,
         header_keys: &[Py<PyAny>],
+        header_hashes: &[ffi::Py_hash_t],
         dict_template: Option<&Py<PyAny>>,
-    ) -> PyResult<NextRowStatus> {
+    ) -> PyResult<*mut ffi::PyObject> {
         let Some(ref block) = self.current else {
-            return Ok(NextRowStatus::NeedBlock);
+            return Ok(std::ptr::null_mut());
         };
         if self.row_idx >= block.row_ends.len() {
-            return Ok(NextRowStatus::NeedBlock);
+            return Ok(std::ptr::null_mut());
         }
 
         let start = self.field_start;
         let end = block.row_ends[self.row_idx] as usize;
-        let width = end - start;
         let is_ascii = block.is_ascii;
         self.row_idx += 1;
         self.field_start = end;
 
-        if has_header && need_header {
-            let hdrs: Vec<Vec<u8>> = (start..end)
-                .map(|i| block.bytes(block.kinds[i], block.values[i]).to_vec())
-                .collect();
-            return Ok(NextRowStatus::Header(hdrs));
+        if self.string_columns.is_empty() && end > start {
+            self.init_string_columns(end - start);
         }
 
-        if self.string_columns.is_empty() && width > 0 {
-            let n = width.min(128);
-            self.string_columns
-                .resize_with(n, ArenaStringCache::probing);
-            self.active_cache_mask = if n == 128 {
-                u128::MAX
+        if has_header {
+            if let Some(fd) = frozen_dict {
+                if is_ascii {
+                    self.box_frozendict_row::<true>(
+                        py,
+                        start,
+                        end,
+                        fd,
+                        header_keys,
+                        header_hashes,
+                        dict_template,
+                    )
+                } else {
+                    self.box_frozendict_row::<false>(
+                        py,
+                        start,
+                        end,
+                        fd,
+                        header_keys,
+                        header_hashes,
+                        dict_template,
+                    )
+                }
+            } else if is_ascii {
+                self.box_dict_row::<true>(py, start, end, header_keys, header_hashes, dict_template)
             } else {
-                (1u128 << n) - 1
-            };
-        }
-
-        let row_ptr = if is_ascii {
-            self.box_row::<true>(
-                py,
-                start,
-                end,
-                has_header,
-                frozen,
-                frozen_dict,
-                header_keys,
-                dict_template,
-            )?
+                self.box_dict_row::<false>(
+                    py,
+                    start,
+                    end,
+                    header_keys,
+                    header_hashes,
+                    dict_template,
+                )
+            }
+        } else if frozen {
+            if is_ascii {
+                self.box_tuple_row::<true>(py, start, end)
+            } else {
+                self.box_tuple_row::<false>(py, start, end)
+            }
+        } else if is_ascii {
+            self.box_list_row::<true>(py, start, end)
         } else {
-            self.box_row::<false>(
-                py,
-                start,
-                end,
-                has_header,
-                frozen,
-                frozen_dict,
-                header_keys,
-                dict_template,
-            )?
-        };
-
-        Ok(NextRowStatus::Row(unsafe {
-            py_from_owned_ptr(py, row_ptr)
-        }))
+            self.box_list_row::<false>(py, start, end)
+        }
     }
 }
 

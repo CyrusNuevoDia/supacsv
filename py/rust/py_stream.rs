@@ -14,7 +14,7 @@ use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList, PyMapping, PyMemoryView,
 
 use crate::core::scanner::{Control, RowSink, StreamSplitter};
 use crate::py_parse::stream_blocks::{
-    BlockStreamConsumer, BlockStreamSource, NextRowStatus, ProducerConfig,
+    BlockStreamConsumer, BlockStreamSource, FastRowStep, ProducerConfig,
 };
 use crate::py_parse::{
     ColumnProjection, CompiledCast, FrozenDictFactory, HeaderMode, VecOrBorrowed,
@@ -166,6 +166,7 @@ struct StreamParseState {
     physical_lines: Option<PhysicalLines>,
     headers: Vec<Vec<u8>>,
     header_keys: Vec<Py<PyAny>>,
+    header_hashes: Vec<ffi::Py_hash_t>,
     dict_template: Option<Py<PyAny>>,
     projection: Option<ColumnProjection>,
     proj_keys: Vec<Py<PyAny>>,
@@ -197,6 +198,7 @@ impl StreamParseState {
             physical_lines: None,
             headers: Vec::new(),
             header_keys: Vec::new(),
+            header_hashes: Vec::new(),
             dict_template: None,
             projection: None,
             proj_keys: Vec::new(),
@@ -220,13 +222,16 @@ impl StreamParseState {
             self.projection = Some(proj);
         } else {
             let mut hkeys = Vec::with_capacity(self.headers.len());
+            let mut hhashes = Vec::with_capacity(self.headers.len());
             for name in &self.headers {
                 let ptr = unsafe { new_py_str_hashed(py, name)? };
+                hhashes.push(unsafe { ffi::PyObject_Hash(ptr) });
                 hkeys.push(unsafe { py_from_owned_ptr(py, ptr) });
             }
             self.dict_template =
                 Some(unsafe { new_row_template(py, hkeys.iter().map(Py::as_ptr))? });
             self.header_keys = hkeys;
+            self.header_hashes = hhashes;
         }
         self.need_header = false;
         Ok(())
@@ -260,6 +265,7 @@ impl StreamParseState {
     fn clear(&mut self) {
         self.compiled_casts = None;
         self.header_keys.clear();
+        self.header_hashes.clear();
         self.proj_keys.clear();
         self.dict_template = None;
         self.frozen_dict = None;
@@ -711,53 +717,81 @@ impl StreamReaderInner {
     }
 
     /// Non-blocking fast path: never releases the GIL and never invokes user Python code.
-    /// Returns `Ok(Some(row_opt))` when handled, or `Ok(None)` to fall back to the locked path.
-    #[inline]
-    fn try_next_fast_nonblocking(&mut self, py: Python<'_>) -> PyResult<Option<Option<Py<PyAny>>>> {
-        if self.fast.is_none() {
-            return Ok(None);
-        }
+    #[inline(always)]
+    fn try_next_fast_nonblocking(&mut self, py: Python<'_>) -> PyResult<FastRowStep> {
+        let Some(ref mut fast) = self.fast else {
+            return Ok(FastRowStep::NeedBlock);
+        };
         if self.finished || self.state.limit_reached() {
             self.close();
-            return Ok(Some(None));
+            return Ok(FastRowStep::Eof);
         }
+        if !self.state.need_header {
+            let ptr = fast.next_row_ptr(
+                py,
+                self.state.has_header,
+                self.state.frozen,
+                self.state.frozen_dict.as_ref(),
+                &self.state.header_keys,
+                &self.state.header_hashes,
+                self.state.dict_template.as_ref(),
+            )?;
+            if !ptr.is_null() {
+                self.state.emitted += 1;
+                return Ok(FastRowStep::Row(ptr));
+            }
+        }
+        self.try_next_fast_refill(py)
+    }
+
+    #[cold]
+    fn try_next_fast_refill(&mut self, py: Python<'_>) -> PyResult<FastRowStep> {
         loop {
-            let status = {
+            if self.state.has_header && self.state.need_header {
                 let fast = self.fast.as_mut().unwrap();
-                fast.next_row_buffered(
+                if let Some(hdrs) = fast.try_take_header() {
+                    self.state.init_headers(py, hdrs)?;
+                    let ptr = self.fast.as_mut().unwrap().next_row_ptr(
+                        py,
+                        self.state.has_header,
+                        self.state.frozen,
+                        self.state.frozen_dict.as_ref(),
+                        &self.state.header_keys,
+                        &self.state.header_hashes,
+                        self.state.dict_template.as_ref(),
+                    )?;
+                    if !ptr.is_null() {
+                        self.state.emitted += 1;
+                        return Ok(FastRowStep::Row(ptr));
+                    }
+                }
+            } else if self.fast.as_ref().unwrap().has_buffered_row() {
+                let ptr = self.fast.as_mut().unwrap().next_row_ptr(
                     py,
                     self.state.has_header,
-                    self.state.need_header,
                     self.state.frozen,
                     self.state.frozen_dict.as_ref(),
                     &self.state.header_keys,
+                    &self.state.header_hashes,
                     self.state.dict_template.as_ref(),
-                )?
-            };
-            match status {
-                NextRowStatus::Row(row) => {
+                )?;
+                if !ptr.is_null() {
                     self.state.emitted += 1;
-                    return Ok(Some(Some(row)));
+                    return Ok(FastRowStep::Row(ptr));
                 }
-                NextRowStatus::Header(hdrs) => {
-                    self.state.init_headers(py, hdrs)?;
-                    continue;
+            }
+            let pull = self.fast.as_mut().unwrap().try_pull_block();
+            match pull {
+                Ok(true) => continue,
+                Ok(false) => {
+                    self.close();
+                    return Ok(FastRowStep::Eof);
                 }
-                NextRowStatus::NeedBlock => {
-                    let pull = self.fast.as_mut().unwrap().try_pull_block();
-                    match pull {
-                        Ok(true) => continue,
-                        Ok(false) => {
-                            self.close();
-                            return Ok(Some(None));
-                        }
-                        Err(Some(err)) => {
-                            self.close();
-                            return Err(err);
-                        }
-                        Err(None) => return Ok(None),
-                    }
+                Err(Some(err)) => {
+                    self.close();
+                    return Err(err);
                 }
+                Err(None) => return Ok(FastRowStep::NeedBlock),
             }
         }
     }
@@ -773,8 +807,10 @@ impl StreamReaderInner {
                 self.close();
                 return Ok(None);
             }
-            if let Some(res) = self.try_next_fast_nonblocking(py)? {
-                return Ok(res);
+            match self.try_next_fast_nonblocking(py)? {
+                FastRowStep::Row(ptr) => return Ok(Some(unsafe { py_from_owned_ptr(py, ptr) })),
+                FastRowStep::Eof => return Ok(None),
+                FastRowStep::NeedBlock => {}
             }
             let Some(ref mut fast) = self.fast else {
                 return Ok(None);
@@ -930,11 +966,17 @@ impl StreamReader {
             // the lock or is inside `py.detach`, and `try_next_fast_nonblocking` never detaches
             // or invokes user Python callbacks.
             let inner = unsafe { self.state.get_mut_unchecked() };
-            if let Some(res) = inner.try_next_fast_nonblocking(py)? {
-                return Ok(res);
+            match inner.try_next_fast_nonblocking(py)? {
+                FastRowStep::Row(ptr) => return Ok(Some(unsafe { py_from_owned_ptr(py, ptr) })),
+                FastRowStep::Eof => return Ok(None),
+                FastRowStep::NeedBlock => {}
             }
         }
+        self.next_slow(py)
+    }
 
+    #[cold]
+    fn next_slow(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         if self.closed.load(Ordering::Acquire) {
             return Ok(None);
         }

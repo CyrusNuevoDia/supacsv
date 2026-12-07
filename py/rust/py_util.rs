@@ -151,7 +151,7 @@ unsafe fn new_field_str_impl<const COMPACT_ASCII: bool>(
         16..=31 => short_field!(u128),
         _ => (),
     }
-    if !source_is_ascii {
+    if !source_is_ascii && !bytes.is_ascii() {
         return unsafe { new_py_str(py, bytes) };
     }
     let value = unsafe { ffi::PyUnicode_New(bytes.len() as ffi::Py_ssize_t, 127) };

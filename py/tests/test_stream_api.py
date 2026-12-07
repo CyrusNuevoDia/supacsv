@@ -206,3 +206,38 @@ def test_stream_large_multiblock_parity(tmp_path: Path) -> None:
     with supacsv.stream.load(path, skip=2) as rows:
         first_five = [next(rows) for _ in range(5)]
     assert first_five == expected_dicts[:5]
+
+
+def test_stream_parallel_numeric_dense_parity_and_early_close(tmp_path: Path) -> None:
+    """Exercise parallel unquoted numeric-dense streaming across >512 KB chunks."""
+    lines = ["seq,sensor,x,y,temp,ok,tag"]
+    for i in range(18_000):
+        ok = "true" if i % 2 == 0 else "false"
+        tag = f"t{i % 5}"
+        lines.append(
+            f"{i},{i % 900},{i * 0.000125:.6f},{(i % 7) * 1.5e-7:.2e},"
+            f"{20 + (i % 40) * 0.5:.1f},{ok},{tag}"
+        )
+    raw = ("\n".join(lines) + "\n").encode("utf-8")
+    assert len(raw) > 512 * 1024
+
+    path = tmp_path / "numeric_dense.csv"
+    path.write_bytes(raw)
+
+    expected_dicts = supacsv.load(path)
+    with supacsv.stream.load(path) as rows:
+        assert list(rows) == expected_dicts
+
+    with supacsv.stream.loads(raw) as rows:
+        assert list(rows) == expected_dicts
+
+    expected_tuples = supacsv.load(path, header=False)
+    with supacsv.stream.load(path, header=False) as rows:
+        assert list(rows) == expected_tuples
+
+    with supacsv.stream.load(path, limit=150) as rows:
+        assert list(rows) == expected_dicts[:150]
+
+    with supacsv.stream.load(path) as rows:
+        first_five = [next(rows) for _ in range(5)]
+    assert first_five == expected_dicts[:5]

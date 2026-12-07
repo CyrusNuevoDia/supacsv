@@ -52,6 +52,7 @@ pub(super) const FLOAT_SLOTS: usize = 8192;
 pub(super) struct BoxedNumbers {
     pub(super) small_ints: Vec<Py<PyAny>>,
     pub(super) floats: Vec<Option<Py<PyAny>>>,
+    pub(super) empty_str: Option<Py<PyAny>>,
 }
 
 #[derive(Default)]
