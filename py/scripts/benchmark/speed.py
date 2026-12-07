@@ -2,7 +2,8 @@
 
 Usage:
     uv run --with pyperf --with pandas --with polars --with pyarrow \\
-        python scripts/benchmark/speed.py [filter] [--lib a,b,c|*] [--json out] [--fast]
+        python scripts/benchmark/speed.py [filter] [--lib a,b,c|*] \\
+            [--json out] [--fast] [--fresh]
 """
 
 from __future__ import annotations
@@ -14,16 +15,24 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-import pyperf
+import typer
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cache import cache_key, load_cached, save_cached
 from cases import DATASETS_DIR, filter_suite, prepare_case, warmup_tiny
+
+app = typer.Typer(
+    add_completion=False,
+    help="pyperf-backed throughput runner for CPython benchmarks.",
+)
 
 
 def _run_single_pyperf(mode: str, dataset: str, lib: str) -> None:
     """Entry point invoked inside an isolated pyperf subprocess."""
+    import pyperf
+
     warmup_tiny(lib)
     _, run_once = prepare_case(mode, dataset, lib)
 
@@ -41,6 +50,8 @@ def _bench_case(
     *,
     fast: bool,
 ) -> dict[str, Any]:
+    import pyperf
+
     size_bytes = (DATASETS_DIR / dataset).stat().st_size
     size_mb = size_bytes / (1024.0 * 1024.0)
     is_large = size_bytes > 50_000_000
@@ -97,48 +108,76 @@ def _bench_case(
     }
 
 
-def main() -> None:
-    raw_args = sys.argv[1:]
-    if "--single" in raw_args:
-        idx = raw_args.index("--single")
-        if idx + 3 < len(raw_args):
-            mode, dataset, lib = (
-                raw_args[idx + 1],
-                raw_args[idx + 2],
-                raw_args[idx + 3],
-            )
-            # Strip our 4 custom args before pyperf.Runner parses sys.argv
-            remaining = raw_args[:idx] + raw_args[idx + 4 :]
-            sys.argv = [sys.argv[0], *remaining]
-            _run_single_pyperf(mode, dataset, lib)
-            return
+def bench_case(
+    mode: str,
+    dataset: str,
+    lib: str,
+    *,
+    fast: bool = False,
+    fresh: bool = False,
+) -> tuple[dict[str, Any], bool]:
+    """Run or load a cached pyperf throughput benchmark.
 
-    flt: str | None = None
-    lib_filter: str | None = None
-    json_out: str | None = None
-    fast = False
-    quiet = False
+    Returns ``(record, from_cache)``.
+    """
+    kind = "speed-fast" if fast else "speed"
+    key = cache_key(kind, mode, dataset, lib)
+    if not fresh:
+        cached = load_cached(key)
+        if cached is not None:
+            return cached, True
+    rec = _bench_case(mode, dataset, lib, fast=fast)
+    save_cached(key, rec)
+    return rec, False
 
-    i = 0
-    while i < len(raw_args):
-        arg = raw_args[i]
-        if arg == "--lib" and i + 1 < len(raw_args):
-            i += 1
-            lib_filter = raw_args[i]
-        elif arg.startswith("--lib="):
-            lib_filter = arg.split("=", 1)[1]
-        elif arg == "--json" and i + 1 < len(raw_args):
-            i += 1
-            json_out = raw_args[i]
-        elif arg == "--fast":
-            fast = True
-        elif arg == "--quiet":
-            quiet = True
-        elif not arg.startswith("-") and flt is None:
-            flt = arg
-        i += 1
 
-    cases = filter_suite(flt, lib_filter)
+@app.command()
+def main(
+    flt: Annotated[
+        str | None,
+        typer.Argument(
+            metavar="FILTER",
+            help="Substring filter matching mode or dataset name.",
+        ),
+    ] = None,
+    lib: Annotated[
+        str | None,
+        typer.Option(
+            "--lib",
+            help="Comma-separated libraries to run, or 'all'/'*'.",
+        ),
+    ] = None,
+    json_out: Annotated[
+        Path | None,
+        typer.Option(
+            "--json",
+            help="Write results as JSON to this path.",
+        ),
+    ] = None,
+    fast: Annotated[
+        bool,
+        typer.Option(
+            "--fast",
+            help="Use pyperf --fast mode for quicker runs.",
+        ),
+    ] = False,
+    fresh: Annotated[
+        bool,
+        typer.Option(
+            "--fresh",
+            "--no-cache",
+            help="Bypass cached results and overwrite them.",
+        ),
+    ] = False,
+    quiet: Annotated[
+        bool,
+        typer.Option(
+            "--quiet",
+            help="Suppress progress output.",
+        ),
+    ] = False,
+) -> None:
+    cases = filter_suite(flt, lib)
     if not quiet:
         print(
             f"Running pyperf benchmarks on {platform.machine()} · "
@@ -146,21 +185,34 @@ def main() -> None:
         )
 
     results: list[dict[str, Any]] = []
-    for mode, dataset, lib in cases:
-        rec = _bench_case(mode, dataset, lib, fast=fast)
+    for mode, dataset, lib_name in cases:
+        rec, cached = bench_case(mode, dataset, lib_name, fast=fast, fresh=fresh)
         results.append(rec)
         if not quiet:
+            tag = " (cached)" if cached else ""
             print(
-                f"  {mode:13s} | {dataset:26s} | {lib:11s} | "
+                f"  {mode:13s} | {dataset:26s} | {lib_name:11s} | "
                 f"{rec['mib_per_s']:8.1f} MB/s | "
-                f"{rec['median_ms']:8.2f} ms (±{rec['stdev_ms']:.2f} ms)"
+                f"{rec['median_ms']:8.2f} ms (±{rec['stdev_ms']:.2f} ms){tag}"
             )
 
-    if json_out:
-        Path(json_out).write_text(
-            json.dumps(results, indent=2) + "\n", encoding="utf-8"
-        )
+    if json_out is not None:
+        json_out.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
-    main()
+    raw_args = sys.argv[1:]
+    if "--single" in raw_args:
+        idx = raw_args.index("--single")
+        if idx + 3 < len(raw_args):
+            mode_arg, dataset_arg, lib_arg = (
+                raw_args[idx + 1],
+                raw_args[idx + 2],
+                raw_args[idx + 3],
+            )
+            # Strip our 4 custom args before pyperf.Runner parses sys.argv
+            remaining = raw_args[:idx] + raw_args[idx + 4 :]
+            sys.argv = [sys.argv[0], *remaining]
+            _run_single_pyperf(mode_arg, dataset_arg, lib_arg)
+            sys.exit(0)
+    app()

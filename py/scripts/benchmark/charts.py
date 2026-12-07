@@ -7,12 +7,20 @@ import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 from xml.sax.saxutils import escape
+
+import typer
 
 BENCH_SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_SCRIPTS_DIR.parents[2]
 OUT_CSV = REPO_ROOT / "py" / "benchmarks" / "cpython.csv"
 ASSETS_DIR = REPO_ROOT / "assets"
+
+app = typer.Typer(
+    add_completion=False,
+    help="Generate static speed-vs-RAM SVG charts from py/benchmarks/cpython.csv.",
+)
 
 
 @dataclass
@@ -359,9 +367,25 @@ def _render_svg(
     print(f"Wrote {out_path}")
 
 
-def main() -> None:
+@app.command()
+def main(
+    csv_path: Annotated[
+        Path,
+        typer.Option(
+            "--csv",
+            help="Input benchmark CSV file.",
+        ),
+    ] = OUT_CSV,
+    out_dir: Annotated[
+        Path,
+        typer.Option(
+            "--out-dir",
+            help="Output directory for generated SVG charts.",
+        ),
+    ] = ASSETS_DIR,
+) -> None:
     by_key: dict[tuple[str, str], list[Point]] = {}
-    with OUT_CSV.open("r", encoding="utf-8", newline="") as f:
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
             key = (row["mode"], row["dataset"])
             speed_val = row.get("mib_per_s") or row["mb_per_s"]
@@ -412,7 +436,7 @@ def main() -> None:
         "Apple M3 Max (arm64) · pyperf median · Peak RSS Δ from isolated subprocesses",
         parse_panels,
         cols=2,
-        out_path=ASSETS_DIR / "speed-vs-ram-cpython.svg",
+        out_path=out_dir / "speed-vs-ram-cpython.svg",
     )
 
     encode_panels = [
@@ -452,9 +476,9 @@ def main() -> None:
         "Apple M3 Max (arm64) · pyperf median · Peak RSS Δ from isolated subprocesses",
         encode_panels,
         cols=2,
-        out_path=ASSETS_DIR / "encode-speed-vs-ram-cpython.svg",
+        out_path=out_dir / "encode-speed-vs-ram-cpython.svg",
     )
 
 
 if __name__ == "__main__":
-    main()
+    app()
