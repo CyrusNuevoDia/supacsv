@@ -16,7 +16,7 @@ const CHROME_CANDIDATES = [
 
 function findChromeBinary(): string {
   for (const candidate of CHROME_CANDIDATES) {
-    if (fs.existsSync(candidate)) return candidate;
+    if (fs.existsSync(candidate)) {return candidate;}
   }
   throw new Error(
     `Could not find Chrome/Chromium binary. Checked: ${CHROME_CANDIDATES.join(", ")}`
@@ -60,7 +60,7 @@ class CDPClient {
       const msg = JSON.parse(String(event.data)) as CDPResponse;
       if (msg.id !== undefined) {
         const entry = this.pending.get(msg.id);
-        if (!entry) return;
+        if (!entry) {return;}
         this.pending.delete(msg.id);
         if (msg.error) {
           entry.reject(new Error(`CDP error ${msg.error.code}: ${msg.error.message}`));
@@ -505,7 +505,7 @@ async function waitForDevToolsPort(stderr: ReadableStream<Uint8Array>): Promise<
   const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     const { value, done } = await reader.read();
-    if (done) break;
+    if (done) {break;}
     buffer += decoder.decode(value, { stream: true });
     const match = buffer.match(/DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//);
     if (match?.[1]) {
@@ -517,16 +517,16 @@ async function waitForDevToolsPort(stderr: ReadableStream<Uint8Array>): Promise<
 }
 
 function formatSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024 * 1024) {return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;}
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
-function formatTable(results: BenchMetric[]): void {
-  const byDataset = new Map<string, BenchMetric[]>();
+function formatTable(results: Array<BenchMetric>): void {
+  const byDataset = new Map<string, Array<BenchMetric>>();
   for (const row of results) {
     const list = byDataset.get(row.dataset);
-    if (list) list.push(row);
-    else byDataset.set(row.dataset, [row]);
+    if (list) {list.push(row);}
+    else {byDataset.set(row.dataset, [row]);}
   }
 
   for (const [dataset, rows] of byDataset) {
@@ -553,27 +553,27 @@ async function main(): Promise<void> {
   const isEncode = args.includes("--encode");
   let libFilterRaw: string | undefined;
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--lib" && i + 1 < args.length) libFilterRaw = args[++i];
-    else if (args[i]!.startsWith("--lib=")) libFilterRaw = args[i]!.slice(6);
+    if (args[i] === "--lib" && i + 1 < args.length) {libFilterRaw = args[++i];}
+    else if (args[i]!.startsWith("--lib=")) {libFilterRaw = args[i]!.slice(6);}
   }
-  const allowedLibs: string[] | null = (() => {
-    if (!libFilterRaw || libFilterRaw.trim() === "*" || libFilterRaw.trim().toLowerCase() === "all") return null;
-    const map: Record<string, string> = {
-      supacsv: "supacsv",
-      "supacsv/client": "supacsv",
-      csvjs: "supacsv",
-      d3: "d3",
-      "d3-dsv": "d3",
-      papa: "papa",
-      papaparse: "papa",
-      stdcsv: "stdcsv",
-      "@std/csv": "stdcsv",
-      csv: "csv",
-      csvsync: "csv",
-    };
+  const allowedLibs: Array<string> | null = (() => {
+    if (!libFilterRaw || libFilterRaw.trim() === "*" || libFilterRaw.trim().toLowerCase() === "all") {return null;}
+    const map = new Map<string, string>([
+      ["supacsv", "supacsv"],
+      ["supacsv/client", "supacsv"],
+      ["csvjs", "supacsv"],
+      ["d3", "d3"],
+      ["d3-dsv", "d3"],
+      ["papa", "papa"],
+      ["papaparse", "papa"],
+      ["stdcsv", "stdcsv"],
+      ["@std/csv", "stdcsv"],
+      ["csv", "csv"],
+      ["csvsync", "csv"],
+    ]);
     return libFilterRaw
       .split(",")
-      .map((s) => map[s.trim().toLowerCase()] ?? s.trim().toLowerCase())
+      .map((s) => map.get(s.trim().toLowerCase()) ?? s.trim().toLowerCase())
       .filter(Boolean);
   })();
 
@@ -647,7 +647,7 @@ async function main(): Promise<void> {
       throw new Error(`Benchmark failed in browser: ${JSON.stringify(evalRes.exceptionDetails)}`);
     }
 
-    const value = (evalRes.result as { value?: { userAgent: string; results: BenchMetric[] } })
+    const value = (evalRes.result as { value?: { userAgent: string; results: Array<BenchMetric> } })
       ?.value;
     if (!value) {
       throw new Error("Empty benchmark result from Chrome");
@@ -663,7 +663,7 @@ async function main(): Promise<void> {
     cdp?.close();
     chrome.kill();
     await chrome.exited;
-    server.stop(true);
+    void server.stop(true);
     fs.rmSync(profileDir, { recursive: true, force: true });
     fs.rmSync(TMP_DIR, { recursive: true, force: true });
   }

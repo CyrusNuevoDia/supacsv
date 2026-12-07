@@ -1,16 +1,16 @@
 # supacsv benchmarks
 
-**`supacsv` is the fastest drop-in replacement for Python's built-in `csv` module — up to 2.9× faster reading, 2.8× faster constant-memory streaming, and 47.8× faster writing than stdlib `csv` (crossing 4.3 GB/s) with zero dependencies.**
+**`supacsv` is the fastest Python CSV/TSV library — 2.8×–6.1× faster parsing (crossing 1.1 GB/s), 2.8×–6.5× faster constant-memory streaming, and 3.2×–101.1× faster encoding (up to 11.5 GB/s) with zero dependencies.**
 
 ## Summary
 
-Geometric-mean speedup ranges of `supacsv` (`from supacsv import csv`) over every library across rows and dicts (`reader`, `DictReader`, `writer`, `DictWriter`):
+Geometric-mean speedup ranges of the default top-level `supacsv` API (`supacsv.load`, `supacsv.stream.load`, `supacsv.dumps`) across rows and dicts:
 
-| Operation | CPython `3.14.10` |
+| Operation | CPython `3.15.2` |
 | --- | ---: |
-| Parsing | **1.5×–2.9×** faster (76–160 MB/s) |
-| Streaming | **1.9×–4.4×** faster (221–331 MB/s, <1 MB RSS) |
-| Encoding | **1.7×–65.8×** faster (2,252–4,377 MB/s) |
+| Parsing | **2.8×–6.1×** faster (168–1,108 MB/s) |
+| Streaming | **2.8×–6.5×** faster (301–443 MB/s, <5 MB RSS) |
+| Encoding | **3.2×–101.1×** faster (2,087–11,462 MB/s) |
 
 ## Charts
 
@@ -21,15 +21,15 @@ Geometric-mean speedup ranges of `supacsv` (`from supacsv import csv`) over ever
 ## Methodology
 
 - **Throughput & memory:** Throughput is measured sequentially with [`pyperf`](https://pyperf.readthedocs.io/) across isolated worker subprocesses with automatic loop calibration and warmup discarding; Peak RSS Δ (`ru_maxrss`) is measured in separate isolated subprocesses after a 2-row init warmup and before full-file execution so allocator arenas cannot skew memory readings.
-- **Drop-in parity:** In reading and streaming modes, `supacsv` and stdlib `csv` produce identical `list[str]` / `dict[str, str]` rows while preserving exact text file cursor position and live `field_size_limit()` enforcement; `polars` and `pandas` materialize Python rows/dicts (`.rows()`, `.values.tolist()`, `.to_dicts()`, `.to_dict("records")`) for apples-to-apples comparison.
-- **Environment:** Apple M3 Max (`arm64`) · `CPython 3.14.10` · `supacsv 1.0.0`, Python stdlib `csv`, `polars`, `pyarrow`, and `pandas`.
+- **Apples-to-apples row materialization:** `supacsv` uses its default top-level API (`supacsv.load`, `supacsv.stream.load`, `supacsv.dumps`, which auto-casts and strips UTF-8 BOMs), returning immutable `tuple` / `frozendict` rows; `stdlib csv` uses `reader` / `DictReader` / `writer` / `DictWriter`; `polars` and `pandas` materialize Python rows/dicts (`.rows()`, `.values.tolist()`, `.to_dicts()`, `.to_dict("records")`) for apples-to-apples comparison.
+- **Environment:** Apple M3 Max (`arm64`) · `CPython 3.15.2` · `supacsv 1.0.0`, Python stdlib `csv`, `polars 2.2.0`, `pyarrow 26.0.1`, and `pandas 3.1.2`.
 
 ## Reproducing the results
 
 Run benchmarks with `just` or `uv` (datasets live in `datasets/`, populated by `bun run datasets/prepare.ts` or `just benchmark`):
 
 ```bash
-just py benchmark
+just py benchmark --lib all
 ```
 
 Or run the individual scripts in `py/scripts/benchmark/`:
@@ -43,8 +43,8 @@ uv run python scripts/benchmark/charts.py
 
 ## Raw results
 
-These benchmarks compare `supacsv` against Python's stdlib `csv`, `polars`, `pyarrow`, and `pandas` across `reader`, `DictReader`, 1M-row streaming, `writer`, and `DictWriter`, from `2.8 MB` (53,940 rows) to `173 MB` (1,000,000 rows).
+These benchmarks compare `supacsv` against Python's stdlib `csv`, `polars`, `pyarrow`, and `pandas` across whole-file row/dict parsing, 1M-row streaming, and row/dict encoding, from `12.2 MB` (86,437 rows) to `165 MB` (1,000,000 rows).
 
 Full raw results are published right in this directory:
 
-- [cpython.csv](cpython.csv) — `reader`, `DictReader`, 1M-row streaming, `writer`, and `DictWriter` (median ms, MB/s, Peak RSS Δ)
+- [cpython.csv](cpython.csv) — whole-file parsing, 1M-row streaming, and encoding across rows and dicts (median ms, MB/s, Peak RSS Δ)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -104,6 +105,13 @@ def _place_labels(
         (36, 24, "start"),
         (56, -24, "start"),
         (56, 24, "start"),
+        (18, -32, "start"),
+        (36, -38, "start"),
+        (56, -38, "start"),
+        (56, 38, "start"),
+        (76, -20, "start"),
+        (76, 0, "start"),
+        (76, 20, "start"),
     ]
 
     for p in order:
@@ -223,13 +231,13 @@ def _render_panel(
     out.append(
         f'<text x="{plot_x + plot_w / 2:.1f}" y="{plot_y + plot_h + 31:.1f}" '
         f'text-anchor="middle" font-size="10" fill="#64748B">'
-        f"Speed (MiB/s · faster →)</text>"
+        f"Speed (MB/s · faster →)</text>"
     )
     out.append(
         f'<text x="{plot_x - 44:.1f}" y="{plot_y + plot_h / 2:.1f}" '
         f'text-anchor="middle" transform="rotate(-90 {plot_x - 44:.1f} '
         f'{plot_y + plot_h / 2:.1f})" font-size="10" fill="#64748B">'
-        f"Peak RSS Δ (MiB) · leaner →</text>"
+        f"Peak RSS Δ (MB) · leaner →</text>"
     )
 
     for p in pts:
@@ -368,38 +376,39 @@ def main() -> None:
 
     parse_panels = [
         (
-            "airports.csv (reader)",
-            "12.2 MiB · 86,483 rows · list[list[str]]",
+            "airports.csv (rows)",
+            "12.2 MB · 86,437 rows · header=False",
             by_key[("reader", "airports.csv")],
         ),
         (
-            "i18n-catalog-utf8.csv (reader)",
-            '15.9 MiB · 50k rows · 73% non-ASCII + 100k ""',
+            "i18n-catalog-utf8.csv (rows)",
+            '15.9 MB · 50k rows · 73% non-ASCII + 100k ""',
             by_key[("reader", "i18n-catalog-utf8.csv")],
         ),
         (
-            "crm-multiline-crlf.csv (DictReader)",
-            "14.9 MiB · 25k rows · BOM + CRLF + multiline",
+            "crm-multiline-crlf.csv (dicts)",
+            "14.9 MB · 25k rows · BOM + CRLF + multiline",
             by_key[("dict_reader", "crm-multiline-crlf.csv")],
         ),
         (
-            "telemetry-wide-120cols.csv (DictReader)",
-            "17.8 MiB · 20k rows × 120 cols · list[dict]",
+            "telemetry-wide-120cols.csv (dicts)",
+            "17.8 MB · 20k rows × 120 cols · header=True",
             by_key[("dict_reader", "telemetry-wide-120cols.csv")],
         ),
         (
-            "customers-1M.csv (stream reader)",
-            "165 MiB · 1M rows (10× scaled) · constant-memory",
+            "customers-1M.csv (stream rows)",
+            "165 MB · 1M rows (10× scaled) · constant-memory",
             by_key[("stream_reader", "customers-1000000.csv")],
         ),
         (
-            "customers-1M.csv (stream DictReader)",
-            "165 MiB · 1M rows (10× scaled) · constant-memory",
+            "customers-1M.csv (stream dicts)",
+            "165 MB · 1M rows (10× scaled) · constant-memory",
             by_key[("stream_dict", "customers-1000000.csv")],
         ),
     ]
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
     _render_svg(
-        "CSV reading: speed vs. peak RSS Δ (CPython 3.14)",
+        f"CSV reading: speed vs. peak RSS Δ (CPython {py_ver})",
         "Apple M3 Max (arm64) · pyperf median · Peak RSS Δ from isolated subprocesses",
         parse_panels,
         cols=2,
@@ -408,38 +417,38 @@ def main() -> None:
 
     encode_panels = [
         (
-            "airports.csv (writer)",
-            "12.2 MiB · 86,483 rows · writerows()",
+            "airports.csv (rows)",
+            "12.2 MB · 86,437 rows · sequence rows",
             by_key[("write_rows", "airports.csv")],
         ),
         (
-            "i18n-catalog-utf8.csv (writer)",
-            "15.9 MiB · 50k rows · UTF-8 writerows()",
+            "i18n-catalog-utf8.csv (rows)",
+            "15.9 MB · 50k rows · UTF-8 sequence rows",
             by_key[("write_rows", "i18n-catalog-utf8.csv")],
         ),
         (
-            "crm-multiline-crlf.csv (DictWriter)",
-            "14.9 MiB · 25k rows · BOM + CRLF + multiline",
+            "crm-multiline-crlf.csv (dicts)",
+            "14.9 MB · 25k rows · BOM + CRLF + multiline",
             by_key[("write_dicts", "crm-multiline-crlf.csv")],
         ),
         (
-            "iot-numeric-dense.csv (writer)",
-            "18.5 MiB · 200k rows · real int/float rows",
+            "iot-numeric-dense.csv (rows)",
+            "18.5 MB · 200k rows · real int/float rows",
             by_key[("write_rows", "iot-numeric-dense.csv")],
         ),
         (
-            "customers-1M.csv (writer)",
-            "165 MiB · 1M rows (10× scaled) · writerows()",
+            "customers-1M.csv (rows)",
+            "165 MB · 1M rows (10× scaled) · sequence rows",
             by_key[("write_rows", "customers-1000000.csv")],
         ),
         (
-            "customers-1M.csv (DictWriter)",
-            "165 MiB · 1M rows (10× scaled) · DictWriter.writerows()",
+            "customers-1M.csv (dicts)",
+            "165 MB · 1M rows (10× scaled) · dict rows",
             by_key[("write_dicts", "customers-1000000.csv")],
         ),
     ]
     _render_svg(
-        "CSV writing: speed vs. peak RSS Δ (CPython 3.14)",
+        f"CSV writing: speed vs. peak RSS Δ (CPython {py_ver})",
         "Apple M3 Max (arm64) · pyperf median · Peak RSS Δ from isolated subprocesses",
         encode_panels,
         cols=2,

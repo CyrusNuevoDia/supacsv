@@ -1,11 +1,27 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { fileURLToPath } from "node:url";
-import type * as CSVType from "../../src/index";
-import type * as ParallelType from "../../src/parallel/threads";
+import type { parse as csvParse, stream as csvStream, stringify as csvStringify } from "../../src/index";
+import type { parse as parallelParseFn, terminateWorkers as terminateWorkersFn } from "../../src/parallel/threads";
 
-const benchDir = path.dirname(fileURLToPath(import.meta.url));
+interface CSVModule {
+  parse: typeof csvParse;
+  stream: typeof csvStream;
+  stringify: typeof csvStringify;
+}
+
+interface ParallelModule {
+  parse: typeof parallelParseFn;
+  terminateWorkers: typeof terminateWorkersFn;
+}
+
+interface PolarsReadOpts {
+  sep: string;
+  hasHeader: boolean;
+  inferSchemaLength?: number;
+}
+
+const benchDir = import.meta.dirname;
 const datasetsDir = path.resolve(benchDir, "..", "..", "..", "datasets");
 
 const file = process.argv[2];
@@ -21,7 +37,7 @@ function parseNumFlag(flag: string, def: number): number {
   const idx = process.argv.indexOf(flag);
   if (idx !== -1 && idx + 1 < process.argv.length) {
     const v = Number(process.argv[idx + 1]);
-    if (Number.isFinite(v) && v >= 0) return Math.floor(v);
+    if (Number.isFinite(v) && v >= 0) {return Math.floor(v);}
   }
   return def;
 }
@@ -69,35 +85,37 @@ function forceGC(): void {
     return;
   }
   const gcFn = (globalThis as Record<string, unknown>).gc as (() => void) | undefined;
-  if (gcFn) gcFn();
+  if (gcFn) {gcFn();}
 }
 
 async function settleMemory(): Promise<void> {
   // Yield a macrotask so JSC's conservative stack scanner drops dead setup frames before baseline RSS.
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 20);
+  });
   forceGC();
 }
 
-async function loadCSV(): Promise<typeof CSVType> {
+async function loadCSV(): Promise<CSVModule> {
   const distEntry = new URL("../../dist/index.mjs", import.meta.url).href;
-  return (await import(distEntry)) as typeof CSVType;
+  return (await import(distEntry)) as CSVModule;
 }
 
-async function loadParallel(): Promise<typeof ParallelType> {
+async function loadParallel(): Promise<ParallelModule> {
   const parallelEntry = new URL("../../dist/parallel-threads.mjs", import.meta.url).href;
-  return (await import(parallelEntry)) as typeof ParallelType;
+  return (await import(parallelEntry)) as ParallelModule;
 }
 // Warm up ONLY the active library on a tiny 2-row sample BEFORE GC & baseMem
 const tinyStr = isTsv ? 'a\tb\n"x\t1"\t2\n' : 'a,b\n"x,1",2\n';
 const tinyWasmBytes = new TextEncoder().encode("a".repeat(9000) + delim + 'b\n"x",2\n');
-const toMB = (n: number) => Number((n / 1048576).toFixed(2));
+const toMB = (n: number) => Number((n / 1_048_576).toFixed(2));
 
 if (isStream) {
   let runStreamPass: () => Promise<number>;
 
   if (lib === "supacsv") {
     const CSV = await loadCSV();
-    await CSV.stream.parse([tinyWasmBytes], { delimiter: delim, newline: "\n", header: useHeader, cast: isCast }, () => {});
+    CSV.stream.parse([tinyWasmBytes], { delimiter: delim, newline: "\n", header: useHeader, cast: isCast }, () => {});
     runStreamPass = async () => {
       let count = 0;
       await CSV.stream.parse(
@@ -121,7 +139,7 @@ if (isStream) {
           header: useHeader,
           dynamicTyping: isCast,
           skipEmptyLines: true,
-          chunk: (r: { data: unknown[] }) => {
+          chunk: (r: { data: Array<unknown> }) => {
             count += r.data.length;
           },
           complete: () => resolve(),
@@ -145,16 +163,16 @@ if (isStream) {
       let count = 0;
       const text = fs.readFileSync(fullPath, "utf8");
       const conv = (row: unknown) => {
-        if (isCast) (d3.autoType as (r: unknown) => unknown)(row);
+        if (isCast) {(d3.autoType as (r: unknown) => unknown)(row);}
         count++;
         return null;
       };
       if (useHeader) {
-        if (isTsv) d3.tsvParse(text, conv as never);
-        else d3.csvParse(text, conv as never);
+        if (isTsv) {d3.tsvParse(text, conv as never);}
+        else {d3.csvParse(text, conv as never);}
       } else {
-        if (isTsv) d3.tsvParseRows(text, conv as never);
-        else d3.csvParseRows(text, conv as never);
+        if (isTsv) {d3.tsvParseRows(text, conv as never);}
+        else {d3.csvParseRows(text, conv as never);}
       }
       return count;
     };
@@ -171,7 +189,7 @@ if (isStream) {
       const webStream = Readable.toWeb(fs.createReadStream(fullPath, { highWaterMark: 256 * 1024 }))
         .pipeThrough(new TextDecoderStream() as never)
         .pipeThrough(new CsvParseStream({ skipFirstRow: useHeader, separator: delim }) as never) as AsyncIterable<unknown>;
-      for await (const _ of webStream) count++;
+      for await (const _ of webStream) {count++;}
       return count;
     };
   } else if (lib === "csvsync") {
@@ -257,14 +275,14 @@ if (isStream) {
 
   const timer = setInterval(() => {
     const m = process.memoryUsage();
-    if (m.rss > peakRss) peakRss = m.rss;
-    if (m.heapUsed > peakHeap) peakHeap = m.heapUsed;
+    if (m.rss > peakRss) {peakRss = m.rss;}
+    if (m.heapUsed > peakHeap) {peakHeap = m.heapUsed;}
   }, 15);
   timer.unref?.();
 
   let rowCount = 0;
   let warmupsUsed = 0;
-  const timesMs: number[] = [];
+  const timesMs: Array<number> = [];
   try {
     if (isAdaptive) {
       const t0 = performance.now();
@@ -273,7 +291,7 @@ if (isStream) {
       if (pass1Ms >= 10_000) {
         // Slow pass (>= 10 s): JIT already settled in first ~1% of stream; 1 pass is sufficient
         timesMs.push(pass1Ms);
-      } else if (pass1Ms >= 2_500) {
+      } else if (pass1Ms >= 2500) {
         timesMs.push(pass1Ms);
         const t1 = performance.now();
         rowCount = await runStreamPass();
@@ -305,14 +323,14 @@ if (isStream) {
   timesMs.sort((a, b) => a - b);
   const p50Ms = timesMs[Math.floor((timesMs.length - 1) * 0.5)]!;
   const endMem = process.memoryUsage();
-  if (endMem.rss > peakRss) peakRss = endMem.rss;
-  if (endMem.heapUsed > peakHeap) peakHeap = endMem.heapUsed;
+  if (endMem.rss > peakRss) {peakRss = endMem.rss;}
+  if (endMem.heapUsed > peakHeap) {peakHeap = endMem.heapUsed;}
 
   forceGC();
   const postGCMem = process.memoryUsage();
-  if (postGCMem.rss > peakRss) peakRss = postGCMem.rss;
+  if (postGCMem.rss > peakRss) {peakRss = postGCMem.rss;}
 
-  const mbPerSec = Number(((fileSize / 1048576) / (p50Ms / 1000)).toFixed(2));
+  const mbPerSec = Number(((fileSize / 1_048_576) / (p50Ms / 1000)).toFixed(2));
   console.log(
     JSON.stringify({
       file,
@@ -375,16 +393,13 @@ if (isStream) {
       })
     );
   } finally {
-    if (cleanup) await cleanup();
+    if (cleanup) {await cleanup();}
   }
 } else if (isEncode) {
   async function loadEncodeData() {
     const CSV = await loadCSV();
     const bytes = fs.readFileSync(fullPath);
-    const rows = CSV.parse(bytes, { delimiter: delim, newline: nl, header: true, cast: true }) as Record<
-      string,
-      unknown
-    >[];
+    const rows = CSV.parse<Record<string, unknown>>(bytes, { delimiter: delim, newline: nl, header: true, cast: true });
     return { rows, cols: Object.keys(rows[0]!) };
   }
   const { rows, cols } = await loadEncodeData();
@@ -402,7 +417,8 @@ if (isStream) {
     encodeFn = () => Papa.unparse(rows, { header: true, delimiter: delim, newline: "\n" });
   } else if (lib === "d3") {
     const d3 = await import("d3-dsv");
-    isTsv ? d3.tsvFormat(tinyRows) : d3.csvFormat(tinyRows);
+    if (isTsv) {d3.tsvFormat(tinyRows);}
+    else {d3.csvFormat(tinyRows);}
     encodeFn = () => (isTsv ? d3.tsvFormat(rows) : d3.csvFormat(rows));
   } else if (lib === "stdcsv") {
     const { stringify: denoStringify } = await import("@std/csv");
@@ -430,8 +446,8 @@ if (isStream) {
   let peakHeap = baseMem.heapUsed;
   const timer = setInterval(() => {
     const m = process.memoryUsage();
-    if (m.rss > peakRss) peakRss = m.rss;
-    if (m.heapUsed > peakHeap) peakHeap = m.heapUsed;
+    if (m.rss > peakRss) {peakRss = m.rss;}
+    if (m.heapUsed > peakHeap) {peakHeap = m.heapUsed;}
   }, 5);
   timer.unref?.();
   let out: string;
@@ -441,11 +457,11 @@ if (isStream) {
     clearInterval(timer);
   }
   const peakMem = process.memoryUsage();
-  if (peakMem.rss > peakRss) peakRss = peakMem.rss;
-  if (peakMem.heapUsed > peakHeap) peakHeap = peakMem.heapUsed;
+  if (peakMem.rss > peakRss) {peakRss = peakMem.rss;}
+  if (peakMem.heapUsed > peakHeap) {peakHeap = peakMem.heapUsed;}
   forceGC();
   const postGCMem = process.memoryUsage();
-  if (postGCMem.rss > peakRss) peakRss = postGCMem.rss;
+  if (postGCMem.rss > peakRss) {peakRss = postGCMem.rss;}
 
   console.log(
     JSON.stringify({
@@ -498,8 +514,8 @@ if (isStream) {
   } else if (lib === "fastcsv") {
     const { parseString: fastCsvParseString } = await import("fast-csv");
     const parseAll = (input: string) =>
-      new Promise<unknown[]>((resolve, reject) => {
-        const out: unknown[] = [];
+      new Promise<Array<unknown>>((resolve, reject) => {
+        const out: Array<unknown> = [];
         fastCsvParseString(input, { headers: useHeader, delimiter: delim })
           .on("error", reject)
           .on("data", (row) => out.push(row))
@@ -510,8 +526,8 @@ if (isStream) {
   } else if (lib === "csvparser") {
     const { default: csvParser } = await import("csv-parser");
     const parseAll = (input: Uint8Array) =>
-      new Promise<unknown[]>((resolve, reject) => {
-        const out: unknown[] = [];
+      new Promise<Array<unknown>>((resolve, reject) => {
+        const out: Array<unknown> = [];
         const s = csvParser({ separator: delim });
         s.on("error", reject)
           .on("data", (row) => out.push(row))
@@ -527,8 +543,13 @@ if (isStream) {
     parseFn = () => neatCsv(Readable.from([bytes]), { separator: delim });
   } else if (lib === "polars") {
     const { default: pl } = await import("nodejs-polars");
-    pl.readCSV(Buffer.from(tinyStr), { sep: delim, ...(isCast ? {} : { inferSchemaLength: 0 }), hasHeader: useHeader }).toObject();
-    parseFn = () => pl.readCSV(bytes, { sep: delim, ...(isCast ? {} : { inferSchemaLength: 0 }), hasHeader: useHeader }).toObject();
+    const polarsOpts: PolarsReadOpts = {
+      sep: delim,
+      hasHeader: useHeader,
+    };
+    if (!isCast) {polarsOpts.inferSchemaLength = 0;}
+    pl.readCSV(Buffer.from(tinyStr), polarsOpts).toObject();
+    parseFn = () => pl.readCSV(bytes, polarsOpts).toObject();
   } else {
     throw new Error(`Unknown lib: ${lib}`);
   }
@@ -539,8 +560,8 @@ if (isStream) {
   let peakHeap = baseMem.heapUsed;
   const timer = setInterval(() => {
     const m = process.memoryUsage();
-    if (m.rss > peakRss) peakRss = m.rss;
-    if (m.heapUsed > peakHeap) peakHeap = m.heapUsed;
+    if (m.rss > peakRss) {peakRss = m.rss;}
+    if (m.heapUsed > peakHeap) {peakHeap = m.heapUsed;}
   }, 5);
   timer.unref?.();
   let result: unknown;
@@ -550,16 +571,16 @@ if (isStream) {
     clearInterval(timer);
   }
   const peakMem = process.memoryUsage();
-  if (peakMem.rss > peakRss) peakRss = peakMem.rss;
-  if (peakMem.heapUsed > peakHeap) peakHeap = peakMem.heapUsed;
+  if (peakMem.rss > peakRss) {peakRss = peakMem.rss;}
+  if (peakMem.heapUsed > peakHeap) {peakHeap = peakMem.heapUsed;}
   forceGC();
   const postGCMem = process.memoryUsage();
-  if (postGCMem.rss > peakRss) peakRss = postGCMem.rss;
+  if (postGCMem.rss > peakRss) {peakRss = postGCMem.rss;}
 
   const rowCount = Array.isArray(result)
     ? result.length
     : result && typeof result === "object"
-      ? (Object.values(result as Record<string, unknown[]>)[0]?.length ?? 0)
+      ? (Object.values(result as Record<string, Array<unknown>>)[0]?.length ?? 0)
       : 0;
 
   console.log(

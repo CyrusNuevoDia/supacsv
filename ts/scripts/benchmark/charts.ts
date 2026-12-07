@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import * as CSV from "../../src/index";
+import { parse as parseCSV } from "../../src/index";
 
 interface MitataRow {
   group: string;
@@ -34,14 +34,14 @@ interface Point {
 interface PanelSpec {
   title: string;
   subtitle: string;
-  points: Point[];
+  points: Array<Point>;
   yLabel?: string;
   rafThreshold?: number;
 }
 
 const args = process.argv.slice(2);
 const dataDirIdx = args.indexOf("--data-dir");
-const dataDir = dataDirIdx !== -1 && args[dataDirIdx + 1] ? args[dataDirIdx + 1]! : "/tmp";
+const _dataDir = dataDirIdx !== -1 && args[dataDirIdx + 1] ? args[dataDirIdx + 1]! : "/tmp";
 const outDir = path.resolve(import.meta.dir, "..", "..", "..", "assets");
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -49,8 +49,8 @@ function readJson<T>(filePath: string): T {
   return JSON.parse(fs.readFileSync(filePath, "utf8")) as T;
 }
 
-function readJsonl<T>(filePath: string): T[] {
-  if (!fs.existsSync(filePath)) return [];
+function readJsonl<T>(filePath: string): Array<T> {
+  if (!fs.existsSync(filePath)) {return [];}
   return fs
     .readFileSync(filePath, "utf8")
     .split(/\r?\n/)
@@ -59,22 +59,22 @@ function readJsonl<T>(filePath: string): T[] {
     .map((l) => JSON.parse(l) as T);
 }
 
-const LIB_META: Record<
+const LIB_META = new Map<
   string,
   { mitataName: string; chartLabel: string; kind: "csvjs" | "other" }
-> = {
-  supacsv: { mitataName: "supacsv", chartLabel: "supacsv", kind: "csvjs" },
-  "csvjs-str": { mitataName: "supacsv", chartLabel: "supacsv", kind: "csvjs" },
-  "csvjs-wasm": { mitataName: "supacsv", chartLabel: "supacsv", kind: "csvjs" },
-  d3: { mitataName: "d3-dsv", chartLabel: "d3-dsv", kind: "other" },
-  papa: { mitataName: "PapaParse", chartLabel: "PapaParse", kind: "other" },
-  csvparser: { mitataName: "csv-parser", chartLabel: "csv-parser", kind: "other" },
-  neatcsv: { mitataName: "neat-csv", chartLabel: "neat-csv", kind: "other" },
-  stdcsv: { mitataName: "@std/csv", chartLabel: "@std/csv", kind: "other" },
-  csvsync: { mitataName: "csv (sync)", chartLabel: "csv", kind: "other" },
-  fastcsv: { mitataName: "fast-csv", chartLabel: "fast-csv", kind: "other" },
-  polars: { mitataName: "nodejs-polars", chartLabel: "nodejs-polars", kind: "other" },
-};
+>([
+  ["supacsv", { mitataName: "supacsv", chartLabel: "supacsv", kind: "csvjs" }],
+  ["csvjs-str", { mitataName: "supacsv", chartLabel: "supacsv", kind: "csvjs" }],
+  ["csvjs-wasm", { mitataName: "supacsv", chartLabel: "supacsv", kind: "csvjs" }],
+  ["d3", { mitataName: "d3-dsv", chartLabel: "d3-dsv", kind: "other" }],
+  ["papa", { mitataName: "PapaParse", chartLabel: "PapaParse", kind: "other" }],
+  ["csvparser", { mitataName: "csv-parser", chartLabel: "csv-parser", kind: "other" }],
+  ["neatcsv", { mitataName: "neat-csv", chartLabel: "neat-csv", kind: "other" }],
+  ["stdcsv", { mitataName: "@std/csv", chartLabel: "@std/csv", kind: "other" }],
+  ["csvsync", { mitataName: "csv (sync)", chartLabel: "csv", kind: "other" }],
+  ["fastcsv", { mitataName: "fast-csv", chartLabel: "fast-csv", kind: "other" }],
+  ["polars", { mitataName: "nodejs-polars", chartLabel: "nodejs-polars", kind: "other" }],
+]);
 
 const ALL_INMEM_LIBS = [
   "supacsv",
@@ -109,30 +109,30 @@ const TRUE_STREAM_LIBS = [
 
 function escXml(s: string): string {
   return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replaceAll('&', "&amp;")
+    .replaceAll('<', "&lt;")
+    .replaceAll('>', "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
-function niceTicks(maxVal: number, targetCount: number): number[] {
+function niceTicks(maxVal: number, targetCount: number): Array<number> {
   const safeMax = maxVal <= 0 ? 1 : maxVal;
   const stepRaw = safeMax / targetCount;
   const mag = Math.pow(10, Math.floor(Math.log10(stepRaw)));
   const norm = stepRaw / mag;
   const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
-  const ticks: number[] = [];
+  const ticks: Array<number> = [];
   for (let v = 0; v <= safeMax * 1.06 + step * 0.01; v += step) {
     ticks.push(Number(v.toFixed(4)));
   }
-  if (ticks.length < 2) ticks.push(Number(step.toFixed(4)));
+  if (ticks.length < 2) {ticks.push(Number(step.toFixed(4)));}
   return ticks;
 }
 
 function formatTick(v: number): string {
-  if (v === 0) return "0";
-  if (v >= 1000) return `${Math.round(v)}`;
-  if (Number.isInteger(v)) return `${v}`;
+  if (v === 0) {return "0";}
+  if (v >= 1000) {return `${Math.round(v)}`;}
+  if (Number.isInteger(v)) {return `${v}`;}
   return v.toFixed(v < 1 ? 2 : 1).replace(/\.?0+$/, "");
 }
 
@@ -168,22 +168,19 @@ function renderPanel(
 
   const xTicks = niceTicks(maxSpeed * 1.12, 4);
   const yTicks = niceTicks(maxRss * 1.16, 4);
-  const domX = Math.max(maxSpeed * 1.1, xTicks[xTicks.length - 1]!);
-  const domY = Math.max(maxRss * 1.12, yTicks[yTicks.length - 1]!);
+  const domX = Math.max(maxSpeed * 1.1, xTicks.at(-1)!);
+  const domY = Math.max(maxRss * 1.12, yTicks.at(-1)!);
 
   const sx = (v: number) => plotX + (v / domX) * plotW;
   // Inverted linear Y-axis: 0 at top, higher memory/rAF downward so top-right = faster & better
   const sy = (v: number) => plotY + (v / domY) * plotH;
 
-  const out: string[] = [];
+  const out: Array<string> = [];
 
   // Panel title & subtitle
   out.push(
     `<text x="${plotX}" y="${oy + 16}" font-size="13" font-weight="650" fill="#0F172A">${escXml(panel.title)}</text>`
-  );
-  out.push(
-    `<text x="${plotX}" y="${oy + 30}" font-size="10.5" fill="#64748B">${escXml(panel.subtitle)}</text>`
-  );
+  , `<text x="${plotX}" y="${oy + 30}" font-size="10.5" fill="#64748B">${escXml(panel.subtitle)}</text>`);
 
   // Optional 60fps frame-drop stall zone (rAF > 16.7 ms)
   if (panel.rafThreshold !== undefined && panel.rafThreshold < domY) {
@@ -197,7 +194,7 @@ function renderPanel(
   // Subtle gridlines & ticks
   for (const tx of xTicks) {
     const px = sx(tx);
-    if (px > plotX + plotW + 1) continue;
+    if (px > plotX + plotW + 1) {continue;}
     if (tx > 0) {
       out.push(
         `<line x1="${px.toFixed(1)}" y1="${plotY}" x2="${px.toFixed(1)}" y2="${plotY + plotH}" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />`
@@ -209,7 +206,7 @@ function renderPanel(
   }
   for (const ty of yTicks) {
     const py = sy(ty);
-    if (py > plotY + plotH + 1) continue;
+    if (py > plotY + plotH + 1) {continue;}
     if (py < plotY + plotH - 1) {
       out.push(
         `<line x1="${plotX}" y1="${py.toFixed(1)}" x2="${plotX + plotW}" y2="${py.toFixed(1)}" stroke="#E2E8F0" stroke-width="0.75" stroke-dasharray="2,3" />`
@@ -223,10 +220,7 @@ function renderPanel(
   // Clean L-axes
   out.push(
     `<line x1="${plotX}" y1="${plotY}" x2="${plotX}" y2="${plotY + plotH}" stroke="#CBD5E1" stroke-width="1" />`
-  );
-  out.push(
-    `<line x1="${plotX}" y1="${plotY + plotH}" x2="${plotX + plotW}" y2="${plotY + plotH}" stroke="#CBD5E1" stroke-width="1" />`
-  );
+  , `<line x1="${plotX}" y1="${plotY + plotH}" x2="${plotX + plotW}" y2="${plotY + plotH}" stroke="#CBD5E1" stroke-width="1" />`);
 
   // Optional 60fps reference line
   let thresholdLabelBox: Box | null = null;
@@ -251,11 +245,8 @@ function renderPanel(
 
   // Axis labels
   out.push(
-    `<text x="${(plotX + plotW / 2).toFixed(1)}" y="${oy + ph - 5}" text-anchor="middle" font-size="10" fill="#64748B">Speed (MiB/s · faster →)</text>`
-  );
-  out.push(
-    `<text x="${ox + 13}" y="${(plotY + plotH / 2).toFixed(1)}" text-anchor="middle" transform="rotate(-90 ${ox + 13} ${(plotY + plotH / 2).toFixed(1)})" font-size="10" fill="#64748B">${escXml(panel.yLabel ?? "Peak RSS Δ (MiB) · leaner →")}</text>`
-  );
+    `<text x="${(plotX + plotW / 2).toFixed(1)}" y="${oy + ph - 5}" text-anchor="middle" font-size="10" fill="#64748B">Speed (MB/s · faster →)</text>`
+  , `<text x="${ox + 13}" y="${(plotY + plotH / 2).toFixed(1)}" text-anchor="middle" transform="rotate(-90 ${ox + 13} ${(plotY + plotH / 2).toFixed(1)})" font-size="10" fill="#64748B">${escXml(panel.yLabel ?? "Peak RSS Δ (MB) · leaner →")}</text>`);
 
   // Map coordinates
   const mapped = panel.points.map((p) => ({
@@ -265,17 +256,17 @@ function renderPanel(
   }));
 
   // Obstacle boxes for ALL plotted markers (including blue halos) so no text brushes a halo
-  const obstacles: Box[] = mapped.map((p) => {
+  const obstacles: Array<Box> = mapped.map((p) => {
     const r = p.kind === "other" ? 6 : 10.5;
     return { x1: p.px - r, y1: p.py - r, x2: p.px + r, y2: p.py + r };
   });
-  if (thresholdLabelBox) obstacles.push(thresholdLabelBox);
+  if (thresholdLabelBox) {obstacles.push(thresholdLabelBox);}
 
   // Label CSV.js first, then gray competitors highest speed -> lowest
   const placementOrder = [...mapped].sort((a, b) => {
     const pa = a.kind === "other" ? 0 : 1;
     const pb = b.kind === "other" ? 0 : 1;
-    if (pa !== pb) return pb - pa;
+    if (pa !== pb) {return pb - pa;}
     return b.speed - a.speed;
   });
 
@@ -336,8 +327,8 @@ function renderPanel(
       const lx = p.px + c.dx;
       const ly = p.py + c.dy;
       let bx1 = lx;
-      if (c.anchor === "end") bx1 = lx - textW;
-      else if (c.anchor === "middle") bx1 = lx - textW / 2;
+      if (c.anchor === "end") {bx1 = lx - textW;}
+      else if (c.anchor === "middle") {bx1 = lx - textW / 2;}
       const box: Box = {
         x1: bx1 - 2,
         y1: ly - textH + 1,
@@ -356,7 +347,7 @@ function renderPanel(
       }
 
       const hits = obstacles.some((o) => boxesOverlap(box, o));
-      if (hits) continue;
+      if (hits) {continue;}
 
       const dist = Math.hypot(c.dx, c.dy);
       // Slight preference for placing labels directly right of left-edge dots
@@ -392,7 +383,7 @@ function renderPanel(
             break;
           }
         }
-        if (best) break;
+        if (best) {break;}
       }
     }
 
@@ -410,7 +401,7 @@ function renderPanel(
   // Draw leader lines first (behind markers & text)
   for (const p of mapped) {
     const pl = placements.get(p.key);
-    if (!pl) continue;
+    if (!pl) {continue;}
     if (pl.dist > 14) {
       const targetX =
         pl.anchor === "start"
@@ -428,7 +419,7 @@ function renderPanel(
 
   // Draw competitor markers first so blue supacsv always sits cleanly on top
   for (const p of mapped) {
-    if (p.kind !== "other") continue;
+    if (p.kind !== "other") {continue;}
     const dotFill = p.stalled ? "#EF4444" : "#9CA3AF";
     out.push(
       `<circle cx="${p.px.toFixed(1)}" cy="${p.py.toFixed(1)}" r="3.8" fill="${dotFill}" stroke="#FFFFFF" stroke-width="1" />`
@@ -437,21 +428,18 @@ function renderPanel(
 
   // Draw single blue diamond for supacsv
   for (const p of mapped) {
-    if (p.kind !== "csvjs") continue;
+    if (p.kind !== "csvjs") {continue;}
     const x = p.px;
     const y = p.py;
     out.push(
       `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="9.5" fill="#2563EB" opacity="0.14" />`
-    );
-    out.push(
-      `<polygon points="${x.toFixed(1)},${(y - 5.8).toFixed(1)} ${(x + 5.8).toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y + 5.8).toFixed(1)} ${(x - 5.8).toFixed(1)},${y.toFixed(1)}" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />`
-    );
+    , `<polygon points="${x.toFixed(1)},${(y - 5.8).toFixed(1)} ${(x + 5.8).toFixed(1)},${y.toFixed(1)} ${x.toFixed(1)},${(y + 5.8).toFixed(1)} ${(x - 5.8).toFixed(1)},${y.toFixed(1)}" fill="#2563EB" stroke="#FFFFFF" stroke-width="1.2" />`);
   }
 
   // Draw text labels last (always crisp and readable)
   for (const p of mapped) {
     const pl = placements.get(p.key);
-    if (!pl) continue;
+    if (!pl) {continue;}
     const isOurs = p.kind === "csvjs";
     const fill = isOurs ? "#1D4ED8" : p.stalled ? "#B91C1C" : "#6B7280";
     const weight = isOurs ? "650" : "450";
@@ -467,7 +455,7 @@ function renderPanel(
 export function renderGridSvg(
   title: string,
   subtitle: string,
-  panels: PanelSpec[],
+  panels: Array<PanelSpec>,
   cols: number,
   directionCue = "↗ Top-right = faster & leaner"
 ): string {
@@ -481,24 +469,18 @@ export function renderGridSvg(
   const W = marginX * 2 + cols * panelW + (cols - 1) * gapX;
   const H = headerH + rows * panelH + (rows - 1) * gapY + 16;
 
-  const body: string[] = [];
+  const body: Array<string> = [];
 
   // Header
   body.push(
     `<text x="${marginX}" y="26" font-size="16" font-weight="700" fill="#0F172A">${escXml(title)}</text>`
-  );
-  body.push(
-    `<text x="${marginX}" y="43" font-size="11" fill="#64748B">${escXml(subtitle)}</text>`
-  );
+  , `<text x="${marginX}" y="43" font-size="11" fill="#64748B">${escXml(subtitle)}</text>`);
 
   // Right-aligned direction cue (no legend needed; every point is labeled directly in-panel)
   const legRight = W - marginX;
   body.push(
     `<text x="${legRight}" y="43" text-anchor="end" font-size="10.5" fill="#64748B">${escXml(directionCue)}</text>`
-  );
-  body.push(
-    `<line x1="${marginX}" y1="${headerH - 4}" x2="${W - marginX}" y2="${headerH - 4}" stroke="#E2E8F0" stroke-width="1" />`
-  );
+  , `<line x1="${marginX}" y1="${headerH - 4}" x2="${W - marginX}" y2="${headerH - 4}" stroke="#E2E8F0" stroke-width="1" />`);
 
   for (let i = 0; i < panels.length; i++) {
     const col = i % cols;
@@ -518,20 +500,20 @@ export function renderGridSvg(
 }
 
 function buildInMemPoints(
-  mitataRows: MitataRow[],
-  ramRows: RamRow[],
+  mitataRows: Array<MitataRow>,
+  ramRows: Array<RamRow>,
   groupPrefix: string,
   filename: string,
-  libs: readonly string[] = ALL_INMEM_LIBS
-): Point[] {
-  const pts: Point[] = [];
+  libs: ReadonlyArray<string> = ALL_INMEM_LIBS
+): Array<Point> {
+  const pts: Array<Point> = [];
   for (const libKey of libs) {
-    const meta = LIB_META[libKey]!;
+    const meta = LIB_META.get(libKey)!;
     const speedRow = mitataRows.find(
       (r) => r.group === groupPrefix && r.name === meta.mitataName
     );
     const ramRow = ramRows.find((r) => r.file === filename && r.lib === libKey);
-    if (!speedRow || !ramRow) continue;
+    if (!speedRow || !ramRow) {continue;}
     pts.push({
       key: libKey,
       label: meta.chartLabel,
@@ -544,15 +526,15 @@ function buildInMemPoints(
 }
 
 function buildStreamPoints(
-  ramRows: RamRow[],
+  ramRows: Array<RamRow>,
   filename: string,
-  libs: readonly string[] = ALL_INMEM_LIBS
-): Point[] {
-  const pts: Point[] = [];
+  libs: ReadonlyArray<string> = ALL_INMEM_LIBS
+): Array<Point> {
+  const pts: Array<Point> = [];
   for (const libKey of libs) {
-    const meta = LIB_META[libKey]!;
+    const meta = LIB_META.get(libKey)!;
     const row = ramRows.find((r) => r.file === filename && r.lib === libKey);
-    if (!row || row.mbPerSec === undefined) continue;
+    if (!row || row.mbPerSec === undefined) {continue;}
     pts.push({
       key: libKey,
       label: meta.chartLabel,
@@ -564,7 +546,7 @@ function buildStreamPoints(
   return pts;
 }
 
-function generateForRuntime(
+function _generateForRuntime(
   rt: "bun" | "node",
   rtTitle: string,
   mitataPath: string,
@@ -572,12 +554,12 @@ function generateForRuntime(
   stream1mPath: string,
   stream10mPath: string
 ): void {
-  const mitata = readJson<{ results: MitataRow[] }>(mitataPath).results;
+  const mitata = readJson<{ results: Array<MitataRow> }>(mitataPath).results;
   const inmem = readJsonl<RamRow>(inmemPath);
   const s1m = readJsonl<RamRow>(stream1mPath);
   const s10m = readJsonl<RamRow>(stream10mPath);
 
-  const csvPanels: PanelSpec[] = [
+  const csvPanels: Array<PanelSpec> = [
     {
       title: "iris.csv (small)",
       subtitle: "3.8 KB · 150 rows · objects (strings)",
@@ -643,17 +625,17 @@ function generateForRuntime(
   }
 }
 
-function generateEncodeForRuntime(
+function _generateEncodeForRuntime(
   rt: "bun" | "node",
   rtTitle: string,
   mitataPath: string,
   encodeRamPath: string
 ): void {
-  if (!fs.existsSync(encodeRamPath)) return;
-  const mitata = readJson<{ results: MitataRow[] }>(mitataPath).results;
+  if (!fs.existsSync(encodeRamPath)) {return;}
+  const mitata = readJson<{ results: Array<MitataRow> }>(mitataPath).results;
   const encodeRam = readJsonl<RamRow>(encodeRamPath);
 
-  const encodePanels: PanelSpec[] = [
+  const encodePanels: Array<PanelSpec> = [
     {
       title: "iris.csv (small)",
       subtitle: "3.8 KB · 150 rows · encode objects",
@@ -722,13 +704,20 @@ interface ChromeBenchRow {
   rows: number;
 }
 
-function generateForChrome(chromeJsonPath: string): void {
-  const payload = readJson<{ userAgent: string; results: ChromeBenchRow[] }>(chromeJsonPath);
-  const byDataset = new Map<string, ChromeBenchRow[]>();
+function formatChromeLabel(name: string): string {
+  if (name.startsWith("supacsv")) {return "supacsv/client";}
+  if (name === "PapaParse (main)") {return "PapaParse";}
+  if (name === "PapaParse (worker)") {return "PapaParse (web workers)";}
+  return name;
+}
+
+function _generateForChrome(chromeJsonPath: string): void {
+  const payload = readJson<{ userAgent: string; results: Array<ChromeBenchRow> }>(chromeJsonPath);
+  const byDataset = new Map<string, Array<ChromeBenchRow>>();
   for (const r of payload.results) {
     const list = byDataset.get(r.dataset);
-    if (list) list.push(r);
-    else byDataset.set(r.dataset, [r]);
+    if (list) {list.push(r);}
+    else {byDataset.set(r.dataset, [r]);}
   }
 
   const meta: Array<{ file: string; title: string; subtitle: string }> = [
@@ -740,17 +729,17 @@ function generateForChrome(chromeJsonPath: string): void {
     { file: "customers-100000.tsv", title: "customers-100k.tsv (large TSV)", subtitle: "16.4 MB · 100,000 rows · Web Worker (>= 3 MB)" },
   ];
 
-  const panels: PanelSpec[] = [];
+  const panels: Array<PanelSpec> = [];
   for (const m of meta) {
     const rows = byDataset.get(m.file);
-    if (!rows || rows.length === 0) continue;
-    const points: Point[] = rows.map((r) => {
+    if (!rows || rows.length === 0) {continue;}
+    const points: Array<Point> = rows.map((r) => {
       const mb = r.sizeBytes / (1024 * 1024);
       const speed = Number((mb / (r.wallMs / 1000)).toFixed(1));
       const isOurs = r.mode.startsWith("supacsv");
       return {
         key: r.mode,
-        label: isOurs ? "supacsv/client" : r.mode,
+        label: formatChromeLabel(r.mode),
         speed,
         rss: Number(r.maxFrameDeltaMs.toFixed(1)),
         kind: isOurs ? "csvjs" : "other",
@@ -778,13 +767,13 @@ function generateForChrome(chromeJsonPath: string): void {
   console.log(`wrote ${outPath}`);
 }
 
-function generateEncodeForChrome(chromeEncodeJsonPath: string): void {
-  const payload = readJson<{ userAgent: string; results: ChromeBenchRow[] }>(chromeEncodeJsonPath);
-  const byDataset = new Map<string, ChromeBenchRow[]>();
+function _generateEncodeForChrome(chromeEncodeJsonPath: string): void {
+  const payload = readJson<{ userAgent: string; results: Array<ChromeBenchRow> }>(chromeEncodeJsonPath);
+  const byDataset = new Map<string, Array<ChromeBenchRow>>();
   for (const r of payload.results) {
     const list = byDataset.get(r.dataset);
-    if (list) list.push(r);
-    else byDataset.set(r.dataset, [r]);
+    if (list) {list.push(r);}
+    else {byDataset.set(r.dataset, [r]);}
   }
 
   const meta: Array<{ file: string; title: string; subtitle: string }> = [
@@ -796,17 +785,17 @@ function generateEncodeForChrome(chromeEncodeJsonPath: string): void {
     { file: "customers-100000.tsv", title: "customers-100k.tsv (large TSV)", subtitle: "16.4 MB · 100,000 rows · Web Worker pool" },
   ];
 
-  const panels: PanelSpec[] = [];
+  const panels: Array<PanelSpec> = [];
   for (const m of meta) {
     const rows = byDataset.get(m.file);
-    if (!rows || rows.length === 0) continue;
-    const points: Point[] = rows.map((r) => {
+    if (!rows || rows.length === 0) {continue;}
+    const points: Array<Point> = rows.map((r) => {
       const mb = r.sizeBytes / (1024 * 1024);
       const speed = Number((mb / (r.wallMs / 1000)).toFixed(1));
       const isOurs = r.mode.startsWith("supacsv");
       return {
         key: r.mode,
-        label: isOurs ? "supacsv/client" : r.mode,
+        label: formatChromeLabel(r.mode),
         speed,
         rss: Number(r.maxFrameDeltaMs.toFixed(1)),
         kind: isOurs ? "csvjs" : "other",
@@ -834,14 +823,14 @@ function generateEncodeForChrome(chromeEncodeJsonPath: string): void {
   console.log(`wrote ${outPath}`);
 }
 
-function loadBenchmarkCsv(fileName: string): Record<string, any>[] {
+function loadBenchmarkCsv(fileName: string): Array<Record<string, unknown>> {
   const csvPath = path.resolve(import.meta.dir, "..", "..", "benchmarks", fileName);
-  return CSV.parse(fs.readFileSync(csvPath, "utf8"), { header: true, cast: true }) as Record<string, any>[];
+  return parseCSV<Record<string, unknown>>(fs.readFileSync(csvPath, "utf8"), { header: true, cast: true });
 }
 
 function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
   const rows = loadBenchmarkCsv(`${rt}.csv`);
-  const pickPoints = (op: string, dataset: string, header: boolean, cast?: boolean): Point[] => {
+  const pickPoints = (op: string, dataset: string, header: boolean, cast?: boolean): Array<Point> => {
     const matched = rows.filter((r) => {
       const speedVal = r.mib_per_sec ?? r.mb_per_sec;
       const rssVal = r.peak_rss_delta_mib ?? r.peak_rss_delta_mb;
@@ -857,10 +846,10 @@ function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
       );
     });
     const seen = new Set<string>();
-    const pts: Point[] = [];
+    const pts: Array<Point> = [];
     for (const r of matched) {
       const label = String(r.parser);
-      if (seen.has(label)) continue;
+      if (seen.has(label)) {continue;}
       seen.add(label);
       const isOurs = label === "supacsv" || label === "supacsv/parallel";
       const speedVal = r.mib_per_sec ?? r.mb_per_sec;
@@ -876,35 +865,35 @@ function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
     return pts;
   };
 
-  const parsePanels: PanelSpec[] = [
+  const parsePanels: Array<PanelSpec> = [
     {
       title: "airports.csv (real messy)",
-      subtitle: "12.2 MiB · 86,483 rows · objects (cast: true)",
+      subtitle: "12.2 MB · 86,483 rows · objects (cast: true)",
       points: pickPoints("parse", "airports.csv", true, true),
     },
     {
       title: "i18n-catalog-utf8.csv (UTF-8 + quotes)",
-      subtitle: '15.9 MiB · 50,000 rows · 73% non-ASCII + 100k ""',
+      subtitle: '15.9 MB · 50,000 rows · 73% non-ASCII + 100k ""',
       points: pickPoints("parse", "i18n-catalog-utf8.csv", true, false),
     },
     {
       title: "crm-multiline-crlf.csv (BOM + CRLF)",
-      subtitle: '14.9 MiB · 25,000 rows · 50k multiline + 550k ""',
+      subtitle: '14.9 MB · 25,000 rows · 50k multiline + 550k ""',
       points: pickPoints("parse", "crm-multiline-crlf.csv", true, false),
     },
     {
       title: "telemetry-wide-120cols.csv (120 cols)",
-      subtitle: "17.8 MiB · 20,000 rows · objects (cast: true)",
+      subtitle: "17.8 MB · 20,000 rows · objects (cast: true)",
       points: pickPoints("parse", "telemetry-wide-120cols.csv", true, true),
     },
     {
       title: "iot-numeric-dense.csv (columnar)",
-      subtitle: "18.5 MiB · 200,000 rows · parallel columnar (cast: true)",
+      subtitle: "18.5 MB · 200,000 rows · parallel columnar (cast: true)",
       points: pickPoints("columnar", "iot-numeric-dense.csv", true, true),
     },
     {
       title: "customers-10M.csv (streamed, scaled)",
-      subtitle: "1.65 GiB · 10M rows (100× scaled) · d3-dsv & neat-csv OOM",
+      subtitle: "1.65 GB · 10M rows (100× scaled) · d3-dsv & neat-csv OOM",
       points: pickPoints("stream", "customers-10000000.csv", true, false),
     },
   ];
@@ -919,35 +908,35 @@ function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
   fs.writeFileSync(parseOut, parseSvg, "utf8");
   console.log(`wrote ${parseOut}`);
 
-  const encodePanels: PanelSpec[] = [
+  const encodePanels: Array<PanelSpec> = [
     {
       title: "titanic.csv (small, quoted)",
-      subtitle: "59 KiB · 891 rows · encode objects",
+      subtitle: "59 KB · 891 rows · encode objects",
       points: pickPoints("encode", "titanic.csv", true),
     },
     {
       title: "airports.csv (real messy)",
-      subtitle: "12.2 MiB · 86,483 rows · encode objects",
+      subtitle: "12.2 MB · 86,483 rows · encode objects",
       points: pickPoints("encode", "airports.csv", true),
     },
     {
       title: "i18n-catalog-utf8.csv (UTF-8 + quotes)",
-      subtitle: "15.9 MiB · 50,000 rows · encode objects",
+      subtitle: "15.9 MB · 50,000 rows · encode objects",
       points: pickPoints("encode", "i18n-catalog-utf8.csv", true),
     },
     {
       title: "crm-multiline-crlf.csv (BOM + CRLF)",
-      subtitle: "14.9 MiB · 25,000 rows · encode objects",
+      subtitle: "14.9 MB · 25,000 rows · encode objects",
       points: pickPoints("encode", "crm-multiline-crlf.csv", true),
     },
     {
       title: "telemetry-wide-120cols.csv (120 cols)",
-      subtitle: "17.8 MiB · 20,000 rows · encode objects",
+      subtitle: "17.8 MB · 20,000 rows · encode objects",
       points: pickPoints("encode", "telemetry-wide-120cols.csv", true),
     },
     {
       title: "iot-numeric-dense.csv (numeric dense)",
-      subtitle: "18.5 MiB · 200,000 rows · encode objects",
+      subtitle: "18.5 MB · 200,000 rows · encode objects",
       points: pickPoints("encode", "iot-numeric-dense.csv", true),
     },
   ];
@@ -965,31 +954,31 @@ function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): void {
 
 function generateFromChromeCsv(): void {
   const chromeCsvPath = path.resolve(import.meta.dir, "..", "..", "benchmarks", "chrome.csv");
-  if (!fs.existsSync(chromeCsvPath)) return;
+  if (!fs.existsSync(chromeCsvPath)) {return;}
   const rows = loadBenchmarkCsv("chrome.csv");
   const runtimeName = String(rows[0]?.runtime ?? "Chrome 158");
 
   const parseMeta: Array<{ file: string; cast: boolean; title: string; subtitle: string }> = [
-    { file: "titanic.csv", cast: false, title: "titanic.csv (small, quoted)", subtitle: "59 KiB · 891 rows · inline (< 3 MiB)" },
-    { file: "airports.csv", cast: true, title: "airports.csv (real messy)", subtitle: "12.2 MiB · 86,483 rows · Web Worker (cast: true)" },
-    { file: "i18n-catalog-utf8.csv", cast: false, title: "i18n-catalog-utf8.csv (UTF-8 + quotes)", subtitle: "15.9 MiB · 50,000 rows · Web Worker (>= 3 MiB)" },
-    { file: "crm-multiline-crlf.csv", cast: false, title: "crm-multiline-crlf.csv (BOM + CRLF)", subtitle: "14.9 MiB · 25,000 rows · Web Worker (>= 3 MiB)" },
-    { file: "telemetry-wide-120cols.csv", cast: true, title: "telemetry-wide-120cols.csv (120 cols)", subtitle: "17.8 MiB · 20,000 rows · Web Worker (cast: true)" },
-    { file: "iot-numeric-dense.csv", cast: true, title: "iot-numeric-dense.csv (numeric dense)", subtitle: "18.5 MiB · 200,000 rows · Web Worker (cast: true)" },
+    { file: "titanic.csv", cast: false, title: "titanic.csv (small, quoted)", subtitle: "59 KB · 891 rows · inline (< 3 MB)" },
+    { file: "airports.csv", cast: true, title: "airports.csv (real messy)", subtitle: "12.2 MB · 86,483 rows · Web Worker (cast: true)" },
+    { file: "i18n-catalog-utf8.csv", cast: false, title: "i18n-catalog-utf8.csv (UTF-8 + quotes)", subtitle: "15.9 MB · 50,000 rows · Web Worker (>= 3 MB)" },
+    { file: "crm-multiline-crlf.csv", cast: false, title: "crm-multiline-crlf.csv (BOM + CRLF)", subtitle: "14.9 MB · 25,000 rows · Web Worker (>= 3 MB)" },
+    { file: "telemetry-wide-120cols.csv", cast: true, title: "telemetry-wide-120cols.csv (120 cols)", subtitle: "17.8 MB · 20,000 rows · Web Worker (cast: true)" },
+    { file: "iot-numeric-dense.csv", cast: true, title: "iot-numeric-dense.csv (numeric dense)", subtitle: "18.5 MB · 200,000 rows · Web Worker (cast: true)" },
   ];
 
-  const parsePanels: PanelSpec[] = parseMeta.map((m) => {
+  const parsePanels: Array<PanelSpec> = parseMeta.map((m) => {
     const matched = rows.filter(
       (r) => r.operation === "parse" && r.dataset === m.file && r.header === true && r.cast === m.cast
     );
-    const points: Point[] = matched.map((r) => {
+    const points: Array<Point> = matched.map((r) => {
       const parser = String(r.parser);
       const isOurs = parser.startsWith("supacsv");
       const raf = Number(r.max_raf_ms);
       const speedVal = r.mib_per_sec ?? r.mb_per_sec;
       return {
         key: parser,
-        label: isOurs ? "supacsv/client" : parser,
+        label: formatChromeLabel(parser),
         speed: Number(speedVal),
         rss: raf,
         kind: isOurs ? "csvjs" : "other",
@@ -1017,26 +1006,26 @@ function generateFromChromeCsv(): void {
   console.log(`wrote ${parseOut}`);
 
   const encodeMeta: Array<{ file: string; title: string; subtitle: string }> = [
-    { file: "titanic.csv", title: "titanic.csv (small, quoted)", subtitle: "59 KiB · 891 rows · inline" },
-    { file: "airports.csv", title: "airports.csv (real messy)", subtitle: "12.2 MiB · 86,483 rows · Web Worker pool" },
-    { file: "i18n-catalog-utf8.csv", title: "i18n-catalog-utf8.csv (UTF-8 + quotes)", subtitle: "15.9 MiB · 50,000 rows · Web Worker pool" },
-    { file: "crm-multiline-crlf.csv", title: "crm-multiline-crlf.csv (BOM + CRLF)", subtitle: "14.9 MiB · 25,000 rows · Web Worker pool" },
-    { file: "telemetry-wide-120cols.csv", title: "telemetry-wide-120cols.csv (120 cols)", subtitle: "17.8 MiB · 20,000 rows · Web Worker pool" },
-    { file: "iot-numeric-dense.csv", title: "iot-numeric-dense.csv (numeric dense)", subtitle: "18.5 MiB · 200,000 rows · Web Worker pool" },
+    { file: "titanic.csv", title: "titanic.csv (small, quoted)", subtitle: "59 KB · 891 rows · inline" },
+    { file: "airports.csv", title: "airports.csv (real messy)", subtitle: "12.2 MB · 86,483 rows · Web Worker pool" },
+    { file: "i18n-catalog-utf8.csv", title: "i18n-catalog-utf8.csv (UTF-8 + quotes)", subtitle: "15.9 MB · 50,000 rows · Web Worker pool" },
+    { file: "crm-multiline-crlf.csv", title: "crm-multiline-crlf.csv (BOM + CRLF)", subtitle: "14.9 MB · 25,000 rows · Web Worker pool" },
+    { file: "telemetry-wide-120cols.csv", title: "telemetry-wide-120cols.csv (120 cols)", subtitle: "17.8 MB · 20,000 rows · Web Worker pool" },
+    { file: "iot-numeric-dense.csv", title: "iot-numeric-dense.csv (numeric dense)", subtitle: "18.5 MB · 200,000 rows · Web Worker pool" },
   ];
 
-  const encodePanels: PanelSpec[] = encodeMeta.map((m) => {
+  const encodePanels: Array<PanelSpec> = encodeMeta.map((m) => {
     const matched = rows.filter(
       (r) => r.operation === "encode" && r.dataset === m.file && r.header === true
     );
-    const points: Point[] = matched.map((r) => {
+    const points: Array<Point> = matched.map((r) => {
       const parser = String(r.parser);
       const isOurs = parser.startsWith("supacsv");
       const raf = Number(r.max_raf_ms);
       const speedVal = r.mib_per_sec ?? r.mb_per_sec;
       return {
         key: parser,
-        label: isOurs ? "supacsv/client" : parser,
+        label: formatChromeLabel(parser),
         speed: Number(speedVal),
         rss: raf,
         kind: isOurs ? "csvjs" : "other",
@@ -1066,7 +1055,7 @@ function generateFromChromeCsv(): void {
 
 if (import.meta.main) {
   const only = process.argv[2];
-  if (!only || only === "bun") generateFromRuntimeCsv("bun", "Bun 1.4.5");
-  if (!only || only === "node") generateFromRuntimeCsv("node", "Node v26.14.0");
-  if (!only || only === "chrome") generateFromChromeCsv();
+  if (!only || only === "bun") {generateFromRuntimeCsv("bun", "Bun 1.4.5");}
+  if (!only || only === "node") {generateFromRuntimeCsv("node", "Node v26.14.0");}
+  if (!only || only === "chrome") {generateFromChromeCsv();}
 }

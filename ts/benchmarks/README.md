@@ -1,6 +1,6 @@
 # supacsv benchmarks
 
-**`supacsv` is the fastest CSV/TSV library for JavaScript — up to 33× faster parsing, crossing 1.6 GB/s on Bun and holding 60fps in Chrome with zero dependencies.**
+**`supacsv` is the fastest CSV/TSV library for JavaScript — 2.8×–21.2× faster parsing, crossing 1.9 GB/s on Bun and holding 60fps in Chrome with zero dependencies.**
 
 ## Summary
 
@@ -8,9 +8,9 @@ Geometric-mean speedup ranges of `supacsv` over every library across all modes (
 
 | Operation | Bun `1.4.5` | Node `v26.14.0` | Chrome `158` |
 | --- | ---: | ---: | ---: |
-| Parsing | **5.8×–33.0×** faster (393–10,236 MB/s) | **2.9×–22.4×** faster (189–10,256 MB/s) | **2.2×–10.9×** faster (7–232 MB/s) |
-| Streaming | **4.6×–62.4×** faster (1,547–1,605 MB/s) | **5.2×–42.5×** faster (525–934 MB/s) | **5.5×–25.8×** faster (411–761 MB/s) |
-| Encoding | **5.4×–20.3×** faster (435–722 MB/s) | **3.6×–15.0×** faster (228–377 MB/s) | **2.7×–9.1×** faster (18–473 MB/s) |
+| Parsing | **2.8×–21.2×** faster (253–702 MB/s) | **2.7×–20.2×** faster (191–519 MB/s) | **2.9×–16.9×** faster (57–763 MB/s) |
+| Streaming | **2.5×–40.4×** faster (848–1,380 MB/s) | **4.3×–41.8×** faster (911–941 MB/s) | — |
+| Encoding | **3.0×–8.2×** faster (105–1,919 MB/s) | **2.1×–5.7×** faster (100–339 MB/s) | **4.0×–11.1×** faster (117–1,190 MB/s) |
 
 ## Charts
 
@@ -38,10 +38,10 @@ Run benchmarks with `just` (datasets download automatically; defaults to `supacs
 
 ```bash
 bun install
-just benchmark bun                                    # supacsv only
-just benchmark bun --lib supacsv,d3-dsv,nodejs-polars # compare specific libraries
-just benchmark chrome --lib '*'                       # all browser libraries
-just benchmark all --lib '*'                          # full Bun + Node + Chrome suite
+just ts benchmark bun                                    # supacsv only
+just ts benchmark bun --lib supacsv,d3-dsv,nodejs-polars # compare specific libraries
+just ts benchmark chrome --lib all                       # all browser libraries
+just ts benchmark --lib all                              # full Bun + Node + Chrome suite
 ```
 
 ## Raw results

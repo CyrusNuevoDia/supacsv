@@ -116,9 +116,10 @@ def warmup_tiny(lib: str) -> None:
     tiny_bytes = tiny.encode("utf-8")
 
     if lib == "supacsv":
-        from supacsv import csv as scsv
+        import supacsv
 
-        list(scsv.reader(io.StringIO(tiny)))
+        supacsv.loads(tiny)
+        supacsv.dumps([{"a": 1, "b": 2}])
     elif lib == "stdlib csv":
         list(stdlib_csv.reader(io.StringIO(tiny)))
     elif lib == "polars":
@@ -204,11 +205,10 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     if mode == "reader":
         if lib == "supacsv":
-            from supacsv import csv as scsv
+            import supacsv
 
             def run_once() -> int:
-                with path.open("r", encoding=enc, newline="") as f:
-                    return len(list(scsv.reader(f)))
+                return len(supacsv.load(path, header=False))
 
             return size_bytes, run_once
         if lib == "stdlib csv":
@@ -235,11 +235,10 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "dict_reader":
         if lib == "supacsv":
-            from supacsv import csv as scsv
+            import supacsv
 
             def run_once() -> int:
-                with path.open("r", encoding=enc, newline="") as f:
-                    return len(list(scsv.DictReader(f)))
+                return len(supacsv.load(path))
 
             return size_bytes, run_once
         if lib == "stdlib csv":
@@ -266,11 +265,11 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "stream_reader":
         if lib == "supacsv":
-            from supacsv import csv as scsv
+            import supacsv
 
             def run_once() -> int:
-                with path.open("r", encoding=enc, newline="") as f:
-                    return sum(1 for _ in scsv.reader(f))
+                with supacsv.stream.load(path, header=False) as rows:
+                    return sum(1 for _ in rows)
 
             return size_bytes, run_once
         if lib == "stdlib csv":
@@ -305,11 +304,11 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "stream_dict":
         if lib == "supacsv":
-            from supacsv import csv as scsv
+            import supacsv
 
             def run_once() -> int:
-                with path.open("r", encoding=enc, newline="") as f:
-                    return sum(1 for _ in scsv.DictReader(f))
+                with supacsv.stream.load(path) as rows:
+                    return sum(1 for _ in rows)
 
             return size_bytes, run_once
         if lib == "stdlib csv":
@@ -342,12 +341,10 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "write_rows":
         if lib == "supacsv":
-            from supacsv import csv as scsv
+            import supacsv
 
             def run_once() -> int:
-                buf = io.StringIO()
-                scsv.writer(buf).writerows(write_payload)
-                return len(buf.getvalue())
+                return len(supacsv.dumps(write_payload, header=False))
 
             return size_bytes, run_once
         if lib == "stdlib csv":
@@ -383,14 +380,10 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     elif mode == "write_dicts":
         if lib == "supacsv":
-            from supacsv import csv as scsv
+            import supacsv
 
             def run_once() -> int:
-                buf = io.StringIO()
-                w = scsv.DictWriter(buf, fieldnames=fieldnames)
-                w.writeheader()
-                w.writerows(write_payload)
-                return len(buf.getvalue())
+                return len(supacsv.dumps(write_payload))
 
             return size_bytes, run_once
         if lib == "stdlib csv":

@@ -1,15 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type * as CSVType from "../../src/index";
+import type { stringify as csvStringify } from "../../src/index";
 
-const benchDir = path.dirname(fileURLToPath(import.meta.url));
+interface CSVModule {
+  stringify: typeof csvStringify;
+}
+
+const benchDir = import.meta.dirname;
 const DATASETS_DIR = path.resolve(benchDir, "..", "..", "..", "datasets");
 const BENCH_DIR = path.resolve(benchDir, "..", "..", "benchmarks");
 fs.mkdirSync(BENCH_DIR, { recursive: true });
 
 const distEntry = new URL("../../dist/index.mjs", import.meta.url).href;
-const CSV = (await import(distEntry)) as typeof CSVType;
+const CSV = (await import(distEntry)) as CSVModule;
 
 const rt = process.argv[2] as "bun" | "node" | "chrome";
 const dataDirIdx = process.argv.indexOf("--data-dir");
@@ -22,8 +25,8 @@ function readJson<T>(p: string): T {
   return JSON.parse(fs.readFileSync(p, "utf8")) as T;
 }
 
-function readJsonl<T>(p: string): T[] {
-  if (!fs.existsSync(p)) return [];
+function readJsonl<T>(p: string): Array<T> {
+  if (!fs.existsSync(p)) {return [];}
   return fs
     .readFileSync(p, "utf8")
     .split(/\r?\n/)
@@ -32,35 +35,35 @@ function readJsonl<T>(p: string): T[] {
     .map((l) => JSON.parse(l) as T);
 }
 
-const LIB_KEY_TO_NAME: Record<string, string> = {
-  supacsv: "supacsv",
-  "supacsv/parallel": "supacsv/parallel",
-  "csvjs-wasm": "supacsv",
-  "csvjs-str": "supacsv",
-  papa: "PapaParse",
-  d3: "d3-dsv",
-  stdcsv: "@std/csv",
-  csvparser: "csv-parser",
-  neatcsv: "neat-csv",
-  csvsync: "csv",
-  fastcsv: "fast-csv",
-  polars: "nodejs-polars",
-};
+const LIB_KEY_TO_NAME = new Map<string, string>([
+  ["supacsv", "supacsv"],
+  ["supacsv/parallel", "supacsv/parallel"],
+  ["csvjs-wasm", "supacsv"],
+  ["csvjs-str", "supacsv"],
+  ["papa", "PapaParse"],
+  ["d3", "d3-dsv"],
+  ["stdcsv", "@std/csv"],
+  ["csvparser", "csv-parser"],
+  ["neatcsv", "neat-csv"],
+  ["csvsync", "csv"],
+  ["fastcsv", "fast-csv"],
+  ["polars", "nodejs-polars"],
+]);
 
-const MITATA_NAME_TO_CANON: Record<string, string> = {
-  supacsv: "supacsv",
-  "supacsv/parallel": "supacsv/parallel",
-  PapaParse: "PapaParse",
-  "d3-dsv": "d3-dsv",
-  "@std/csv": "@std/csv",
-  "csv (sync)": "csv",
-  "csv (sync cast: true)": "csv",
-  "fast-csv": "fast-csv",
-  "csv-parser": "csv-parser",
-  "neat-csv": "neat-csv",
-  "nodejs-polars": "nodejs-polars",
-  "nodejs-polars (toRecords)": "nodejs-polars (toRecords)",
-};
+const MITATA_NAME_TO_CANON = new Map<string, string>([
+  ["supacsv", "supacsv"],
+  ["supacsv/parallel", "supacsv/parallel"],
+  ["PapaParse", "PapaParse"],
+  ["d3-dsv", "d3-dsv"],
+  ["@std/csv", "@std/csv"],
+  ["csv (sync)", "csv"],
+  ["csv (sync cast: true)", "csv"],
+  ["fast-csv", "fast-csv"],
+  ["csv-parser", "csv-parser"],
+  ["neat-csv", "neat-csv"],
+  ["nodejs-polars", "nodejs-polars"],
+  ["nodejs-polars (toRecords)", "nodejs-polars (toRecords)"],
+]);
 
 if (rt === "bun" || rt === "node") {
   interface MitataRow {
@@ -83,7 +86,7 @@ if (rt === "bun" || rt === "node") {
     peakHeapDeltaMB: number;
   }
 
-  const mitataPayload = readJson<{ runtime: string; results: MitataRow[] }>(
+  const mitataPayload = readJson<{ runtime: string; results: Array<MitataRow> }>(
     path.join(DATA, `mitata-${rt}.json`)
   );
   const inmem = readJsonl<RamRow>(path.join(DATA, `ram-inmem-${rt}.jsonl`));
@@ -114,7 +117,7 @@ if (rt === "bun" || rt === "node") {
   for (const r of mitataPayload.results) {
     const [prefix = "", modeRaw = ""] = r.group.split(" — ");
     const dataset = prefix.split(" ")[0]!;
-    const parser = MITATA_NAME_TO_CANON[r.name] ?? r.name;
+    const parser = MITATA_NAME_TO_CANON.get(r.name) ?? r.name;
     const isEncode = modeRaw.includes("encode");
     const isColumnar = modeRaw.includes("columnar");
     const operation = isEncode ? "encode" : isColumnar ? "columnar" : "parse";
@@ -128,17 +131,17 @@ if (rt === "bun" || rt === "node") {
     let ramMatch: RamRow | undefined;
     if (isEncode) {
       ramMatch = encRam.find(
-        (x) => x.file === dataset && (LIB_KEY_TO_NAME[x.lib] ?? x.lib) === parser
+        (x) => x.file === dataset && (LIB_KEY_TO_NAME.get(x.lib) ?? x.lib) === parser
       );
     } else if (isColumnar) {
       ramMatch = colRam.find(
-        (x) => x.file === dataset && (LIB_KEY_TO_NAME[x.lib] ?? x.lib) === parser
+        (x) => x.file === dataset && (LIB_KEY_TO_NAME.get(x.lib) ?? x.lib) === parser
       );
     } else {
       ramMatch = inmem.find(
         (x) =>
           x.file === dataset &&
-          (LIB_KEY_TO_NAME[x.lib] ?? x.lib) === parser &&
+          (LIB_KEY_TO_NAME.get(x.lib) ?? x.lib) === parser &&
           (x.header ?? true) === header &&
           Boolean(x.cast) === Boolean(cast)
       );
@@ -169,7 +172,7 @@ if (rt === "bun" || rt === "node") {
       operation: "stream",
       header: row.header ?? true,
       cast: Boolean(row.cast),
-      parser: LIB_KEY_TO_NAME[row.lib] ?? row.lib,
+      parser: LIB_KEY_TO_NAME.get(row.lib) ?? row.lib,
       mib_per_sec: Number((row.mbPerSec ?? 0).toFixed(1)),
       p50_ms: Number((row.elapsedMs ?? 0).toFixed(1)),
       peak_rss_delta_mib: row.rssDeltaMB,
@@ -195,14 +198,16 @@ if (rt === "bun" || rt === "node") {
     rows: number;
   }
 
-  const candidateFiles = [
+  const candidateFiles: Array<string> = [];
+  for (const f of [
     "chrome-parse-raw.json",
     "chrome-parse-cast.json",
     "chrome-encode.json",
     "chrome-bench.json",
-  ]
-    .map((f) => path.join(DATA, f))
-    .filter((p) => fs.existsSync(p));
+  ]) {
+    const p = path.join(DATA, f);
+    if (fs.existsSync(p)) {candidateFiles.push(p);}
+  }
 
   if (candidateFiles.length === 0) {
     throw new Error(`No Chrome benchmark JSON files found in ${DATA}`);
@@ -213,9 +218,9 @@ if (rt === "bun" || rt === "node") {
   let chromeLabel = "Chrome 158";
 
   for (const filePath of candidateFiles) {
-    const payload = readJson<{ userAgent: string; results: ChromeRow[] }>(filePath);
+    const payload = readJson<{ userAgent: string; results: Array<ChromeRow> }>(filePath);
     const verMatch = payload.userAgent.match(/Chrome\/(\d+)/);
-    if (verMatch?.[1]) chromeLabel = `Chrome ${verMatch[1]}`;
+    if (verMatch?.[1]) {chromeLabel = `Chrome ${verMatch[1]}`;}
 
     const inferredEncode = path.basename(filePath).includes("encode");
     const inferredCast = path.basename(filePath).includes("cast");
@@ -227,7 +232,7 @@ if (rt === "bun" || rt === "node") {
       const cast =
         operation === "encode" ? "" : r.cast !== undefined && r.cast !== null ? r.cast : inferredCast;
       const key = [r.dataset, operation, header, cast, r.mode].join("|");
-      if (seenKeys.has(key)) continue;
+      if (seenKeys.has(key)) {continue;}
       seenKeys.add(key);
 
       outRows.push({

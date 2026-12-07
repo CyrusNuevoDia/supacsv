@@ -10,8 +10,9 @@ just build                                 # build both ts/ dist bundles and py/
 just fmt / lint / test / benchmark         # run across both ts/ and py/
 just ts <check|build|fmt|lint|test|run>    # scoped to ts/ (e.g. `just ts check`, `just ts run scripts/gen-wasm.ts`)
 just py <check|build|fmt|lint|test|run>    # scoped to py/ (e.g. `just py check`, `just py run pytest`)
-just ts benchmark [bun|node|chrome|all]    # mitata + RAM probes on Bun/Node or Chrome CDP
-just py benchmark [filter] [--lib ...]     # pyperf + RAM probes on CPython (writes py/benchmarks/cpython.csv)
+just benchmark [filter] [--lib a,b,c|all]  # run benchmarks sequentially across ts/ and py/ (defaults to --lib supacsv)
+just ts benchmark [bun|node|chrome|all] [filter] [--lib a,b,c|all]
+just py benchmark [filter] [--lib a,b,c|all]
 ```
 
 Always use the mise-managed runtimes if multiple versions exist on `PATH` (`export PATH="$HOME/.local/share/mise/shims:$PATH"` — Bun, Node, Python, Rust). Run `just check` after every code change before claiming anything passes.
@@ -84,4 +85,4 @@ See [ADR.md](ADR.md) for architectural decisions and rejected optimizations.
   - Emits `assets/{speed,encode-speed}-vs-ram-{bun,node,chrome,cpython}.svg`.
   - Visual rules: single blue diamond (`#2563EB`) for `supacsv` labeled directly in each panel with no top-right legend; gray dots for all other libraries; inverted linear Y-axis (`Peak RSS Δ (MB) · leaner →`, `0` at top so top-right = faster & leaner).
   - Always rasterize (`qlmanage -t -s 1600`) and visually inspect regenerated SVGs for label collisions before committing.
-- **Docs & labels:** Keep `README.md` concise; put geometric-mean summaries, methodology, and raw CSV links in `ts/benchmarks/README.md` and `py/benchmarks/README.md`.
+- **Docs & labels:** Keep `README.md` concise; put geometric-mean summaries, methodology, and raw CSV links in `ts/benchmarks/README.md` and `py/benchmarks/README.md`. In benchmark summaries, state aggregate speedup and throughput ranges (`X×–Y× faster (A–B MB/s)`) without separately calling out built-in modules or individual libraries, and always use `MB` / `MB/s` (never `MiB` / `MiB/s`).

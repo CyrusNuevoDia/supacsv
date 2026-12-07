@@ -37,7 +37,7 @@ def _probe_ram(mode: str, dataset: str, lib: str) -> dict[str, Any]:
 def main() -> None:
     raw_args = sys.argv[1:]
     flt: str | None = None
-    lib_filter: str | None = None
+    lib_filter: str = "supacsv"
     fast = False
 
     i = 0
@@ -54,7 +54,8 @@ def main() -> None:
             flt = arg
         i += 1
 
-    cases = filter_suite(flt, lib_filter)
+    is_all_libs = lib_filter.strip().lower() in ("*", "all")
+    cases = filter_suite(flt, None if is_all_libs else lib_filter)
     print(
         "Running CPython benchmarks (pyperf + isolated RSS) on "
         f"{platform.machine()} · Python {platform.python_version()} "
@@ -78,27 +79,41 @@ def main() -> None:
         rows.append(rec)
         print(
             f"  {mode:13s} | {dataset:26s} | {lib:11s} | "
-            f"{rec['mib_per_s']:8.1f} MiB/s | "
-            f"RSS Δ {rec['peak_rss_delta_mib']:6.1f} MiB"
+            f"{rec['mib_per_s']:8.1f} MB/s | "
+            f"RSS Δ {rec['peak_rss_delta_mib']:6.1f} MB"
         )
 
-    if flt is None and lib_filter is None:
-        fieldnames = [
-            "mode",
-            "dataset",
-            "size_bytes",
-            "library",
-            "rows_or_bytes",
-            "median_ms",
-            "mib_per_s",
-            "peak_rss_delta_mib",
-        ]
+    fieldnames = [
+        "mode",
+        "dataset",
+        "size_bytes",
+        "library",
+        "rows_or_bytes",
+        "median_ms",
+        "mib_per_s",
+        "peak_rss_delta_mib",
+    ]
+    if flt is None and is_all_libs:
         OUT_CSV.parent.mkdir(parents=True, exist_ok=True)
         with OUT_CSV.open("w", encoding="utf-8", newline="") as f:
             w = stdlib_csv.DictWriter(f, fieldnames=fieldnames)
             w.writeheader()
             w.writerows(rows)
         print(f"\nWrote {len(rows)} rows to {OUT_CSV}")
+        subprocess.run([sys.executable, str(SCRIPTS_DIR / "charts.py")], check=True)
+    elif flt is None and OUT_CSV.exists():
+        updates = {(r["mode"], r["dataset"], r["library"]): r for r in rows}
+        with OUT_CSV.open("r", encoding="utf-8", newline="") as f:
+            existing = list(stdlib_csv.DictReader(f))
+        merged = [
+            updates.get((r["mode"], r["dataset"], r["library"]), r) for r in existing
+        ]
+        with OUT_CSV.open("w", encoding="utf-8", newline="") as f:
+            w = stdlib_csv.DictWriter(f, fieldnames=fieldnames)
+            w.writeheader()
+            w.writerows(merged)
+        print(f"\nUpdated {len(rows)} rows in {OUT_CSV}")
+        subprocess.run([sys.executable, str(SCRIPTS_DIR / "charts.py")], check=True)
 
 
 if __name__ == "__main__":

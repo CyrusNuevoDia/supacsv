@@ -1,269 +1,269 @@
 "runtime","dataset","size_bytes","operation","header","cast","parser","mib_per_sec","p50_ms","peak_rss_delta_mib"
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"supacsv",600.3,0.096,2.08
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"PapaParse",90.2,0.638,1.41
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"d3-dsv",231.8,0.248,1.48
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"@std/csv",28.9,1.991,5.53
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"csv",30.2,1.903,8.67
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"fast-csv",22.3,2.574,13.3
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"csv-parser",53.5,1.075,4.86
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"neat-csv",48.5,1.186,5.11
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"nodejs-polars",58.4,0.984,2.38
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"nodejs-polars (toRecords)",31.3,1.835,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"supacsv",560.4,0.103,2.33
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"PapaParse",51,1.128,2.77
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"d3-dsv",106.5,0.54,2.39
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"csv",23.8,2.421,9.23
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"nodejs-polars",69.7,0.825,2.7
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"nodejs-polars (toRecords)",34.1,1.684,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"supacsv",648.6,0.089,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"PapaParse",201.3,0.286,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"d3-dsv",145.2,0.396,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"@std/csv",30.8,1.87,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"csv",36.3,1.584,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"nodejs-polars",58.8,0.979,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"nodejs-polars (toRecords)",31,1.857,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"supacsv",564,0.102,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"PapaParse",50.4,1.141,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"d3-dsv",70.1,0.82,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"csv",28.3,2.035,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"nodejs-polars",53.6,1.072,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"nodejs-polars (toRecords)",28.9,1.993,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","supacsv",516.5,0.111,0.39
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","PapaParse",47.1,1.221,0.84
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","d3-dsv",91.3,0.63,0.73
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","@std/csv",106.1,0.542,1.47
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","csv",34,1.691,11.17
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","fast-csv",44.3,1.297,4.8
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","nodejs-polars",24.2,2.372,2.59
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"supacsv",613.6,0.091,1.86
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"PapaParse",91.6,0.611,1.44
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"d3-dsv",203.4,0.275,1.45
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"@std/csv",28.6,1.956,5
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"csv",19.6,2.85,8.69
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"fast-csv",21.2,2.642,12.89
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"csv-parser",53.7,1.042,4.84
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"neat-csv",49.8,1.122,5.75
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"nodejs-polars",58.5,0.956,2.33
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"nodejs-polars (toRecords)",30.8,1.816,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"supacsv",564,0.099,2.33
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"PapaParse",53.5,1.046,2.7
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"d3-dsv",79.3,0.705,1.84
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"csv",17.2,3.25,9.09
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"nodejs-polars",69.8,0.801,2.34
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"nodejs-polars (toRecords)",33.5,1.667,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"supacsv",643.6,0.087,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"PapaParse",241.6,0.231,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"d3-dsv",148.3,0.377,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"@std/csv",30.6,1.828,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"csv",21.5,2.603,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"nodejs-polars",57.2,0.977,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"nodejs-polars (toRecords)",29.5,1.893,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"supacsv",555.4,0.101,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"PapaParse",50.2,1.115,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"d3-dsv",69.9,0.8,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"csv",11.2,4.975,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"nodejs-polars",52.8,1.058,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"nodejs-polars (toRecords)",28.2,1.983,""
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","supacsv",499.9,0.112,0.58
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","PapaParse",45.8,1.221,0.95
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","d3-dsv",91.5,0.611,0.59
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","@std/csv",107.7,0.519,1.7
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","csv",35.1,1.593,11.25
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","fast-csv",44.7,1.249,5.38
-"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","nodejs-polars",24,2.326,2.44
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"supacsv",294.7,41.348,71.84
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"PapaParse",87.8,138.763,81.89
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"d3-dsv",214.6,56.778,88.75
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"@std/csv",28.4,429.685,210.58
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"csv",35.3,345.46,113.09
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"fast-csv",23.8,511.592,220.34
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"csv-parser",50.5,241.307,111.3
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"neat-csv",50.4,241.982,123.75
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"nodejs-polars",97.4,125.064,128.39
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,false,"nodejs-polars (toRecords)",25.8,472.248,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,true,"supacsv",167.2,72.885,82.42
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,true,"PapaParse",48.4,251.921,77.78
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,true,"d3-dsv",100,121.791,84.25
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,true,"csv",25.8,473.005,137.41
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,true,"nodejs-polars",116.4,104.693,106.48
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",true,true,"nodejs-polars (toRecords)",26.2,465.505,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,false,"supacsv",242.3,50.28,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,false,"PapaParse",82.9,147.055,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,false,"d3-dsv",138.2,88.153,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,false,"@std/csv",17.1,711.46,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,false,"csv",42.9,283.731,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,false,"nodejs-polars",121.6,100.216,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,false,"nodejs-polars (toRecords)",29.4,413.93,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,true,"supacsv",263.9,46.167,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,true,"PapaParse",59.9,203.281,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,true,"d3-dsv",81.9,148.734,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,true,"csv",34.6,352.565,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,true,"nodejs-polars",118.1,103.183,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"parse",false,true,"nodejs-polars (toRecords)",29,420.833,""
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"encode",true,"","supacsv",378,32.233,43.45
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"encode",true,"","PapaParse",61.7,197.598,104.36
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"encode",true,"","d3-dsv",104.5,116.557,57.05
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"encode",true,"","@std/csv",108.6,112.191,88.83
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"encode",true,"","csv",44.9,271.103,189.08
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"encode",true,"","fast-csv",60.3,202.103,176.23
-"Bun 1.4.5 (JavaScriptCore)","airports.csv",12775730,"encode",true,"","nodejs-polars",34.3,355.15,220.86
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"supacsv",397.5,39.98,81
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"PapaParse",291.8,54.467,65.81
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"d3-dsv",580.4,27.382,53.48
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"@std/csv",49,324.26,163.44
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv",48.5,327.615,84.61
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"fast-csv",33.5,474.368,215.06
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv-parser",85.5,185.844,82.41
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"neat-csv",83,191.562,92.22
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"nodejs-polars",253.6,62.676,79.22
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"nodejs-polars (toRecords)",101.2,157.059,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"supacsv",415.2,38.276,83.11
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"PapaParse",245.4,64.769,67.3
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"d3-dsv",359.2,44.243,58.08
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"csv",47.4,335.579,107.09
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"nodejs-polars",257.6,61.693,75.41
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"nodejs-polars (toRecords)",103.4,153.726,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"supacsv",413,38.478,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"PapaParse",494.1,32.168,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"d3-dsv",609.8,26.063,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"@std/csv",49.3,322.05,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"csv",50.6,314.047,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"nodejs-polars",254.4,62.475,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"nodejs-polars (toRecords)",99.1,160.389,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"supacsv",390.8,40.664,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"PapaParse",230.2,69.054,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"d3-dsv",265,59.979,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"csv",49.8,319.314,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"nodejs-polars",252.2,63.007,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"nodejs-polars (toRecords)",99.2,160.145,""
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","supacsv",1971.4,8.062,26.86
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","PapaParse",213.7,74.384,42
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","d3-dsv",311.1,51.081,38.7
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","@std/csv",360.9,44.034,49.78
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","csv",143.4,110.814,107.41
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","fast-csv",142.4,111.573,132.48
-"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","nodejs-polars",117.3,135.51,90.19
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"supacsv",498.9,29.913,61.86
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"PapaParse",224.8,66.392,52.2
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"d3-dsv",329.4,45.308,50.72
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"@std/csv",36.9,404.115,136.25
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv",45.8,326.076,54.44
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"fast-csv",39.4,379.141,208.98
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv-parser",100.8,148.057,48.17
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"neat-csv",99.4,150.212,53.39
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"nodejs-polars",478.8,31.171,70.06
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"nodejs-polars (toRecords)",147.7,101.072,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"supacsv",486.7,30.665,71.05
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"PapaParse",189,78.978,54.22
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"d3-dsv",227.5,65.594,63.33
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"csv",16.7,892.315,68.81
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"nodejs-polars",440.2,33.901,68.41
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"nodejs-polars (toRecords)",141.2,105.664,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"supacsv",486.6,30.669,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"PapaParse",314.4,47.463,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"d3-dsv",318.9,46.8,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"@std/csv",36.7,406.419,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"csv",43,346.777,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"nodejs-polars",434.3,34.361,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"nodejs-polars (toRecords)",140.3,106.349,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"supacsv",477.8,31.234,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"PapaParse",193.3,77.21,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"d3-dsv",197.1,75.73,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"csv",57.8,258.303,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"nodejs-polars",436.9,34.158,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"nodejs-polars (toRecords)",141.4,105.533,""
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","supacsv",742.8,20.092,13.97
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","PapaParse",251.9,59.234,20.19
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","d3-dsv",266.4,56.029,34.03
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","@std/csv",281.5,53.018,17.75
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","csv",136.8,109.061,100.02
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","fast-csv",164.4,90.757,117.91
-"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","nodejs-polars",166.4,89.682,114.88
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"supacsv",577.3,30.835,117.52
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"PapaParse",143.6,123.926,143.48
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"d3-dsv",282.6,62.995,137.67
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"@std/csv",29.2,608.936,349.44
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv",29.3,608.081,184.94
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"fast-csv",25.8,690.909,291.2
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv-parser",64.9,274.412,174.27
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"neat-csv",64.2,277.365,179.66
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"nodejs-polars",110,161.766,220.45
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"nodejs-polars (toRecords)",25.7,693.864,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"supacsv",417.5,42.641,131.08
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"PapaParse",60.6,293.775,164.56
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"d3-dsv",101,176.305,116.63
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"csv",24,742.775,156.81
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"nodejs-polars",186.4,95.518,134.58
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"nodejs-polars (toRecords)",28.1,632.464,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"supacsv",547.3,32.525,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"PapaParse",419.3,42.454,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"d3-dsv",308.4,57.712,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"@std/csv",31.1,571.58,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"csv",34,523.431,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"nodejs-polars",104,171.161,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"nodejs-polars (toRecords)",24.9,714.828,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"supacsv",414,43.002,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"PapaParse",61.5,289.557,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"d3-dsv",64.5,276.142,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"csv",27.1,657.388,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"nodejs-polars",103.4,172.206,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"nodejs-polars (toRecords)",19.8,899.665,""
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","supacsv",136.2,130.676,0
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","PapaParse",51.3,347.094,128.22
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","d3-dsv",97.2,183.1,18.05
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","@std/csv",103.3,172.303,84.52
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","csv",39,456.075,259.05
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","fast-csv",79.7,223.478,115.17
-"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","nodejs-polars",45,395.817,339.47
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"supacsv",669.5,27.589,136.53
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"PapaParse",96.9,190.585,195.31
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"d3-dsv",246,75.076,135.58
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"@std/csv",26.8,689.377,471.84
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"csv",26.6,695.341,221.14
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"fast-csv",19.3,954.821,333.19
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"csv-parser",55,335.662,203.97
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"neat-csv",51.5,358.494,225.92
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"nodejs-polars",85.9,214.92,225.98
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"nodejs-polars (toRecords)",20.5,900.331,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"supacsv",360.5,51.232,41.47
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"PapaParse",41,450.48,186.42
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"d3-dsv",94.4,195.579,91.36
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"csv",20.7,892.704,154.36
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"nodejs-polars",239.6,77.102,57.64
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"nodejs-polars (toRecords)",27.9,661.369,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"supacsv",671.7,27.496,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"PapaParse",242.5,76.177,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"d3-dsv",261.8,70.542,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"@std/csv",28.3,651.73,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"csv",31.7,583.362,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"nodejs-polars",87.5,211.138,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"nodejs-polars (toRecords)",20.2,916.515,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"supacsv",358.8,51.472,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"PapaParse",45.9,402.552,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"d3-dsv",51.5,358.552,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"csv",23.2,794.915,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"nodejs-polars",88,209.915,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"nodejs-polars (toRecords)",19.9,926.652,""
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","supacsv",99.8,184.993,10.81
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","PapaParse",37.3,495.469,284.52
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","d3-dsv",68,271.471,171.31
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","@std/csv",73.6,251.011,136.89
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","csv",27.4,674.669,557.91
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","fast-csv",37.6,491.689,243.22
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","nodejs-polars",44.1,418.453,422.55
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"columnar",true,true,"supacsv/parallel",2122.9,8.7,161.14
-"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"columnar",true,true,"nodejs-polars",1809.9,10.206,31.81
-"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"supacsv",911.5,181.2,48.91
-"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"PapaParse",178.1,927.5,33.13
-"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"d3-dsv",341.1,484.2,509.58
-"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"@std/csv",66.5,2481.5,33.33
-"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"csv-parser",65.1,2537.8,31.33
-"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"neat-csv",64,2580.9,1350.89
-"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"csv",36.1,4579.1,38.84
-"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"fast-csv",25,6607.8,42.81
-"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"supacsv",1261.2,1309.5,47.92
-"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"PapaParse",192.9,8563,30.53
-"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"@std/csv",70.3,23484.2,32.42
-"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"csv-parser",67.7,24408.8,31.73
-"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"csv",36.7,44967,37.3
-"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"fast-csv",25.4,65050.8,43.64
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"supacsv",585.6,0.098,0.97
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"PapaParse",89.6,0.642,1.59
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"d3-dsv",231.3,0.249,1.05
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"@std/csv",27.9,2.064,5.48
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"csv",29.8,1.931,8.27
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"fast-csv",21.3,2.704,13.59
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"csv-parser",52.7,1.092,4.91
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"neat-csv",49.1,1.171,4.7
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"nodejs-polars",56.4,1.02,2.28
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,false,"nodejs-polars (toRecords)",30,1.916,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"supacsv",564.3,0.102,1.67
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"PapaParse",50.2,1.146,2.44
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"d3-dsv",106.9,0.538,2.48
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"csv",23.2,2.474,9.03
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"nodejs-polars",66.7,0.862,2.7
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",true,true,"nodejs-polars (toRecords)",33.5,1.716,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"supacsv",649.8,0.088,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"PapaParse",202.4,0.284,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"d3-dsv",142.8,0.403,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"@std/csv",30,1.917,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"csv",36.2,1.591,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"nodejs-polars",57.6,0.999,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,false,"nodejs-polars (toRecords)",30.3,1.9,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"supacsv",596.5,0.096,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"PapaParse",49.3,1.165,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"d3-dsv",70.5,0.816,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"csv",28.2,2.038,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"nodejs-polars",51.3,1.121,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"parse",false,true,"nodejs-polars (toRecords)",28.7,2.006,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","supacsv",499.3,0.115,0.72
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","PapaParse",47.1,1.221,0.98
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","d3-dsv",93,0.618,0.89
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","@std/csv",105,0.548,1.05
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","csv",32.1,1.793,12.03
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","fast-csv",43.7,1.317,6.05
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"encode",true,"","nodejs-polars",23.4,2.456,2.38
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"supacsv",664.6,0.084,1.05
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"PapaParse",91,0.614,1.47
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"d3-dsv",204,0.274,1.06
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"@std/csv",27.1,2.063,5.13
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"csv",19.2,2.916,8.61
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"fast-csv",20.5,2.725,13.22
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"csv-parser",52.9,1.057,4.83
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"neat-csv",48.3,1.156,4.83
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"nodejs-polars",54.4,1.028,2.13
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,false,"nodejs-polars (toRecords)",29,1.928,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"supacsv",598,0.093,1.66
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"PapaParse",52.5,1.064,2.45
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"d3-dsv",78.5,0.712,2.48
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"csv",16.3,3.435,9.17
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"nodejs-polars",64.1,0.873,2.7
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",true,true,"nodejs-polars (toRecords)",31.7,1.762,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"supacsv",701.8,0.08,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"PapaParse",238.8,0.234,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"d3-dsv",147.1,0.38,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"@std/csv",29.6,1.886,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"csv",21.5,2.598,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"nodejs-polars",53.4,1.046,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,false,"nodejs-polars (toRecords)",27.9,2.001,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"supacsv",625,0.089,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"PapaParse",50.6,1.104,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"d3-dsv",70.6,0.792,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"csv",10.8,5.179,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"nodejs-polars",49.7,1.126,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"parse",false,true,"nodejs-polars (toRecords)",26.5,2.107,""
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","supacsv",495.3,0.113,0.64
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","PapaParse",45.6,1.227,1
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","d3-dsv",91.4,0.611,0.86
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","@std/csv",105.7,0.529,1.06
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","csv",34.7,1.612,11.16
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","fast-csv",44.3,1.262,5.61
+"Bun 1.4.5 (JavaScriptCore)","titanic.tsv",58626,"encode",true,"","nodejs-polars",23.6,2.365,2.48
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"supacsv",253,48.134,77.19
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"PapaParse",88.6,137.474,82.78
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"d3-dsv",210.5,57.862,87.03
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"@std/csv",28.7,424.108,211.3
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"csv",35.5,343.225,120.42
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"fast-csv",23.7,513.362,224.73
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"csv-parser",65.9,184.781,111.17
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"neat-csv",61.6,197.735,123.5
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"nodejs-polars",125.2,97.307,127.52
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,false,"nodejs-polars (toRecords)",30,405.706,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,true,"supacsv",258.4,47.123,86.11
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,true,"PapaParse",62.6,194.401,78.95
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,true,"d3-dsv",119.8,101.645,89.64
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,true,"csv",29.7,409.476,138.16
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,true,"nodejs-polars",143.5,84.848,106.59
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",true,true,"nodejs-polars (toRecords)",29.6,412.122,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,false,"supacsv",256.6,47.465,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,false,"PapaParse",156.1,78.027,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,false,"d3-dsv",207.1,58.813,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,false,"@std/csv",30.8,395.164,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,false,"csv",42.8,284.383,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,false,"nodejs-polars",120.1,101.425,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,false,"nodejs-polars (toRecords)",29.3,415.724,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,true,"supacsv",253,48.136,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,true,"PapaParse",60.9,200.001,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,true,"d3-dsv",81,150.303,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,true,"csv",34.4,354.494,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,true,"nodejs-polars",119.7,101.771,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"parse",false,true,"nodejs-polars (toRecords)",29.2,417.237,""
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"encode",true,"","supacsv",395,30.828,39.48
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"encode",true,"","PapaParse",65.4,186.297,93.28
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"encode",true,"","d3-dsv",105.7,115.249,56.47
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"encode",true,"","@std/csv",115.1,105.803,29.95
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"encode",true,"","csv",45.8,266.143,192.52
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"encode",true,"","fast-csv",64.1,189.924,185.56
+"Bun 1.4.5 (JavaScriptCore)","airports.csv",12769904,"encode",true,"","nodejs-polars",37.7,323.277,267.66
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"supacsv",658.1,24.149,53.22
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"PapaParse",286.8,55.423,65.55
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"d3-dsv",584,27.214,53.7
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"@std/csv",49,324.482,166.16
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv",48.5,327.592,88.53
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"fast-csv",33,481.151,209.83
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"csv-parser",82.1,193.503,82.52
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"neat-csv",82.5,192.695,92.55
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"nodejs-polars",250.5,63.445,77.5
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,false,"nodejs-polars (toRecords)",100.4,158.297,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"supacsv",379.1,41.926,90.63
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"PapaParse",235.6,67.457,66.67
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"d3-dsv",355,44.764,57.56
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"csv",46.4,342.421,109.44
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"nodejs-polars",261,60.897,75.84
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",true,true,"nodejs-polars (toRecords)",102.3,155.353,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"supacsv",649.9,24.453,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"PapaParse",490.3,32.412,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"d3-dsv",606.2,26.219,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"@std/csv",49.9,318.608,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"csv",52.2,304.355,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"nodejs-polars",259.1,61.346,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,false,"nodejs-polars (toRecords)",98.7,161.008,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"supacsv",378.4,41.996,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"PapaParse",227.9,69.743,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"d3-dsv",269.3,59.022,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"csv",49.4,321.962,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"nodejs-polars",261.3,60.823,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"parse",false,true,"nodejs-polars (toRecords)",98.6,161.143,""
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","supacsv",1919.4,8.28,15.11
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","PapaParse",209.8,75.751,34.67
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","d3-dsv",312.3,50.894,38.48
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","@std/csv",347.8,45.69,23.58
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","csv",145.5,109.231,74.33
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","fast-csv",140.1,113.472,132.09
+"Bun 1.4.5 (JavaScriptCore)","i18n-catalog-utf8.csv",16664753,"encode",true,"","nodejs-polars",113.5,139.987,105.66
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"supacsv",569.8,26.19,50.38
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"PapaParse",225.4,66.203,51.98
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"d3-dsv",321.6,46.41,50.75
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"@std/csv",37.2,401.502,138.19
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv",45.4,328.48,56.09
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"fast-csv",41.2,362.455,208.63
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"csv-parser",99.3,150.341,49.33
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"neat-csv",96.9,154.029,52.97
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"nodejs-polars",479.9,31.096,70.34
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,false,"nodejs-polars (toRecords)",145.7,102.424,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"supacsv",565.2,26.407,46.97
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"PapaParse",183,81.542,55.22
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"d3-dsv",222.3,67.132,64
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"csv",16.7,893.343,72.44
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"nodejs-polars",450,33.165,68.45
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",true,true,"nodejs-polars (toRecords)",143.8,103.75,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"supacsv",588.2,25.371,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"PapaParse",311.5,47.91,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"d3-dsv",334.2,44.658,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"@std/csv",36.7,406.617,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"csv",42.6,350.525,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"nodejs-polars",448.1,33.305,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,false,"nodejs-polars (toRecords)",142.9,104.418,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"supacsv",576,25.91,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"PapaParse",188.5,79.169,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"d3-dsv",188.6,79.147,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"csv",58,257.437,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"nodejs-polars",447.9,33.319,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"parse",false,true,"nodejs-polars (toRecords)",138.7,107.576,""
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","supacsv",683.6,21.83,25.86
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","PapaParse",241.6,61.758,41.98
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","d3-dsv",250.6,59.562,44.22
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","@std/csv",265.2,56.283,43.64
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","csv",123.2,121.17,120.48
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","fast-csv",153.4,97.31,142.2
+"Bun 1.4.5 (JavaScriptCore)","crm-multiline-crlf.csv",15648718,"encode",true,"","nodejs-polars",155.3,96.119,106.67
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"supacsv",553.1,32.185,118
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"PapaParse",138.5,128.503,143.28
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"d3-dsv",273.8,65.006,138.13
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"@std/csv",28.5,624.866,347.95
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv",28.9,615.33,185.22
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"fast-csv",25.8,690.549,292.03
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"csv-parser",65.4,272.255,175.3
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"neat-csv",64.3,276.714,180.3
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"nodejs-polars",109.9,161.922,220.56
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,false,"nodejs-polars (toRecords)",25.2,705.757,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"supacsv",411.6,43.248,134.81
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"PapaParse",61.5,289.671,164.44
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"d3-dsv",94.8,187.728,118.27
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"csv",24.2,735.205,157.75
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"nodejs-polars",189,94.162,134.36
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",true,true,"nodejs-polars (toRecords)",27.7,642.279,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"supacsv",525.7,33.861,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"PapaParse",420.7,42.309,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"d3-dsv",304.6,58.439,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"@std/csv",31.1,572.009,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"csv",34.2,520.226,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"nodejs-polars",105.3,169.04,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,false,"nodejs-polars (toRecords)",25.1,709.222,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"supacsv",422,42.185,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"PapaParse",61.8,288.083,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"d3-dsv",62.2,286.271,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"csv",27.3,652.467,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"nodejs-polars",104.7,169.999,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"parse",false,true,"nodejs-polars (toRecords)",24.4,730.129,""
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","supacsv",136.4,130.463,0
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","PapaParse",52.3,340.27,134.59
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","d3-dsv",93.8,189.851,29.56
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","@std/csv",97.3,182.956,90.17
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","csv",40.2,443.161,268.39
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","fast-csv",76.4,232.983,110.36
+"Bun 1.4.5 (JavaScriptCore)","telemetry-wide-120cols.csv",18665895,"encode",true,"","nodejs-polars",43.8,406.222,321.8
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"supacsv",643.9,28.688,136.48
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"PapaParse",95,194.382,197.98
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"d3-dsv",242.8,76.083,136.94
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"@std/csv",26.6,694.488,466.67
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"csv",26.7,690.611,222.48
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"fast-csv",18.7,988.743,332.7
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"csv-parser",54.3,340.068,204.55
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"neat-csv",50.8,363.584,226.44
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"nodejs-polars",85,217.404,225.05
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,false,"nodejs-polars (toRecords)",19.5,945.15,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"supacsv",360.9,51.182,43.19
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"PapaParse",41.3,447.25,190
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"d3-dsv",86.7,213.047,92.08
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"csv",20.4,905.647,154.98
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"nodejs-polars",238.9,77.325,57.55
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",true,true,"nodejs-polars (toRecords)",26.5,698.095,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"supacsv",661.1,27.94,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"PapaParse",228.7,80.748,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"d3-dsv",253.1,72.972,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"@std/csv",28.1,656.351,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"csv",31.4,587.377,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"nodejs-polars",86.8,212.784,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,false,"nodejs-polars (toRecords)",19.2,962.577,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"supacsv",353.4,52.271,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"PapaParse",47.4,389.891,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"d3-dsv",52.2,354.157,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"csv",23.6,784.187,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"nodejs-polars",88.9,207.735,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"parse",false,true,"nodejs-polars (toRecords)",20.3,909.367,""
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","supacsv",105.4,175.223,8.11
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","PapaParse",36.2,510.225,272.02
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","d3-dsv",69.8,264.644,174.45
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","@std/csv",70.9,260.417,139.95
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","csv",29.8,618.92,550.97
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","fast-csv",39.6,466.876,241.3
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"encode",true,"","nodejs-polars",44.1,418.565,470.67
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"columnar",true,true,"supacsv/parallel",1614.8,11.438,67.59
+"Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"columnar",true,true,"nodejs-polars",2937.6,6.288,31.66
+"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"supacsv",847.9,194.8,54.48
+"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"PapaParse",191.4,862.6,36.09
+"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"d3-dsv",333.9,494.6,509.84
+"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"@std/csv",73.8,2237.8,35.42
+"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"csv-parser",70.4,2345.9,32.22
+"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"neat-csv",66.8,2474,1528
+"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"csv",37.8,4367.5,38.78
+"Bun 1.4.5 (JavaScriptCore)","customers-1000000.csv",173174809,"stream",true,false,"fast-csv",26.6,6198.8,43.34
+"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"supacsv",1380,1196.8,45.2
+"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"PapaParse",202.5,8156.3,35.92
+"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"@std/csv",74.1,22284.8,31.55
+"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"csv-parser",68,24282.6,31.53
+"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"csv",36.1,45695.7,36.52
+"Bun 1.4.5 (JavaScriptCore)","customers-10000000.csv",1731747109,"stream",true,false,"fast-csv",26.9,61401.9,41.72

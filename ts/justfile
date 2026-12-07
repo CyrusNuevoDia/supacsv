@@ -13,29 +13,40 @@ fmt:
   @true
 
 lint:
+  bunx oxlint .
   bunx tsc --noEmit
 
 test:
   bun test
 
 check:
+  bunx oxlint .
   bunx tsc --noEmit
   bun run build
   bun test
 
-benchmark runtime="all" *args="":
+benchmark *args="":
   #!/usr/bin/env bash
   set -euo pipefail
   bun run ../datasets/prepare.ts
   bun run build >/dev/null
 
-  # Parse optional args: [filter] [--lib a,b,c|*]
+  # Parse optional args: [bun|node|chrome|all] [filter] [--lib a,b,c|all|*]
+  RUNTIME="all"
   LIB_FILTER="supacsv"
   FLT=""
   set -f
   ARGS=({{args}})
   set +f
   i=0
+  if [[ ${#ARGS[@]} -gt 0 ]]; then
+    case "${ARGS[0]}" in
+      bun|node|chrome|all)
+        RUNTIME="${ARGS[0]}"
+        i=1
+        ;;
+    esac
+  fi
   while [[ $i -lt ${#ARGS[@]} ]]; do
     a="${ARGS[$i]}"
     if [[ "$a" == "--lib" && $((i + 1)) -lt ${#ARGS[@]} ]]; then
@@ -235,7 +246,7 @@ benchmark runtime="all" *args="":
     fi
   }
 
-  case "{{runtime}}" in
+  case "$RUNTIME" in
     bun)
       run_bun 1
       ;;
