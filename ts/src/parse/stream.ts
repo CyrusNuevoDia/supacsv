@@ -41,32 +41,6 @@ function* stringSlices(text: string, size: number, align: boolean): IterableIter
   }
 }
 
-async function* iterateReadableStream(
-  stream: ReadableStream<Uint8Array | string>
-): AsyncIterableIterator<Uint8Array | string> {
-  const reader = stream.getReader();
-  let streamDone = false;
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) {
-        streamDone = true;
-        break;
-      }
-      if (value !== undefined) {yield value;}
-    }
-  } finally {
-    if (!streamDone) {
-      try {
-        await reader.cancel();
-      } catch {
-        // ignore cancel failures on closed/errored streams
-      }
-    }
-    reader.releaseLock();
-  }
-}
-
 function stripLeadingBOMBytes(bytes: Uint8Array): Uint8Array {
   if (
     bytes.length >= 3 &&
@@ -747,7 +721,8 @@ class ChunkStreamMachine {
 
 type ClassifiedSource =
   | { isAsync: false; iter: Iterator<Uint8Array | string> }
-  | { isAsync: true; iter: AsyncIterator<Uint8Array | string> };
+  | { isAsync: true; iter: AsyncIterator<Uint8Array | string>; stream?: undefined }
+  | { isAsync: true; iter?: undefined; stream: ReadableStream<Uint8Array | string> };
 
 function classifySource(source: CSVStreamInput, callback: boolean, options: CSVOptions): ClassifiedSource {
   if (typeof source === "string" && source.length > ROW_BATCH_SIZE) {
@@ -765,7 +740,7 @@ function classifySource(source: CSVStreamInput, callback: boolean, options: CSVO
   ) {
     return {
       isAsync: true,
-      iter: iterateReadableStream(source as ReadableStream<Uint8Array | string>),
+      stream: source as ReadableStream<Uint8Array | string>,
     };
   }
   if (
@@ -841,43 +816,66 @@ function* generateSyncRows(
 }
 
 async function runAsyncCallback(
-  iter: AsyncIterator<Uint8Array | string>,
+  source: { iter?: AsyncIterator<Uint8Array | string>; stream?: ReadableStream<Uint8Array | string> },
   options: CSVOptions,
   deserialize: CSVDeserializeMap,
   callback: (row: unknown, index: number) => void
 ): Promise<void> {
   const machine = new ChunkStreamMachine(options, deserialize, callback);
+  const reader = source.stream ? source.stream.getReader() : null;
+  const iter = source.iter;
   let completed = false;
   try {
     while (!completed && !machine.limitReached) {
-      const next = await iter.next();
-      completed = machine.consume(next);
+      if (reader !== null) {
+        const res = await reader.read();
+        if (res.done) {completed = machine.consume({ done: true, value: undefined });}
+        else if (res.value !== undefined) {completed = machine.consume({ done: false, value: res.value });}
+      } else {
+        const next = await iter!.next();
+        completed = machine.consume(next);
+      }
     }
   } finally {
-    if (!completed && typeof iter.return === "function") {
-      await iter.return();
+    if (reader !== null) {
+      if (!completed) {
+        try {await reader.cancel();} catch { /* ignore cancel failures */ }
+      }
+      reader.releaseLock();
+    } else if (!completed && typeof iter!.return === "function") {
+      await iter!.return();
     }
   }
 }
 
 function generateAsyncRows(
-  iter: AsyncIterator<Uint8Array | string>,
+  source: { iter?: AsyncIterator<Uint8Array | string>; stream?: ReadableStream<Uint8Array | string> },
   options: CSVOptions,
   deserialize: CSVDeserializeMap
 ): AsyncIterableIterator<unknown> {
   const batch: Array<unknown> = [];
   let position = 0;
+  let hasThenHeader: boolean | null = options.header === false ? false : null;
 
   async function* readRows(): AsyncGenerator<unknown> {
     const machine = new ChunkStreamMachine(options, deserialize, (row) => {
       batch.push(row);
     }, FIRST_ROW_BATCH_SIZE);
+    const reader = source.stream ? source.stream.getReader() : null;
+    const iter = source.iter;
     let completed = false;
     try {
       while (!completed && !machine.limitReached) {
-        const next = machine.remainder === undefined
-          ? await iter.next()
-          : { done: false, value: machine.remainder };
+        let next: IteratorResult<Uint8Array | string>;
+        if (machine.remainder !== undefined) {
+          next = { done: false, value: machine.remainder };
+        } else if (reader !== null) {
+          const res = await reader.read();
+          if (!res.done && res.value === undefined) {continue;}
+          next = res.done ? { done: true, value: undefined } : { done: false, value: res.value };
+        } else {
+          next = await iter!.next();
+        }
         completed = machine.consume(next);
         while (position < batch.length) {yield batch[position++];}
         position = 0;
@@ -885,8 +883,13 @@ function generateAsyncRows(
       }
     } finally {
       batch.length = 0;
-      if (!completed && typeof iter.return === "function") {
-        await iter.return();
+      if (reader !== null) {
+        if (!completed) {
+          try {await reader.cancel();} catch { /* ignore cancel failures */ }
+        }
+        reader.releaseLock();
+      } else if (!completed && typeof iter!.return === "function") {
+        await iter!.return();
       }
     }
   }
@@ -903,7 +906,10 @@ function generateAsyncRows(
   rows.next = async () => {
     if (!closing && pending === 0 && position < batch.length) {
       const row = batch[position] as object;
-      if (!("then" in row)) {
+      if (hasThenHeader === null) {
+        hasThenHeader = typeof row === "object" && row !== null && "then" in row;
+      }
+      if (!hasThenHeader) {
         position++;
         return { value: row, done: false };
       }
@@ -945,8 +951,8 @@ export function streamCSV(
   const classified = classifySource(source, callback !== undefined, options);
   if (classified.isAsync) {
     return callback
-      ? runAsyncCallback(classified.iter, options, deserialize, callback)
-      : generateAsyncRows(classified.iter, options, deserialize);
+      ? runAsyncCallback(classified, options, deserialize, callback)
+      : generateAsyncRows(classified, options, deserialize);
   }
   return callback
     ? runSyncCallback(classified.iter, options, deserialize, callback)

@@ -17,3 +17,15 @@ test("byte autocast rounds decimal exponents once and keeps unsafe integer IDs",
   const rows = parse<{ value: number | string }>(new TextEncoder().encode(csv));
   expect(rows.slice(-fields.length).map(row => row.value)).toEqual(expected);
 });
+
+test("leading plus fast path and non-numeric suffix rejection match between string and bytes", () => {
+  const numeric = ["+0", "+1", "+42", "+123456789", "+1.5", "+0.00025", "+123.", "+.5", "-0", "-42.25"];
+  const text = ["+", "-", ".", "+.", "-.", "++1", "+-1", "123abc", "2024-01-01T12:00:00Z", "99.5%", "42ms", "1.5 ", " 1.5"];
+  const fields = [...numeric, ...text];
+  const expected = [...numeric.map(t => Number(t) || 0), ...text];
+  const csv = "v\n" + (fields.join("\n") + "\n").repeat(64);
+  const fromStr = parse<{ v: number | string }>(csv);
+  const fromBytes = parse<{ v: number | string }>(new TextEncoder().encode(csv));
+  expect(fromStr.slice(-fields.length).map(r => r.v)).toEqual(expected);
+  expect(fromBytes.slice(-fields.length).map(r => r.v)).toEqual(expected);
+});

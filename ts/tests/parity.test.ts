@@ -317,6 +317,49 @@ describe("cross-engine parity and seeded fuzzing", () => {
     expect(streamOut.at(-1)).toEqual({ h1: 99, h2: "café" });
   });
 
+  test("canonical 64B prefix-XOR WASM scanner parity across 64B quote boundaries, escapes, multiline, and permissive quotes", () => {
+    // Build a >16 KB CSV that exercises every 64B boundary condition:
+    // - closing quote landing on byte 63 followed by ',', '"', garbage, and EOF
+    // - opening quote landing on byte 63 followed by closing quote at byte 0 of next block
+    // - empty quoted fields "" and quoted numbers "42" (must stay strings under cast: true)
+    // - escaped "" inside long multiline quoted fields (>128B)
+    // - permissive unquoted literal quotes (abc"def and ab""cd)
+    // - sparse UTF-8 inside canonical quoted fields
+    const lines: Array<string> = ["id,qnum,text,note"];
+    for (let i = 0; i < 420; i++) {
+      const pad = "x".repeat(i % 64);
+      if (i === 50) {
+        lines.push(`${i},"42","multiline\nline2\n${"m".repeat(70)}","escaped ""quote"" here"`);
+      } else if (i === 100) {
+        lines.push(`${i},"","${pad}","""leading"" and ""trailing"""`);
+      } else if (i === 150) {
+        lines.push(`${i},"123","café, naïve ${pad}","ok"`);
+      } else if (i === 200) {
+        lines.push(`${i},"99",abc"def,ab""cd`);
+      } else if (i === 250) {
+        lines.push(`${i},"7","trailing"garbage,"after"`);
+      } else {
+        lines.push(`${i},"${i}","${pad}, val","${i % 3 === 0 ? "true" : "plain"}"`);
+      }
+    }
+    const text = lines.join("\n") + '\n999,"eof","last","end"';
+    const bytes = enc.encode(text);
+    expect(bytes.byteLength).toBeGreaterThan(16_384);
+
+    for (const cast of [false, true]) {
+      for (const header of [true, false]) {
+        const opts = { header, cast, delimiter: ",", newline: "\n" } as const;
+        const resolved = { header, cast, cellDelimiter: ",", lineDelimiter: "\n" } as const;
+        const expected = CSV.parse(text, opts);
+        expect(CSV.parse(bytes, opts)).toEqual(expected);
+        expect(parseBytesJS(bytes, resolved, DEFAULT_DESERIALIZE)).toEqual(expected);
+        const streamed: Array<unknown> = [];
+        CSV.stream.parse(bytes, opts, (r) => streamed.push(r));
+        expect(streamed).toEqual(expected as Array<unknown>);
+      }
+    }
+  });
+
   test("encoder schema probe handles narrow-then-wide decimals and late ragged rows (>300 rows)", () => {
     const objRows = Array.from({ length: 320 }, (_, i) => ({
       id: i,
@@ -346,5 +389,77 @@ describe("cross-engine parity and seeded fuzzing", () => {
     const roundCol = CSV.parse(encodedCol, { header: true, layout: "columns" });
     expect(Array.from(roundCol.amt as Float64Array)).toEqual(Array.from(colInput.amt));
     expect(roundCol.note).toEqual(colInput.note);
+  });
+
+  test("Wave 5b: columnar non-ASCII & wide numeric WASM castTags(-1), COL_STR fast-reject, bytes() batching, and numeric object strings", () => {
+    // 1. Columnar UTF-8 (quoted & unquoted) + wide 12-col numeric WASM castTags(-1) SWAR parity
+    const colLines = ["c0,c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,city"];
+    for (let i = 0; i < 400; i++) {
+      const city = i % 7 === 0 ? '"München, DE"' : i % 5 === 0 ? "São Paulo" : `City${i}`;
+      const c0 = i === 250 ? "-0" : i === 251 ? "-0.0" : String(10_000_000 + i); // 8-digit int
+      const c1 = String(100_000_000_000 + i); // 12-digit int (8+4 SWAR)
+      const c2 = i === 252 ? ".5" : i === 253 ? "123." : `${i}.12345678`; // 8-digit frac SWAR
+      const c3 = `${-i}.1234`; // 4-digit frac SWAR
+      const c4 = i === 254 ? "2.7e-7" : i === 255 ? "8e-7" : `${i * 1.5}`;
+      const c5 = i === 256 ? "9007199254740993" : String(i * 3); // > MAX_SAFE_INTEGER forces demotion
+      colLines.push(`${c0},${c1},${c2},${c3},${c4},${c5},${i},${i + 1},${i + 2},${i + 3},${i + 4},${i + 5},${city}`);
+    }
+    const colText = colLines.join("\n") + "\n";
+    const colBytes = new TextEncoder().encode(colText);
+    for (const cast of [true, false] as const) {
+      const expected = CSV.parse(colText, { layout: "columns", cast });
+      const actual = CSV.parse(colBytes, { layout: "columns", cast });
+      expect(actual).toEqual(expected);
+      expect(parseBytesJS(colBytes, { header: true, cast, layout: "columns", cellDelimiter: ",", lineDelimiter: "\n" }, DEFAULT_DESERIALIZE)).toEqual(expected);
+    }
+
+    // 2. Quoted cast: true with COL_STR fast-reject (dates, phones, hex IDs, words) + late true numbers/booleans
+    const strLines = ["idx,custId,phone,date,word,note"];
+    for (let i = 0; i < 400; i++) {
+      const custId = i === 200 ? "12e-5" : i === 201 ? "1.2e-10" : i === 202 ? "42" : `88F7B33d2bcf9f${i % 10}`;
+      const phone = i === 203 ? "123456789" : i === 204 ? "1e999999999999" : `846-790-46${String(i).padStart(2, "0")}`;
+      const date = i === 205 ? "true" : i === 206 ? "false" : `2020-08-${String((i % 28) + 1).padStart(2, "0")}`;
+      const word = i % 2 === 0 ? "thomas" : "france";
+      const note = i % 3 === 0 ? '"quoted, field"' : "plain";
+      strLines.push(`${i},${custId},${phone},${date},${word},${note}`);
+    }
+    const strText = strLines.join("\n") + "\n";
+    const strBytes = new TextEncoder().encode(strText);
+    expect(CSV.parse(strBytes, { cast: true })).toEqual(CSV.parse(strText, { cast: true }));
+
+    // 3. All-numeric 12-col object string parsing (parseNumericRows) parity with bytes + jagged/empty rows
+    const numLines = ["n0,n1,n2,n3,n4,n5,n6,n7,n8,n9,n10,n11"];
+    for (let i = 0; i < 300; i++) {
+      if (i === 150) {
+        numLines.push(`${i},,-0,2.7e-7,+5,.,-`);
+      } else {
+        numLines.push(`${i},${-i * 0.25},${i + 0.12345678},${i * 10},${i % 7},${i * 1.5},0,1,-1,42,99.95,1e-5`);
+      }
+    }
+    const numText = numLines.join("\n") + "\n";
+    const numBytes = new TextEncoder().encode(numText);
+    expect(CSV.parse(numText, { cast: true })).toEqual(CSV.parse(numBytes, { cast: true }));
+
+    // 4. bytes() & stream.bytes() >1024 rows: columnar Float64Array packed path + UTF-8 non-ASCII batching
+    const nRows = 1200;
+    const f64Cols = {
+      a: new Float64Array(Array.from({ length: nRows }, (_, i) => i)),
+      b: new Float64Array(Array.from({ length: nRows }, (_, i) => (i % 2 === 0 ? 0 : 1))),
+      c: new Float64Array(Array.from({ length: nRows }, (_, i) => Number((i * 0.125 - 10).toFixed(3)))),
+      label: Array.from({ length: nRows }, (_, i) => (i === 1100 ? "café \"quoted\"" : `s${i % 16}`)),
+    };
+    const expectedColBytes = new TextEncoder().encode(CSV.stringify(f64Cols, { newline: "\n" }));
+    expect(CSV.bytes(f64Cols, { newline: "\n" })).toEqual(expectedColBytes);
+
+    const utf8Rows = Array.from({ length: nRows }, (_, i) => ({
+      id: i,
+      city: i % 2 === 0 ? `東京_${i}` : `München_${i}`,
+      val: i * 0.5,
+    }));
+    const expectedUtf8Bytes = new TextEncoder().encode(CSV.stringify(utf8Rows, { newline: "\n" }));
+    expect(CSV.bytes(utf8Rows, { newline: "\n" })).toEqual(expectedUtf8Bytes);
+    expect(Buffer.concat([...CSV.stream.bytes(utf8Rows, { newline: "\n" })])).toEqual(
+      Buffer.from(expectedUtf8Bytes)
+    );
   });
 });

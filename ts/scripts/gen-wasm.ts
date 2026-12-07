@@ -83,6 +83,7 @@ const OP_ELSE = 0x05;
 const OP_END = 0x0b;
 const OP_BR = 0x0c;
 const OP_BR_IF = 0x0d;
+const OP_RETURN = 0x0f;
 const OP_CALL = 0x10;
 const OP_LOCAL_GET = 0x20;
 const OP_LOCAL_SET = 0x21;
@@ -109,6 +110,7 @@ const OP_I32_LE_S = 0x4c;
 const OP_I32_LE_U = 0x4d;
 const OP_I32_GE_S = 0x4e;
 const OP_I32_GE_U = 0x4f;
+const OP_I64_EQZ = 0x50;
 const OP_I64_EQ = 0x51;
 const OP_I64_NE = 0x52;
 const OP_I64_GT_U = 0x56;
@@ -126,6 +128,7 @@ const OP_I32_XOR = 0x73;
 const OP_I32_SHR_S = 0x75;
 const OP_I32_SHL = 0x74;
 const OP_I32_SHR_U = 0x76;
+const OP_I64_CLZ = 0x79;
 const OP_I64_CTZ = 0x7a;
 const OP_I64_POPCNT = 0x7b;
 const OP_I64_ADD = 0x7c;
@@ -190,6 +193,24 @@ function buildScanFuncBody(): Array<number> {
   const localGet = (idx: number) => push(OP_LOCAL_GET, ...uleb(idx));
   const localSet = (idx: number) => push(OP_LOCAL_SET, ...uleb(idx));
   const localTee = (idx: number) => push(OP_LOCAL_TEE, ...uleb(idx));
+
+  // Unpack optional canonical-field mode flag in bit 8 of delim parameter.
+  // Locals 28..31 (i32): canonMode, rawInQuote, stickyRaw, lastOpenQuotePos
+  // Locals 32..38 (i64): inQuoteCarry, prevSep, quotes64, seps64, inside, badOpen, badClose
+  localGet(1);
+  i32Const(8);
+  push(OP_I32_SHR_U);
+  i32Const(1);
+  push(OP_I32_AND);
+  localSet(28); // canonMode
+
+  localGet(1);
+  i32Const(255);
+  push(OP_I32_AND);
+  localSet(1); // delim byte
+
+  i64Const(1);
+  localSet(33); // prevSep = 1 at chunk start
 
   for (const [byte, kind] of [[10, 1], [13, 2]] as const) {
     i32Const(byte);
@@ -262,9 +283,48 @@ function buildScanFuncBody(): Array<number> {
   localGet(22);
   push(SIMD, V128_OR);
   push(SIMD, V128_OR);
+  localTee(23);
   localGet(17);
   push(SIMD, V128_OR);
   localSet(17);
+
+  // Record 4-bit 16-byte-granularity non-ASCII mask for this 64B block in-pass.
+  localGet(23);
+  push(SIMD, I8X16_BITMASK);
+  push(OP_IF, VOID);
+  localGet(2);
+  i32Const(6);
+  push(OP_I32_SHR_U);
+  localGet(19);
+  push(SIMD, I8X16_BITMASK);
+  i32Const(0);
+  push(OP_I32_NE);
+  localGet(20);
+  push(SIMD, I8X16_BITMASK);
+  i32Const(0);
+  push(OP_I32_NE);
+  i32Const(1);
+  push(OP_I32_SHL, OP_I32_OR);
+  localGet(21);
+  push(SIMD, I8X16_BITMASK);
+  i32Const(0);
+  push(OP_I32_NE);
+  i32Const(2);
+  push(OP_I32_SHL, OP_I32_OR);
+  localGet(22);
+  push(SIMD, I8X16_BITMASK);
+  i32Const(0);
+  push(OP_I32_NE);
+  i32Const(3);
+  push(OP_I32_SHL, OP_I32_OR);
+  push(OP_I32_STORE8, 0x00, ...uleb(NON_ASCII_MAP_OFFSET));
+  push(OP_ELSE);
+  localGet(2);
+  i32Const(6);
+  push(OP_I32_SHR_U);
+  i32Const(0);
+  push(OP_I32_STORE8, 0x00, ...uleb(NON_ASCII_MAP_OFFSET));
+  push(OP_END);
 
   localGet(19);
   localGet(13);
@@ -283,7 +343,6 @@ function buildScanFuncBody(): Array<number> {
   push(SIMD, I8X16_EQ);
   localSet(26);
 
-  localGet(18);
   localGet(23);
   localGet(24);
   push(SIMD, V128_OR);
@@ -291,15 +350,15 @@ function buildScanFuncBody(): Array<number> {
   localGet(26);
   push(SIMD, V128_OR);
   push(SIMD, V128_OR);
+  localTee(27); // vQuoteBlock
+  localGet(18);
   push(SIMD, V128_OR);
   localSet(18);
 
-  const emitLaneMask = (cIdx: number, qIdx: number) => {
-    localGet(qIdx);
+  const emitSepLaneMask = (cIdx: number) => {
     localGet(cIdx);
     localGet(14);
     push(SIMD, I8X16_EQ);
-    push(SIMD, V128_OR);
     localGet(cIdx);
     localGet(15);
     push(SIMD, I8X16_EQ);
@@ -312,17 +371,265 @@ function buildScanFuncBody(): Array<number> {
     push(OP_I64_EXTEND_I32_U);
   };
 
-  emitLaneMask(19, 23);
-  emitLaneMask(20, 24);
+  emitSepLaneMask(19);
+  emitSepLaneMask(20);
   i64Const(16);
   push(OP_I64_SHL, OP_I64_OR);
-
-  emitLaneMask(21, 25);
+  emitSepLaneMask(21);
   i64Const(32);
   push(OP_I64_SHL);
-  emitLaneMask(22, 26);
+  emitSepLaneMask(22);
   i64Const(48);
   push(OP_I64_SHL, OP_I64_OR, OP_I64_OR);
+  localSet(35); // seps64
+
+  // Check if this 64B stride contains any quotes.
+  localGet(27);
+  push(SIMD, I8X16_BITMASK);
+  push(OP_IF, VOID);
+    // Pack quotes64 from vQuote lanes 23..26.
+    localGet(23);
+    push(SIMD, I8X16_BITMASK, OP_I64_EXTEND_I32_U);
+    localGet(24);
+    push(SIMD, I8X16_BITMASK, OP_I64_EXTEND_I32_U);
+    i64Const(16);
+    push(OP_I64_SHL, OP_I64_OR);
+    localGet(25);
+    push(SIMD, I8X16_BITMASK, OP_I64_EXTEND_I32_U);
+    i64Const(32);
+    push(OP_I64_SHL);
+    localGet(26);
+    push(SIMD, I8X16_BITMASK, OP_I64_EXTEND_I32_U);
+    i64Const(48);
+    push(OP_I64_SHL, OP_I64_OR, OP_I64_OR);
+    localSet(34); // quotes64
+
+    localGet(28);
+    push(OP_I32_EQZ);
+    localGet(30);
+    push(OP_I32_OR);
+    push(OP_IF, VOID);
+      // Raw mode (non-canonical caller or stickyRaw).
+      localGet(35);
+      localGet(34);
+      push(OP_I64_OR);
+      localSet(12);
+    push(OP_ELSE);
+      // Canonical prefix-XOR classification across this 64B stride.
+      localGet(34);
+      localTee(36);
+      localGet(36);
+      i64Const(1);
+      push(OP_I64_SHL, OP_I64_XOR);
+      localTee(36);
+      localGet(36);
+      i64Const(2);
+      push(OP_I64_SHL, OP_I64_XOR);
+      localTee(36);
+      localGet(36);
+      i64Const(4);
+      push(OP_I64_SHL, OP_I64_XOR);
+      localTee(36);
+      localGet(36);
+      i64Const(8);
+      push(OP_I64_SHL, OP_I64_XOR);
+      localTee(36);
+      localGet(36);
+      i64Const(16);
+      push(OP_I64_SHL, OP_I64_XOR);
+      localTee(36);
+      localGet(36);
+      i64Const(32);
+      push(OP_I64_SHL, OP_I64_XOR);
+      i64Const(0);
+      localGet(32); // inQuoteCarry
+      push(OP_I64_SUB, OP_I64_XOR);
+      localSet(36); // inside
+
+      // realSeps = seps64 & ~inside (stored in local 12)
+      localGet(35);
+      localGet(36);
+      i64Const(-1);
+      push(OP_I64_XOR, OP_I64_AND);
+      localSet(12);
+
+      // badOpen = (quotes64 & inside) & ~((realSeps << 1) | prevSep)
+      localGet(34);
+      localGet(36);
+      push(OP_I64_AND);
+      localGet(12);
+      i64Const(1);
+      push(OP_I64_SHL);
+      localGet(33); // prevSep
+      push(OP_I64_OR);
+      i64Const(-1);
+      push(OP_I64_XOR, OP_I64_AND);
+      localSet(37); // badOpen
+
+      // close = quotes64 & ~inside; check byte pos+64 only if close has bit 63 set.
+      localGet(34);
+      localGet(36);
+      i64Const(-1);
+      push(OP_I64_XOR, OP_I64_AND);
+      localTee(38); // close (temporarily)
+      i64Const(63);
+      push(OP_I64_SHR_U);
+      push(OP_I32_WRAP_I64);
+      push(OP_IF, VOID);
+        localGet(2);
+        i32Const(64);
+        push(OP_I32_ADD);
+        localTee(7);
+        localGet(0);
+        push(OP_I32_LT_U);
+        push(OP_IF, VOID);
+          localGet(7);
+          push(OP_I32_LOAD8_U, 0x00, ...uleb(INPUT_OFFSET));
+          localTee(11);
+          localGet(1);
+          push(OP_I32_EQ);
+          localGet(11);
+          i32Const(10);
+          push(OP_I32_EQ, OP_I32_OR);
+          localGet(11);
+          i32Const(13);
+          push(OP_I32_EQ, OP_I32_OR);
+          localSet(5); // nextSep (0 or 1)
+        push(OP_ELSE);
+          i32Const(0);
+          localSet(5);
+        push(OP_END);
+      push(OP_ELSE);
+        i32Const(0);
+        localSet(5);
+      push(OP_END);
+
+      // badClose = close & ~((realSeps >>> 1) | (nextSep << 63))
+      localGet(38);
+      localGet(12);
+      i64Const(1);
+      push(OP_I64_SHR_U);
+      localGet(5);
+      push(OP_I64_EXTEND_I32_U);
+      i64Const(63);
+      push(OP_I64_SHL, OP_I64_OR);
+      i64Const(-1);
+      push(OP_I64_XOR, OP_I64_AND);
+      localSet(38); // badClose
+
+      // Canonical iff rawInQuote === 0 && (badOpen | badClose) === 0
+      localGet(29);
+      push(OP_I32_EQZ);
+      localGet(37);
+      localGet(38);
+      push(OP_I64_OR, OP_I64_EQZ, OP_I32_AND);
+      push(OP_IF, VOID);
+        // Canonical stride: local 12 is already realSeps.
+        localGet(36);
+        i64Const(63);
+        push(OP_I64_SHR_U);
+        localTee(32); // inQuoteCarry = inside >>> 63
+        push(OP_I32_WRAP_I64);
+        push(OP_IF, VOID);
+          // Record last opening quote position if any open quote occurred in this stride.
+          localGet(34);
+          localGet(36);
+          push(OP_I64_AND);
+          localTee(37);
+          i64Const(0);
+          push(OP_I64_NE);
+          push(OP_IF, VOID);
+            localGet(2);
+            i32Const(63);
+            localGet(37);
+            push(OP_I64_CLZ, OP_I32_WRAP_I64, OP_I32_SUB, OP_I32_ADD);
+            localSet(31); // lastOpenQuotePos
+          push(OP_END);
+        push(OP_END);
+        localGet(12);
+        i64Const(63);
+        push(OP_I64_SHR_U);
+        localSet(33); // prevSep = realSeps >>> 63
+      push(OP_ELSE);
+        // Non-canonical stride (or continuing rawInQuote):
+        // If we entered inside a suppressed canonical quote, emit its opening quote first.
+        localGet(29);
+        push(OP_I32_EQZ);
+        localGet(32);
+        push(OP_I32_WRAP_I64, OP_I32_AND);
+        push(OP_IF, VOID);
+          localGet(3);
+          localGet(31);
+          i32Const(2);
+          push(OP_I32_SHL);
+          i32Const(3);
+          push(OP_I32_OR);
+          push(OP_I32_STORE, 0x02, 0x00);
+          localGet(3);
+          i32Const(4);
+          push(OP_I32_ADD);
+          localSet(3);
+        push(OP_END);
+
+        // Stay in sync only if bad is strictly adjacent "" pairs inside quotes:
+        // badOpen === (badClose << 1) && (badClose >>> 63) === 0
+        localGet(37);
+        localGet(38);
+        i64Const(1);
+        push(OP_I64_SHL, OP_I64_EQ);
+        localGet(38);
+        i64Const(63);
+        push(OP_I64_SHR_U, OP_I64_EQZ, OP_I32_AND);
+        push(OP_I32_EQZ);
+        push(OP_IF, VOID);
+          i32Const(1);
+          localSet(30); // stickyRaw = 1
+        push(OP_END);
+
+        localGet(12);
+        i64Const(63);
+        push(OP_I64_SHR_U);
+        localSet(33); // prevSep = realSeps >>> 63
+
+        localGet(36);
+        i64Const(63);
+        push(OP_I64_SHR_U);
+        localTee(32); // inQuoteCarry
+        push(OP_I32_WRAP_I64);
+        localSet(29); // rawInQuote = inQuoteCarry
+
+        localGet(35);
+        localGet(34);
+        push(OP_I64_OR);
+        localSet(12); // emit raw quotes | seps
+      push(OP_END);
+    push(OP_END);
+  push(OP_ELSE);
+    // Zero quotes in this 64B stride.
+    localGet(28);
+    localGet(30);
+    push(OP_I32_EQZ, OP_I32_AND);
+    localGet(29);
+    push(OP_I32_EQZ, OP_I32_AND);
+    localGet(32);
+    push(OP_I32_WRAP_I64, OP_I32_AND);
+    push(OP_IF, VOID);
+      // Inside a canonical quoted field: mask out all separators!
+      i64Const(0);
+      localSet(12);
+      i64Const(0);
+      localSet(33); // prevSep = 0
+    push(OP_ELSE);
+      localGet(35);
+      localTee(12);
+      i64Const(63);
+      push(OP_I64_SHR_U);
+      localGet(32);
+      i64Const(1);
+      push(OP_I64_XOR, OP_I64_AND);
+      localSet(33); // prevSep = inQuoteCarry ? 0 : (seps64 >>> 63)
+    push(OP_END);
+  push(OP_END);
 
   const emitTapeAt = (ptrLocal: number, byteOffset: number) => {
     localGet(12);
@@ -349,7 +656,7 @@ function buildScanFuncBody(): Array<number> {
     localSet(12);
   };
 
-  localTee(12);
+  localGet(12);
   i64Const(0);
   push(OP_I64_NE);
   push(OP_IF, VOID);
@@ -398,6 +705,29 @@ function buildScanFuncBody(): Array<number> {
   push(OP_END);
   push(OP_END);
 
+  // Before entering the raw 16B/scalar tail (or ending the chunk), flush any open
+  // suppressed canonical quote so the JS parser enters STATE_IN_QUOTE cleanly.
+  localGet(28);
+  localGet(30);
+  push(OP_I32_EQZ, OP_I32_AND);
+  localGet(29);
+  push(OP_I32_EQZ, OP_I32_AND);
+  localGet(32);
+  push(OP_I32_WRAP_I64, OP_I32_AND);
+  push(OP_IF, VOID);
+    localGet(3);
+    localGet(31);
+    i32Const(2);
+    push(OP_I32_SHL);
+    i32Const(3);
+    push(OP_I32_OR);
+    push(OP_I32_STORE, 0x02, 0x00);
+    localGet(3);
+    i32Const(4);
+    push(OP_I32_ADD);
+    localSet(3);
+  push(OP_END);
+
   localGet(0);
   i32Const(-16);
   push(OP_I32_AND);
@@ -419,9 +749,21 @@ function buildScanFuncBody(): Array<number> {
 
   localGet(19);
   push(SIMD, I8X16_BITMASK);
+  localTee(5);
+  push(OP_IF, VOID);
   localGet(10);
+  localGet(5);
   push(OP_I32_OR);
   localSet(10);
+  localGet(8);
+  i32Const(1);
+  localGet(2);
+  i32Const(4);
+  push(OP_I32_SHR_U);
+  i32Const(3);
+  push(OP_I32_AND, OP_I32_SHL, OP_I32_OR);
+  localSet(8);
+  push(OP_END);
 
   localGet(19);
   localGet(13);
@@ -503,9 +845,20 @@ function buildScanFuncBody(): Array<number> {
 
   i32Const(128);
   push(OP_I32_AND);
+  push(OP_IF, VOID);
   localGet(10);
+  i32Const(128);
   push(OP_I32_OR);
   localSet(10);
+  localGet(8);
+  i32Const(1);
+  localGet(2);
+  i32Const(4);
+  push(OP_I32_SHR_U);
+  i32Const(3);
+  push(OP_I32_AND, OP_I32_SHL, OP_I32_OR);
+  localSet(8);
+  push(OP_END);
 
   // The SIMD tape and scalar tail use the same kind table. A zero
   // entry is a delimiter only when the source byte matches this dialect.
@@ -547,9 +900,7 @@ function buildScanFuncBody(): Array<number> {
   localGet(0);
   i32Const(6);
   push(OP_I32_SHR_U);
-  localGet(10);
-  i32Const(0);
-  push(OP_I32_NE);
+  localGet(8);
   push(OP_I32_STORE8, 0x00, ...uleb(NON_ASCII_MAP_OFFSET));
   push(OP_END);
 
@@ -563,51 +914,15 @@ function buildScanFuncBody(): Array<number> {
   localGet(5);
   push(OP_I32_STORE, 0x02, 0x00);
 
-  localGet(5);
-  push(OP_IF, VOID);
-  i32Const(0);
-  localSet(2);
-  localGet(0);
-  i32Const(-64);
-  push(OP_I32_AND);
-  localSet(4);
-  push(OP_BLOCK, VOID);
-  push(OP_LOOP, VOID);
-  localGet(2);
-  localGet(4);
-  push(OP_I32_GE_U, OP_BR_IF, 1);
-  localGet(2);
-  i32Const(6);
-  push(OP_I32_SHR_U);
-  localGet(2);
-  push(SIMD, V128_LOAD, 0x00, ...uleb(INPUT_OFFSET));
-  localGet(2);
-  push(SIMD, V128_LOAD, 0x00, ...uleb(INPUT_OFFSET + 16));
-  push(SIMD, V128_OR);
-  localGet(2);
-  push(SIMD, V128_LOAD, 0x00, ...uleb(INPUT_OFFSET + 32));
-  localGet(2);
-  push(SIMD, V128_LOAD, 0x00, ...uleb(INPUT_OFFSET + 48));
-  push(SIMD, V128_OR);
-  push(SIMD, V128_OR);
-  push(SIMD, I8X16_BITMASK);
-  i32Const(0);
-  push(OP_I32_NE);
-  push(OP_I32_STORE8, 0x00, ...uleb(NON_ASCII_MAP_OFFSET));
-  localGet(2);
-  i32Const(64);
-  push(OP_I32_ADD);
-  localSet(2);
-  push(OP_BR, 0);
-  push(OP_END);
-  push(OP_END);
-  push(OP_END);
-
   i32Const(4);
   localGet(18);
   push(SIMD, I8X16_BITMASK);
   localGet(9);
   push(OP_I32_OR);
+  push(OP_I32_STORE, 0x02, 0x00);
+
+  i32Const(8);
+  localGet(28);
   push(OP_I32_STORE, 0x02, 0x00);
 
   localGet(3);
@@ -619,13 +934,17 @@ function buildScanFuncBody(): Array<number> {
   push(OP_END);
 
   return [
-    ...uleb(3),
+    ...uleb(5),
     ...uleb(10),
     TYPE_I32,
     ...uleb(1),
     TYPE_I64,
     ...uleb(15),
     TYPE_V128,
+    ...uleb(4),
+    TYPE_I32,
+    ...uleb(7),
+    TYPE_I64,
     ...code,
   ];
 }
@@ -659,6 +978,18 @@ function buildCastTagsBody(): Array<number> {
 
   return [
     1, 9, TYPE_I32,
+    ...get(count), ...value(0), OP_I32_LT_S,
+    OP_IF, VOID,
+      ...value(28),
+      ...value(8), OP_I32_LOAD, 2, 0,
+      ...value(12), OP_I32_LOAD, 2, 0,
+      ...value(16), OP_I32_LOAD, 2, 0,
+      ...value(20), OP_I32_LOAD, 2, 0,
+      ...value(24), OP_I32_LOAD, 2, 0,
+      OP_CALL, 2,
+      OP_I32_STORE, 2, 0,
+      OP_RETURN,
+    OP_END,
     ...get(count), ...value(2), OP_I32_SHL, ...value(TAPE_OFFSET), OP_I32_ADD, ...set(output),
     OP_BLOCK, VOID, OP_LOOP, VOID,
       ...get(index), ...get(count), OP_I32_GE_U, OP_BR_IF, 1,
@@ -713,6 +1044,713 @@ function buildCastTagsBody(): Array<number> {
       ...next(index), OP_BR, 0,
     OP_END, OP_END,
     OP_END,
+  ];
+}
+
+// Batch-cast COL_NUM cells of unquoted ASCII rows into f64 values at SCRATCH_OFFSET.
+// Writes NaN as the sentinel for empty, >15-digit, out-of-range, or non-numeric cells.
+// Params: 0:k, 1:p0, 2:eventCount, 3:colCount, 4:maxRows -> returns rowsDone (i32).
+function buildCastNumbersBody(): Array<number> {
+  const code: Array<number> = [];
+  const push = (...xs: Array<number>) => code.push(...xs);
+  const i32Const = (n: number) => push(OP_I32_CONST, ...sleb(n | 0));
+  const i64Const = (n: bigint | number) =>
+    push(OP_I64_CONST, ...(typeof n === "bigint" ? sleb64(BigInt.asIntN(64, n)) : sleb(n)));
+  const f64NaN = () => push(OP_F64_CONST, 0, 0, 0, 0, 0, 0, 0xf8, 0x7f);
+  const localGet = (idx: number) => push(OP_LOCAL_GET, ...uleb(idx));
+  const localSet = (idx: number) => push(OP_LOCAL_SET, ...uleb(idx));
+  const localTee = (idx: number) => push(OP_LOCAL_TEE, ...uleb(idx));
+
+  // Locals: i32 (18 locals, 5..22):
+  //   5: rowsDone, 6: outPtr, 7: col, 8: lastCol, 9: ev, 10: ek,
+  //   11: pStart, 12: pEnd, 13: p, 14: b, 15: neg, 16: numStart/digits,
+  //   17: dotPos/fracDigits, 18: expNeg, 19: expVal, 20: expDigits, 21: scale, 22: d/w4
+  // i64 (2 locals, 23..24): 23: acc, 24: swarW8
+  // f64 (1 local, 25): fval
+  let depth = 0;
+  const openBlock = () => {
+    push(OP_BLOCK, VOID);
+    return ++depth;
+  };
+  const openLoop = () => {
+    push(OP_LOOP, VOID);
+    return ++depth;
+  };
+  const openIf = () => {
+    push(OP_IF, VOID);
+    return ++depth;
+  };
+  const elseB = () => push(OP_ELSE);
+  const endB = () => {
+    push(OP_END);
+    depth--;
+  };
+  const brTo = (target: number) => push(OP_BR, depth - target);
+  const brIfTo = (target: number) => push(OP_BR_IF, depth - target);
+  const inc = (idx: number) => {
+    localGet(idx);
+    i32Const(1);
+    push(OP_I32_ADD);
+    localSet(idx);
+  };
+
+  const emitIs8Digits = (wLocal: number) => {
+    localGet(wLocal);
+    i64Const(0xf0_f0_f0_f0_f0_f0_f0_f0n);
+    push(OP_I64_AND);
+    i64Const(0x30_30_30_30_30_30_30_30n);
+    push(OP_I64_XOR);
+    localGet(wLocal);
+    i64Const(0x06_06_06_06_06_06_06_06n);
+    push(OP_I64_ADD);
+    i64Const(0x40_40_40_40_40_40_40_40n);
+    push(OP_I64_AND);
+    push(OP_I64_OR);
+    i64Const(0n);
+    push(OP_I64_EQ);
+  };
+
+  const emitParse8Digits = (wLocal: number) => {
+    localGet(wLocal);
+    i64Const(0x0f_0f_0f_0f_0f_0f_0f_0fn);
+    push(OP_I64_AND);
+    i64Const(2561n);
+    push(OP_I64_MUL);
+    i64Const(8n);
+    push(OP_I64_SHR_U);
+    i64Const(0x00_ff_00_ff_00_ff_00_ffn);
+    push(OP_I64_AND);
+    i64Const(6_553_601n);
+    push(OP_I64_MUL);
+    i64Const(16n);
+    push(OP_I64_SHR_U);
+    i64Const(0x00_00_ff_ff_00_00_ff_ffn);
+    push(OP_I64_AND);
+    i64Const(42_949_672_960_001n);
+    push(OP_I64_MUL);
+    i64Const(32n);
+    push(OP_I64_SHR_U);
+  };
+
+  const emitIs4Digits = (wLocal: number) => {
+    localGet(wLocal);
+    i32Const(0xf0_f0_f0_f0 | 0);
+    push(OP_I32_AND);
+    i32Const(0x30_30_30_30);
+    push(OP_I32_XOR);
+    localGet(wLocal);
+    i32Const(0x06_06_06_06);
+    push(OP_I32_ADD);
+    i32Const(0x40_40_40_40);
+    push(OP_I32_AND);
+    push(OP_I32_OR);
+    push(OP_I32_EQZ);
+  };
+
+  const emitParse4Digits = (wLocal: number) => {
+    localGet(wLocal);
+    i32Const(0x0f_0f_0f_0f);
+    push(OP_I32_AND);
+    i32Const(2561);
+    push(OP_I32_MUL);
+    i32Const(8);
+    push(OP_I32_SHR_U);
+    i32Const(0x00_ff_00_ff);
+    push(OP_I32_AND);
+    i32Const(6_553_601);
+    push(OP_I32_MUL);
+    i32Const(16);
+    push(OP_I32_SHR_U);
+    push(OP_I64_EXTEND_I32_U);
+  };
+
+  i32Const(SCRATCH_OFFSET);
+  localSet(6); // outPtr
+  localGet(3);
+  i32Const(1);
+  push(OP_I32_SUB);
+  localSet(8); // lastCol = colCount - 1
+
+  const dRowBreak = openBlock();
+  const dRowLoop = openLoop();
+
+  // if (rowsDone >= maxRows || k + colCount > eventCount) break
+  localGet(5);
+  localGet(4);
+  push(OP_I32_GE_U);
+  localGet(0);
+  localGet(3);
+  push(OP_I32_ADD);
+  localGet(2);
+  push(OP_I32_GT_U, OP_I32_OR);
+  brIfTo(dRowBreak);
+
+  localGet(1);
+  localSet(11); // pStart = p0
+  i32Const(0);
+  localSet(7); // col = 0
+
+  const dColBreak = openBlock();
+  const dColLoop = openLoop();
+
+  localGet(7);
+  localGet(3);
+  push(OP_I32_GE_U);
+  brIfTo(dColBreak);
+
+  // ev = tapeU32[k + col]
+  localGet(0);
+  localGet(7);
+  push(OP_I32_ADD);
+  i32Const(2);
+  push(OP_I32_SHL, OP_I32_LOAD, 2, ...uleb(TAPE_OFFSET));
+  localTee(9);
+  i32Const(3);
+  push(OP_I32_AND);
+  localSet(10); // ek
+  localGet(9);
+  i32Const(2);
+  push(OP_I32_SHR_U);
+  localSet(12); // pEnd
+
+  // Validate structural event kind (abort entire row loop on mismatch)
+  localGet(7);
+  localGet(8);
+  push(OP_I32_LT_U);
+  openIf();
+  localGet(10);
+  brIfTo(dRowBreak);
+  elseB();
+  // Last col must be LF (1) or CR (2); also break on single-col empty line or final-event CR
+  localGet(10);
+  push(OP_I32_EQZ);
+  localGet(10);
+  i32Const(3);
+  push(OP_I32_EQ, OP_I32_OR);
+  localGet(3);
+  i32Const(1);
+  push(OP_I32_EQ);
+  localGet(12);
+  localGet(11);
+  push(OP_I32_EQ, OP_I32_AND, OP_I32_OR);
+  localGet(10);
+  i32Const(2);
+  push(OP_I32_EQ);
+  localGet(0);
+  localGet(3);
+  push(OP_I32_ADD);
+  localGet(2);
+  push(OP_I32_EQ, OP_I32_AND, OP_I32_OR);
+  brIfTo(dRowBreak);
+  endB();
+
+  // If colMask[col] !== 0, parse [pStart, pEnd) as strict finite f64
+  localGet(7);
+  push(OP_I32_LOAD8_U, 0, ...uleb(COL_MAP_OFFSET));
+  openIf();
+
+  f64NaN();
+  localSet(25); // fval = NaN
+
+  const dCellDone = openBlock();
+
+  localGet(11);
+  localGet(12);
+  push(OP_I32_GE_U);
+  brIfTo(dCellDone);
+
+  localGet(11);
+  localSet(13); // p = pStart
+  i64Const(0);
+  localSet(23); // acc = 0n
+  i32Const(-1);
+  localSet(17); // dotPos = -1
+
+  // Optional leading '-' or '+'
+  localGet(13);
+  push(OP_I32_LOAD8_U, 0, ...uleb(INPUT_OFFSET));
+  localTee(14);
+  i32Const(45);
+  push(OP_I32_EQ);
+  localTee(15); // neg
+  localGet(14);
+  i32Const(43);
+  push(OP_I32_EQ, OP_I32_OR);
+  openIf();
+  inc(13);
+  localGet(13);
+  localGet(12);
+  push(OP_I32_GE_U);
+  brIfTo(dCellDone);
+  endB();
+
+  localGet(13);
+  localSet(16); // numStart = p
+
+  const dExpPart = openBlock();
+  const dFracPart = openBlock();
+
+  // Integer part: SWAR 8-digit then 4-digit then scalar tail
+  localGet(13);
+  i32Const(8);
+  push(OP_I32_ADD);
+  localGet(12);
+  push(OP_I32_LE_U);
+  openIf();
+  localGet(13);
+  push(OP_I64_LOAD, 0x00, ...uleb(INPUT_OFFSET));
+  localSet(24);
+  emitIs8Digits(24);
+  openIf();
+  emitParse8Digits(24);
+  localSet(23);
+  localGet(13);
+  i32Const(8);
+  push(OP_I32_ADD);
+  localSet(13);
+  endB();
+  endB();
+
+  localGet(13);
+  i32Const(4);
+  push(OP_I32_ADD);
+  localGet(12);
+  push(OP_I32_LE_U);
+  openIf();
+  localGet(13);
+  push(OP_I32_LOAD, 0x00, ...uleb(INPUT_OFFSET));
+  localSet(22);
+  emitIs4Digits(22);
+  openIf();
+  localGet(23);
+  i64Const(10_000n);
+  push(OP_I64_MUL);
+  emitParse4Digits(22);
+  push(OP_I64_ADD);
+  localSet(23);
+  localGet(13);
+  i32Const(4);
+  push(OP_I32_ADD);
+  localSet(13);
+  endB();
+  endB();
+
+  const dIntBreak = openBlock();
+  const dIntLoop = openLoop();
+  localGet(13);
+  localGet(12);
+  push(OP_I32_GE_U);
+  brIfTo(dIntBreak);
+  localGet(13);
+  push(OP_I32_LOAD8_U, 0, ...uleb(INPUT_OFFSET));
+  localTee(14);
+  i32Const(48);
+  push(OP_I32_SUB);
+  localTee(22);
+  i32Const(9);
+  push(OP_I32_LE_U);
+  openIf();
+  localGet(23);
+  i64Const(10);
+  push(OP_I64_MUL);
+  localGet(22);
+  push(OP_I64_EXTEND_I32_U, OP_I64_ADD);
+  localSet(23);
+  inc(13);
+  brTo(dIntLoop);
+  elseB();
+  localGet(14);
+  i32Const(46);
+  push(OP_I32_EQ);
+  openIf();
+  localGet(13);
+  localSet(17); // dotPos = p
+  inc(13);
+  brTo(dFracPart);
+  elseB();
+  localGet(14);
+  i32Const(32);
+  push(OP_I32_OR);
+  i32Const(101);
+  push(OP_I32_EQ);
+  brIfTo(dExpPart);
+  brTo(dCellDone);
+  endB();
+  endB();
+  endB(); // dIntLoop
+  endB(); // dIntBreak
+
+  // Pure integer fast exit (no '.' and no 'e'/'E')
+  localGet(13);
+  localGet(16);
+  push(OP_I32_SUB);
+  localTee(22); // digits
+  push(OP_I32_EQZ);
+  localGet(22);
+  i32Const(15);
+  push(OP_I32_GT_U, OP_I32_OR);
+  brIfTo(dCellDone);
+
+  localGet(23);
+  push(OP_F64_CONVERT_I64_S);
+  localSet(25);
+  localGet(15);
+  localGet(23);
+  i64Const(0);
+  push(OP_I64_NE, OP_I32_AND);
+  openIf();
+  localGet(25);
+  push(OP_F64_NEG);
+  localSet(25);
+  endB();
+  brTo(dCellDone);
+
+  endB(); // dFracPart
+
+  // Fractional part: SWAR 8-digit then 4-digit then scalar tail
+  localGet(13);
+  i32Const(8);
+  push(OP_I32_ADD);
+  localGet(12);
+  push(OP_I32_LE_U);
+  openIf();
+  localGet(13);
+  push(OP_I64_LOAD, 0x00, ...uleb(INPUT_OFFSET));
+  localSet(24);
+  emitIs8Digits(24);
+  openIf();
+  localGet(23);
+  i64Const(100_000_000n);
+  push(OP_I64_MUL);
+  emitParse8Digits(24);
+  push(OP_I64_ADD);
+  localSet(23);
+  localGet(13);
+  i32Const(8);
+  push(OP_I32_ADD);
+  localSet(13);
+  endB();
+  endB();
+
+  localGet(13);
+  i32Const(4);
+  push(OP_I32_ADD);
+  localGet(12);
+  push(OP_I32_LE_U);
+  openIf();
+  localGet(13);
+  push(OP_I32_LOAD, 0x00, ...uleb(INPUT_OFFSET));
+  localSet(22);
+  emitIs4Digits(22);
+  openIf();
+  localGet(23);
+  i64Const(10_000n);
+  push(OP_I64_MUL);
+  emitParse4Digits(22);
+  push(OP_I64_ADD);
+  localSet(23);
+  localGet(13);
+  i32Const(4);
+  push(OP_I32_ADD);
+  localSet(13);
+  endB();
+  endB();
+
+  const dFracBreak = openBlock();
+  const dFracLoop = openLoop();
+  localGet(13);
+  localGet(12);
+  push(OP_I32_GE_U);
+  brIfTo(dFracBreak);
+  localGet(13);
+  push(OP_I32_LOAD8_U, 0, ...uleb(INPUT_OFFSET));
+  localTee(14);
+  i32Const(48);
+  push(OP_I32_SUB);
+  localTee(22);
+  i32Const(9);
+  push(OP_I32_LE_U);
+  openIf();
+  localGet(23);
+  i64Const(10);
+  push(OP_I64_MUL);
+  localGet(22);
+  push(OP_I64_EXTEND_I32_U, OP_I64_ADD);
+  localSet(23);
+  inc(13);
+  brTo(dFracLoop);
+  elseB();
+  localGet(14);
+  i32Const(32);
+  push(OP_I32_OR);
+  i32Const(101);
+  push(OP_I32_EQ);
+  brIfTo(dExpPart);
+  brTo(dCellDone);
+  endB();
+  endB(); // dFracLoop
+  endB(); // dFracBreak
+
+  // Pure decimal fast exit (dotPos >= 0, no 'e'/'E')
+  localGet(13);
+  localGet(16);
+  push(OP_I32_SUB);
+  i32Const(1);
+  push(OP_I32_SUB);
+  localTee(22); // digits
+  push(OP_I32_EQZ);
+  localGet(22);
+  i32Const(15);
+  push(OP_I32_GT_U, OP_I32_OR);
+  brIfTo(dCellDone);
+
+  localGet(23);
+  push(OP_F64_CONVERT_I64_S);
+  localSet(25);
+  localGet(13);
+  localGet(17);
+  push(OP_I32_SUB);
+  i32Const(1);
+  push(OP_I32_SUB);
+  localTee(21); // fracDigits
+  i32Const(0);
+  push(OP_I32_GT_S);
+  openIf();
+  localGet(25);
+  localGet(21);
+  i32Const(3);
+  push(OP_I32_SHL, OP_F64_LOAD, 3, ...uleb(POW10_OFFSET), OP_F64_DIV);
+  localSet(25);
+  endB();
+  localGet(15);
+  localGet(23);
+  i64Const(0);
+  push(OP_I64_NE, OP_I32_AND);
+  openIf();
+  localGet(25);
+  push(OP_F64_NEG);
+  localSet(25);
+  endB();
+  brTo(dCellDone);
+
+  endB(); // dExpPart
+
+  // Exponent part: p points at 'e'/'E'. Compute digits (16) and fracDigits (17).
+  localGet(17);
+  i32Const(0);
+  push(OP_I32_GE_S);
+  openIf();
+  localGet(13);
+  localGet(16);
+  push(OP_I32_SUB);
+  i32Const(1);
+  push(OP_I32_SUB);
+  localSet(16); // digits
+  localGet(13);
+  localGet(17);
+  push(OP_I32_SUB);
+  i32Const(1);
+  push(OP_I32_SUB);
+  localSet(17); // fracDigits
+  elseB();
+  localGet(13);
+  localGet(16);
+  push(OP_I32_SUB);
+  localSet(16); // digits
+  i32Const(0);
+  localSet(17); // fracDigits = 0
+  endB();
+
+  // Validate mantissa digits in [1, 15]
+  localGet(16);
+  push(OP_I32_EQZ);
+  localGet(16);
+  i32Const(15);
+  push(OP_I32_GT_U, OP_I32_OR);
+  brIfTo(dCellDone);
+
+  inc(13); // skip 'e'/'E'
+  localGet(13);
+  localGet(12);
+  push(OP_I32_GE_U);
+  brIfTo(dCellDone);
+
+  i32Const(0);
+  localTee(19); // expVal = 0
+  localSet(20); // expDigits = 0
+
+  localGet(13);
+  push(OP_I32_LOAD8_U, 0, ...uleb(INPUT_OFFSET));
+  localTee(14);
+  i32Const(45);
+  push(OP_I32_EQ);
+  localTee(18); // expNeg
+  localGet(14);
+  i32Const(43);
+  push(OP_I32_EQ, OP_I32_OR);
+  openIf();
+  inc(13);
+  endB();
+
+  const dExpBreak = openBlock();
+  const dExpLoop = openLoop();
+  localGet(13);
+  localGet(12);
+  push(OP_I32_GE_U);
+  brIfTo(dExpBreak);
+  localGet(13);
+  push(OP_I32_LOAD8_U, 0, ...uleb(INPUT_OFFSET));
+  i32Const(48);
+  push(OP_I32_SUB);
+  localTee(22);
+  i32Const(9);
+  push(OP_I32_GT_U);
+  brIfTo(dCellDone);
+  localGet(19);
+  i32Const(1000);
+  push(OP_I32_LT_S);
+  openIf();
+  localGet(19);
+  i32Const(10);
+  push(OP_I32_MUL);
+  localGet(22);
+  push(OP_I32_ADD);
+  localSet(19);
+  endB();
+  inc(20);
+  inc(13);
+  brTo(dExpLoop);
+  endB(); // dExpLoop
+  endB(); // dExpBreak
+
+  localGet(20);
+  push(OP_I32_EQZ);
+  brIfTo(dCellDone);
+
+  // scale = (expNeg ? -expVal : expVal) - fracDigits
+  localGet(18);
+  push(OP_IF, TYPE_I32);
+  i32Const(0);
+  localGet(19);
+  push(OP_I32_SUB);
+  push(OP_ELSE);
+  localGet(19);
+  push(OP_END);
+  localGet(17);
+  push(OP_I32_SUB);
+  localTee(21);
+
+  i32Const(-22);
+  push(OP_I32_LT_S);
+  localGet(21);
+  i32Const(22);
+  push(OP_I32_GT_S, OP_I32_OR);
+  brIfTo(dCellDone);
+
+  // Convert acc to f64 and apply POW10[|scale|]
+  localGet(23);
+  push(OP_F64_CONVERT_I64_S);
+  localSet(25);
+
+  localGet(21);
+  i32Const(0);
+  push(OP_I32_LT_S);
+  openIf();
+  localGet(25);
+  i32Const(0);
+  localGet(21);
+  push(OP_I32_SUB);
+  i32Const(3);
+  push(OP_I32_SHL, OP_F64_LOAD, 3, ...uleb(POW10_OFFSET), OP_F64_DIV);
+  localSet(25);
+  elseB();
+  localGet(25);
+  localGet(21);
+  i32Const(3);
+  push(OP_I32_SHL, OP_F64_LOAD, 3, ...uleb(POW10_OFFSET), OP_F64_MUL);
+  localSet(25);
+  endB();
+
+  // Apply sign (preserve +0 for -0)
+  localGet(15);
+  localGet(23);
+  i64Const(0);
+  push(OP_I64_NE, OP_I32_AND);
+  openIf();
+  localGet(25);
+  push(OP_F64_NEG);
+  localSet(25);
+  endB();
+
+  endB(); // dCellDone
+
+  // Store fval and advance outPtr
+  localGet(6);
+  localGet(25);
+  push(OP_F64_STORE, 3, 0);
+  localGet(6);
+  i32Const(8);
+  push(OP_I32_ADD);
+  localSet(6);
+
+  endB(); // if colMask[col]
+
+  localGet(12);
+  i32Const(1);
+  push(OP_I32_ADD);
+  localSet(11);
+  inc(7);
+  brTo(dColLoop);
+
+  endB(); // dColLoop
+  endB(); // dColBreak
+
+  // Advance k and p0 (handling CRLF)
+  localGet(11);
+  localSet(1); // p0 = pStart
+  localGet(0);
+  localGet(3);
+  push(OP_I32_ADD);
+  localSet(0); // k += colCount
+
+  localGet(10); // ek of last col
+  i32Const(2);
+  push(OP_I32_EQ);
+  openIf();
+  localGet(0);
+  localGet(2);
+  push(OP_I32_LT_U);
+  openIf();
+  localGet(0);
+  i32Const(2);
+  push(OP_I32_SHL, OP_I32_LOAD, 2, ...uleb(TAPE_OFFSET));
+  localGet(1);
+  i32Const(2);
+  push(OP_I32_SHL);
+  i32Const(1);
+  push(OP_I32_OR, OP_I32_EQ);
+  openIf();
+  inc(0);
+  inc(1);
+  endB();
+  endB();
+  endB();
+
+  inc(5); // rowsDone++
+  brTo(dRowLoop);
+
+  endB(); // dRowLoop
+  endB(); // dRowBreak
+
+  localGet(5);
+  push(OP_END);
+
+  return [
+    ...uleb(3),
+    ...uleb(18), TYPE_I32,
+    ...uleb(2), TYPE_I64,
+    ...uleb(1), TYPE_F64,
+    ...code,
   ];
 }
 
@@ -3629,11 +4667,17 @@ const WASM_HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 function buildScannerModule(): Uint8Array {
   const scanBody = buildScanFuncBody();
   const castTagsBody = buildCastTagsBody();
+  const castNumbersBody = buildCastNumbersBody();
 
   return new Uint8Array([
     ...WASM_HEADER,
-    ...section(1, [2, 0x60, 2, TYPE_I32, TYPE_I32, 1, TYPE_I32, 0x60, 1, TYPE_I32, 0]),
-    ...section(3, [2, 0, 1]),
+    ...section(1, [
+      3,
+      0x60, 2, TYPE_I32, TYPE_I32, 1, TYPE_I32,
+      0x60, 1, TYPE_I32, 0,
+      0x60, 5, TYPE_I32, TYPE_I32, TYPE_I32, TYPE_I32, TYPE_I32, 1, TYPE_I32,
+    ]),
+    ...section(3, [3, 0, 1, 2]),
     ...section(5, [1, 0x01, ...uleb(INITIAL_PAGES), ...uleb(MAX_PAGES)]),
     ...section(7, [
       3,
@@ -3642,9 +4686,10 @@ function buildScannerModule(): Uint8Array {
       ...strBytes("castTags"), 0x00, 1,
     ]),
     ...section(10, [
-      2,
+      3,
       ...uleb(scanBody.length), ...scanBody,
       ...uleb(castTagsBody.length), ...castTagsBody,
+      ...uleb(castNumbersBody.length), ...castNumbersBody,
     ]),
   ]);
 }
@@ -3686,19 +4731,21 @@ function buildPackerModule(): Uint8Array {
   ]);
 }
 
-// Encode a page of quote-free ASCII cells. JS checks that the input and output
-// each have 16 bytes of padding so even the final short copy can use a v128.
+// Encode a page of ASCII cells, doubling embedded quotes via SIMD128. JS checks
+// that the input has 16 bytes of padding and the 384 KiB output region fits
+// worst-case quote doubling plus 16 bytes of padding for v128 stores.
 function buildEncodeModule(): Uint8Array {
-  const [src, dst, meta, rows, width, delim, crlf, col, flags, len, copied] =
-    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
+  const [src, dst, meta, rows, width, delim, crlf, col, flags, len, copied, mask, byte, rem, qvec, vec] =
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
   const get = wasmGet;
   const set = wasmSet;
   const k = wasmI32Const;
   const add = (i: number, value: Array<number>) => [...get(i), ...value, OP_I32_ADD, ...set(i)];
-  const put = (byte: Array<number>) => [...get(dst), ...byte, OP_I32_STORE8, 0, 0, ...add(dst, k(1))];
+  const put = (b: Array<number>) => [...get(dst), ...b, OP_I32_STORE8, 0, 0, ...add(dst, k(1))];
   const quote = [...get(dst), ...k(34), OP_I32_STORE8, 0, 0, ...add(dst, get(flags))];
   const body = [
-    1, 4, TYPE_I32,
+    2, 7, TYPE_I32, 2, TYPE_V128,
+    ...k(34), SIMD, I8X16_SPLAT, ...set(qvec),
     OP_LOOP, VOID,
       ...get(crlf), OP_IF, VOID, ...put(k(13)), OP_END, ...put(k(10)),
       ...k(0), ...set(col),
@@ -3717,19 +4764,42 @@ function buildEncodeModule(): Uint8Array {
         OP_ELSE,
           ...get(flags), ...get(flags), ...k(31), OP_I32_SHR_S, OP_I32_XOR, ...set(len),
           ...get(flags), ...k(31), OP_I32_SHR_U, ...set(flags), ...quote,
-          ...get(dst), ...get(src), SIMD, V128_LOAD, 0, 0, SIMD, V128_STORE, 0, 0,
-          ...get(len), ...k(16), OP_I32_GT_U, OP_IF, VOID,
-            ...get(dst), ...get(src), SIMD, V128_LOAD, 0, 16, SIMD, V128_STORE, 0, 16,
-            ...get(len), ...k(32), OP_I32_GT_U, OP_IF, VOID,
-              ...k(32), ...set(copied),
-              OP_LOOP, VOID,
-                ...get(dst), ...get(copied), OP_I32_ADD,
-                ...get(src), ...get(copied), OP_I32_ADD, SIMD, V128_LOAD, 0, 0, SIMD, V128_STORE, 0, 0,
-                ...add(copied, k(16)), ...get(copied), ...get(len), OP_I32_LT_U, OP_BR_IF, 0,
+          ...get(len), OP_IF, VOID,
+            ...get(len), ...set(rem),
+            OP_LOOP, VOID,
+              ...get(src), SIMD, V128_LOAD, 0, 0, ...set(vec),
+              // copied = min(rem, 16) in [1..16]
+              ...get(rem), ...k(16), OP_I32_LT_U, OP_IF, TYPE_I32,
+                ...get(rem),
+              OP_ELSE,
+                ...k(16),
               OP_END,
+              ...set(copied),
+              // mask = flags ? (bitmask(eq(vec, '"')) & ((1 << copied) - 1)) : 0
+              ...get(vec), ...get(qvec), SIMD, I8X16_EQ, SIMD, I8X16_BITMASK,
+              ...k(1), ...get(copied), OP_I32_SHL, ...k(1), OP_I32_SUB, OP_I32_AND,
+              ...k(0), ...get(flags), OP_I32_SUB, OP_I32_AND,
+              ...set(mask),
+              ...get(mask), OP_I32_EQZ, OP_IF, VOID,
+                ...get(dst), ...get(vec), SIMD, V128_STORE, 0, 0,
+                ...add(src, get(copied)),
+                ...add(dst, get(copied)),
+              OP_ELSE,
+                ...get(copied), ...set(mask),
+                OP_LOOP, VOID,
+                  ...get(src), OP_I32_LOAD8_U, 0, 0, ...set(byte),
+                  ...add(src, k(1)),
+                  ...put(get(byte)),
+                  ...get(byte), ...k(34), OP_I32_EQ, OP_IF, VOID,
+                    ...put(k(34)),
+                  OP_END,
+                  ...add(mask, k(-1)), ...get(mask), OP_BR_IF, 0,
+                OP_END,
+              OP_END,
+              ...get(rem), ...get(copied), OP_I32_SUB, OP_LOCAL_TEE, rem, OP_BR_IF, 0,
             OP_END,
           OP_END,
-          ...add(src, get(len)), ...add(dst, get(len)), ...quote,
+          ...quote,
         OP_END,
         ...put(get(delim)),
         ...add(col, k(1)), ...get(col), ...get(width), OP_I32_LT_U, OP_BR_IF, 0,
@@ -3742,7 +4812,7 @@ function buildEncodeModule(): Uint8Array {
     ...WASM_HEADER,
     ...section(1, [1, 0x60, 7, ...Array<number>(7).fill(TYPE_I32), 1, TYPE_I32]),
     ...section(3, [1, 0]),
-    ...section(5, [1, 1, 8, 8]),
+    ...section(5, [1, 1, 10, 10]),
     ...section(7, [2, ...strBytes("memory"), 2, 0, ...strBytes("encode"), 0, 0]),
     ...section(10, [1, ...uleb(body.length), ...body]),
   ]);
@@ -3763,6 +4833,9 @@ if (import.meta.main) {
 export const WASM_TAPE_OFFSET = ${TAPE_OFFSET};
 export const WASM_NON_ASCII_MAP_OFFSET = ${NON_ASCII_MAP_OFFSET};
 export const WASM_CHUNK_SIZE = ${CHUNK_SIZE};
+export const WASM_POW10_OFFSET = ${fmtInt(POW10_OFFSET)};
+export const WASM_COL_MAP_OFFSET = ${fmtInt(COL_MAP_OFFSET)};
+export const WASM_SCRATCH_OFFSET = ${fmtInt(SCRATCH_OFFSET)};
 `,
     },
     {
