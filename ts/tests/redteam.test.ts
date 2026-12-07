@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import * as CSV from "../src/index";
+import { bytes, parse, stream, stringify } from "../src/index";
+const CSV = { bytes, parse, stream, stringify };
 
 const enc = new TextEncoder();
 
@@ -156,14 +157,14 @@ describe("red-team RFC 4180, adversarial, security, and SIMD boundary tests", ()
   test("security: prototype pollution and code-injection headers", () => {
     const protoCSV = "__proto__,constructor,prototype,toString,valueOf,hasOwnProperty\n1,2,3,4,5,6\n";
     for (const rows of [
-      CSV.parse(protoCSV, { header: true }) as Record<string, unknown>[],
-      CSV.parse(enc.encode(protoCSV), { header: true }) as Record<string, unknown>[],
+      CSV.parse<Record<string, unknown>>(protoCSV, { header: true }),
+      CSV.parse<Record<string, unknown>>(enc.encode(protoCSV), { header: true }),
     ]) {
       expect(rows.length).toBe(1);
       const row = rows[0]!;
       expect(({} as Record<string, unknown>).polluted).toBeUndefined();
       expect(Object.getPrototypeOf(row)).toBe(Object.prototype);
-      expect(Object.prototype.hasOwnProperty.call(row, "__proto__")).toBe(true);
+      expect(Object.hasOwn(row, "__proto__")).toBe(true);
       expect(row["__proto__"]).toBe(1);
       expect(row["constructor"]).toBe(2);
       expect(row["prototype"]).toBe(3);
@@ -175,7 +176,7 @@ describe("red-team RFC 4180, adversarial, security, and SIMD boundary tests", ()
     // Code injection header payload
     (globalThis as Record<string, unknown>).__CSV_PWNED__ = false;
     const evilHeader = '"a"":((globalThis.__CSV_PWNED__=true),0),""b",c\n1,2\n';
-    const res = CSV.parse(evilHeader, { header: true }) as Record<string, unknown>[];
+    const res = CSV.parse<Record<string, unknown>>(evilHeader, { header: true });
     expect((globalThis as Record<string, unknown>).__CSV_PWNED__).toBe(false);
     expect(Object.keys(res[0]!).length).toBe(2);
     delete (globalThis as Record<string, unknown>).__CSV_PWNED__;
@@ -272,7 +273,7 @@ describe("red-team RFC 4180, adversarial, security, and SIMD boundary tests", ()
 
   test("Unicode, NUL bytes, and SIMD 16/32/64-byte + 256KB chunk boundaries", () => {
     // Place quotes, delimiters, CRLF, and multi-byte UTF-8 across 16/32/64 byte offsets
-    const lines: string[] = [];
+    const lines: Array<string> = [];
     for (let i = 0; i < 40; i++) {
       const pad = "x".repeat(i % 20);
       lines.push(`${pad},"a""b${pad}日本語🚀\0",${i},${i % 2 === 0}`);

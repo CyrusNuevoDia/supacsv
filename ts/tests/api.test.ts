@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import * as CSV from "../src/index";
 import { bytes, parse, stream, stringify } from "../src/index";
 import { detectDelimiter, detectNewline, parseBytes, parseString } from "../src/parse/index";
 import { createColumnarEncodeSession, createEncodeSession } from "../src/stringify";
+
+const CSV = { bytes, detectDelimiter, detectNewline, parse, parseBytes, parseString, stream, stringify };
 
 const fixturesDir = path.join(import.meta.dir, "fixtures", "historical");
 
@@ -74,13 +75,13 @@ describe("supacsv v1.0 API contract", () => {
       yield { a: 1, b: "x" };
       yield { a: 2, b: "y" };
     }
-    const asyncStrChunks: string[] = [];
+    const asyncStrChunks: Array<string> = [];
     for await (const chunk of stream.stringify(asyncObjects(), { newline: "\n" })) {
       asyncStrChunks.push(chunk);
     }
     expect(asyncStrChunks.join("")).toBe('"a","b"\n1,"x"\n2,"y"');
 
-    const asyncByteChunks: Uint8Array[] = [];
+    const asyncByteChunks: Array<Uint8Array> = [];
     for await (const chunk of stream.bytes(asyncObjects(), { newline: "\n" })) {
       asyncByteChunks.push(chunk);
     }
@@ -94,11 +95,11 @@ describe("supacsv v1.0 API contract", () => {
 
     expect(() => stringify(123 as unknown as never)).toThrow("Incompatible format!");
     expect(() => stringify(null as unknown as never)).toThrow("Incompatible format!");
-    expect(() => stringify({} as unknown as never)).toThrow("Incompatible format!");
+    expect(() => stringify({})).toThrow("Incompatible format!");
     expect(() => stringify({ a: 123 } as unknown as never)).toThrow("Incompatible format!");
 
     expect(() => bytes("not-an-array" as unknown as never)).toThrow("Incompatible format!");
-    expect(() => bytes({} as unknown as never)).toThrow("Incompatible format!");
+    expect(() => bytes({})).toThrow("Incompatible format!");
 
     expect(() => [...stream.parse(123 as unknown as string)]).toThrow("Incompatible format!");
     expect(() => [...stream.stringify(123 as unknown as never)]).toThrow("Incompatible format!");
@@ -166,7 +167,7 @@ describe("supacsv v1.0 API contract", () => {
   test("stream.parse() supports iterator and callback modes with header: true default and header: false", () => {
     const input = "a,b\n1,2\n3,4";
 
-    const rows1: unknown[] = [];
+    const rows1: Array<unknown> = [];
     const ret1 = stream.parse(input, (row) => rows1.push(row));
     expect(ret1).toBeUndefined();
     expect(rows1).toEqual([
@@ -174,7 +175,7 @@ describe("supacsv v1.0 API contract", () => {
       { a: 3, b: 4 },
     ]);
 
-    const rows2: unknown[] = [];
+    const rows2: Array<unknown> = [];
     stream.parse(input, { header: false }, (row) => rows2.push(row));
     expect(rows2).toEqual([
       ["a", "b"],
@@ -182,7 +183,7 @@ describe("supacsv v1.0 API contract", () => {
       [3, 4],
     ]);
 
-    const rows3: unknown[] = [];
+    const rows3: Array<unknown> = [];
     stream.parse(input, { header: true, cast: false }, (row) => rows3.push(row));
     expect(rows3).toEqual([
       { a: "1", b: "2" },
@@ -237,7 +238,7 @@ describe("supacsv v1.0 API contract", () => {
 
     // 1.25 and 11.49 collide in the decimal cache. The neighboring float has
     // the same rounded cents as 1.25 but needs a different CSV spelling.
-    const values = [1.25, 11.49, 1.25, 1.2500000000000002, -0, NaN, -Infinity, Number.MIN_VALUE];
+    const values = [1.25, 11.49, 1.25, 1.2500000000000002, -0, Number.NaN, -Infinity, Number.MIN_VALUE];
     for (const [i, value] of values.entries()) {
       numeric[i + 1] = value;
       arrays[i + 1]![0] = value;
@@ -251,7 +252,7 @@ describe("supacsv v1.0 API contract", () => {
   });
 
   test("sampled quoted strings preserve adjacent quotes, Unicode, and late type changes", () => {
-    const values: unknown[] = Array(80).fill('a"b');
+    const values: Array<unknown> = Array(80).fill('a"b');
     values.splice(1, 7, '"', 'a""b', '"""', '💎"\nend', null, 3, '');
     const options = { header: ['a"b'], delimiter: "\t", newline: "\n" };
     const rows = values.map((value) => [value]);
@@ -265,11 +266,11 @@ describe("supacsv v1.0 API contract", () => {
 
   test("large numeric and text tables retain each cell's spelling when a later page needs escaping", () => {
     const options = { header: false, delimiter: "\t", newline: "\n" };
-    const ids = [0, 9, 10, 99, 10000, 2147483647, 2147483648, -1];
+    const ids = [0, 9, 10, 99, 10_000, 2_147_483_647, 2_147_483_648, -1];
     const numbers = Array.from({ length: 3200 }, (_, i) => ({
       x: 1.25 + (i % 8), y: 1.125, z: i % 10, label: "short",
     }));
-    const late = [1.2500000000000002, -0, NaN, Infinity, -Infinity, 1e21, Number.MIN_VALUE];
+    const late = [1.2500000000000002, -0, Number.NaN, Infinity, -Infinity, 1e21, Number.MIN_VALUE];
     late.forEach((v, i) => { numbers[1101 + i]!.x = v; });
     numbers[2150]!.label = 'a"💎\ud800';
     const text = numbers.map((_, i): Record<string, unknown> => ({
@@ -306,16 +307,16 @@ describe("supacsv v1.0 API contract", () => {
 
   test("wide pages expand integer markers without overwriting subsequent cells", () => {
     const keys = Array.from({ length: 64 }, (_, i) => "field" + i);
-    const row = Object.fromEntries(keys.map((key, c) => [key, c % 2 ? 2147483615 : "a".repeat(30)]));
+    const row = Object.fromEntries(keys.map((key, c) => [key, c % 2 ? 2_147_483_615 : "a".repeat(30)]));
     const rows = Array<typeof row>(2048).fill(row);
     const line = stringify([row], { header: false });
     expect(stringify(rows, { header: false })).toBe(Array<string>(rows.length).fill(line).join("\r\n"));
   });
 
   test("iterable batches keep the first row's keys and the separator before a final empty row", async () => {
-    const rows: Record<string, unknown>[] = Array.from({ length: 2000 }, (_, i) => ({ x: i, y: "a" }));
+    const rows: Array<Record<string, unknown>> = Array.from({ length: 2000 }, (_, i) => ({ x: i, y: "a" }));
     rows.push({ extra: "unused", y: "last" }, {});
-    for (const data of [rows, [...rows.slice(0, 2000), ["array"]], [...Array<unknown[]>(2000).fill(["a"]), []]]) {
+    for (const data of [rows, [...rows.slice(0, 2000), ["array"]], [...Array<Array<unknown>>(2000).fill(["a"]), []]]) {
       const expected = stringify(data);
       expect([...stream.stringify(data.values())].join("")).toBe(expected);
       const chunks = await Array.fromAsync(stream.stringify((async function* () { yield* data; })()));
@@ -324,7 +325,7 @@ describe("supacsv v1.0 API contract", () => {
   });
 
   test("stream bytes preserve a surrogate pair split between a row and a custom separator", async () => {
-    const rows = Array<readonly string[]>(4001).fill(["\udc00x\ud800"]);
+    const rows = Array<ReadonlyArray<string>>(4001).fill(["\udc00x\ud800"]);
     const options = { cast: ["primitive"] as const, newline: "\udc00\ud800" };
     const expected = Buffer.from(stringify(rows, options));
     expect(Buffer.compare(Buffer.concat([...stream.bytes(rows, options)]), expected)).toBe(0);
@@ -335,7 +336,7 @@ describe("supacsv v1.0 API contract", () => {
 
   test("flag columns preserve unsampled values and custom delimiters", () => {
     for (const sep of [",", "$`"]) {
-      const rows: unknown[][] = Array.from({ length: 80 }, () => [true, 0, false]);
+      const rows: Array<Array<unknown>> = Array.from({ length: 80 }, () => [true, 0, false]);
       rows[19]![1] = 1;
       const session = createEncodeSession(rows, {
         header: false, cast: true, cellDelimiter: sep, lineDelimiter: "\n",
@@ -350,7 +351,7 @@ describe("supacsv v1.0 API contract", () => {
   });
 
   test("large ranges preserve empty lines and ragged rows across batches", () => {
-    const rows: unknown[][] = Array.from({ length: 1026 }, () => [null]);
+    const rows: Array<Array<unknown>> = Array.from({ length: 1026 }, () => [null]);
     rows[513] = ['"'];
     rows[1024] = [];
     rows[1025] = [1, 2];
@@ -393,20 +394,20 @@ describe("supacsv v1.0 API contract", () => {
 
   test("historical datasets: marriage_census & worldbank parse and stringify match exactly", () => {
     expect(parse(marriageCensus.csv, { header: true })).toEqual(
-      marriageCensus.json as Record<string, unknown>[]
+      marriageCensus.json as Array<Record<string, unknown>>
     );
     expect(
-      stringify(marriageCensus.json as Record<string, unknown>[], {
+      stringify(marriageCensus.json as Array<Record<string, unknown>>, {
         header: true,
         newline: "\n",
       })
     ).toBe(marriageCensus.csv);
 
     expect(parse(worldbank.csv, { header: true })).toEqual(
-      worldbank.json as Record<string, unknown>[]
+      worldbank.json as Array<Record<string, unknown>>
     );
     expect(
-      stringify(worldbank.json as Record<string, unknown>[], {
+      stringify(worldbank.json as Array<Record<string, unknown>>, {
         header: true,
         newline: "\n",
       })
@@ -435,7 +436,7 @@ describe("supacsv v1.0 API contract", () => {
     const expected = [
       {
         id: "110101199001011234",
-        maxSafe: 9007199254740991,
+        maxSafe: 9_007_199_254_740_991,
         unsafePos: "9007199254740992",
         unsafeNeg: "-9007199254740992",
         floatVal: 1.5e20,
@@ -448,7 +449,7 @@ describe("supacsv v1.0 API contract", () => {
     // Also test >= 8 KB WASM SIMD path
     const big = "id,maxSafe,unsafePos,unsafeNeg,floatVal\r\n" +
       "110101199001011234,9007199254740991,9007199254740992,-9007199254740992,1.5e20\r\n".repeat(200);
-    const bigRows = parse(new TextEncoder().encode(big), { header: true }) as Record<string, unknown>[];
+    const bigRows = parse<Record<string, unknown>>(new TextEncoder().encode(big), { header: true });
     expect(bigRows.length).toBe(200);
     expect(bigRows[0]).toEqual(expected[0]);
     expect(bigRows[199]).toEqual(expected[0]);
@@ -490,13 +491,13 @@ describe("supacsv v1.0 API contract", () => {
       skip: 2,
       limit: 2,
       layout: "columns",
-    }) as Record<string, Float64Array | string[]>;
+    }) as Record<string, Float64Array | Array<string>>;
     expect(Array.from(cols.id as Float64Array)).toEqual([1, 2]);
     expect(cols.name).toEqual(["alice", "bob"]);
 
     // Sync stream (split into tiny 5-byte chunks across CRLF & multiline quotes)
-    const tinyByteChunks: Uint8Array[] = [];
-    for (let i = 0; i < inputBytes.length; i += 5) tinyByteChunks.push(inputBytes.subarray(i, i + 5));
+    const tinyByteChunks: Array<Uint8Array> = [];
+    for (let i = 0; i < inputBytes.length; i += 5) {tinyByteChunks.push(inputBytes.subarray(i, i + 5));}
     expect(Array.from(stream.parse(tinyByteChunks, { header: true, skip: 2, limit: 2 }))).toEqual(
       expectedTwo
     );
@@ -517,7 +518,7 @@ describe("supacsv v1.0 API contract", () => {
         cancelled = true;
       },
     });
-    const asyncOut: unknown[] = [];
+    const asyncOut: Array<unknown> = [];
     for await (const row of stream.parse(rs, { header: true, skip: 2, limit: 2 })) {
       asyncOut.push(row);
     }

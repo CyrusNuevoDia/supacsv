@@ -32,7 +32,8 @@ import {
   isBundledWorker,
 } from "./pool";
 import type { ClientCSVInput, ClientCSVOptions } from "./types";
-import { type SpanMaskState, emitBatchWithCallback, materializeBatch } from "./unpack";
+import { emitBatchWithCallback, materializeBatch } from './unpack';
+import type { SpanMaskState } from './unpack';
 import type { ColumnPart, ClientToWorkerMessage, WorkerToClientMessage, PackedRows, SpanBatch } from "./worker";
 
 const DEFAULT_WORKER_THRESHOLD = 3 * 1024 * 1024;
@@ -86,7 +87,7 @@ function estimateByteSize(input: ClientCSVInput): number {
 
 function shouldUseWorker(input: ClientCSVInput, options?: ClientCSVOptions): boolean {
   const mode = options?.worker ?? "auto";
-  if (!workersAvailable(mode, options?.cast)) return false;
+  if (!workersAvailable(mode, options?.cast)) {return false;}
   return mode === true || !(estimateByteSize(input) < (typeof mode === "number" ? mode : DEFAULT_WORKER_THRESHOLD));
 }
 
@@ -107,7 +108,7 @@ async function readByteRange(
 
 function hasContent(bytes: Uint8Array, start = 0, end = bytes.length): boolean {
   for (let i = start; i < end; i++) {
-    if (bytes[i]! > 32) return true;
+    if (bytes[i]! > 32) {return true;}
   }
   return false;
 }
@@ -125,7 +126,7 @@ function hasStandardDelimiters(options: CSVOptions): boolean {
 
 function matchesBytes(bytes: Uint8Array, offset: number, token: Uint8Array): boolean {
   for (let i = 0; i < token.length; i++) {
-    if (bytes[offset + i] !== token[i]) return false;
+    if (bytes[offset + i] !== token[i]) {return false;}
   }
   return true;
 }
@@ -135,9 +136,9 @@ function createRecordFramer(cell: string, line: string) {
   const delimiter = mainThreadUtf8Encoder.encode(cell);
   const newline = isStandardNewline(line) ? null : mainThreadUtf8Encoder.encode(line);
   const lineLength = (bytes: Uint8Array, i: number): number => {
-    if (newline) return matchesBytes(bytes, i, newline) ? newline.length : 0;
-    if (bytes[i] === 10) return 1;
-    if (bytes[i] === 13 && i + 1 < bytes.length) return bytes[i + 1] === 10 ? 2 : 1;
+    if (newline) {return matchesBytes(bytes, i, newline) ? newline.length : 0;}
+    if (bytes[i] === 10) {return 1;}
+    if (bytes[i] === 13 && i + 1 < bytes.length) {return bytes[i + 1] === 10 ? 2 : 1;}
     return 0;
   };
   const recordEnd = (bytes: Uint8Array, start: number, first: boolean): number => {
@@ -147,8 +148,8 @@ function createRecordFramer(cell: string, line: string) {
     for (let i = start; i < bytes.length; i++) {
       if (quoted) {
         const quote = bytes.indexOf(34, i);
-        if (quote === -1) break;
-        if (bytes[quote + 1] === 34) i = quote + 1;
+        if (quote === -1) {break;}
+        if (bytes[quote + 1] === 34) {i = quote + 1;}
         else {
           quoted = false;
           i = quote;
@@ -162,12 +163,12 @@ function createRecordFramer(cell: string, line: string) {
       } else {
         const length = lineLength(bytes, i);
         atFieldStart = length !== 0;
-        if (!length) continue;
+        if (!length) {continue;}
         i += length - 1;
         // An interior BOM must stay with the preceding record in the same parse.
-        if (!first && (i + 1 === bytes.length || bytes[i + 1] === 0xef)) continue;
+        if (!first && (i + 1 === bytes.length || bytes[i + 1] === 0xef)) {continue;}
         end = i + 1;
-        if (first) return end;
+        if (first) {return end;}
       }
     }
     return end;
@@ -202,7 +203,7 @@ async function readSliceHeader(
       ? 3
       : 0;
 
-  if (bomOffset >= headBytes.length) return null;
+  if (bomOffset >= headBytes.length) {return null;}
 
   const lineDelim = explicitLine || detectLineDelimiterBytes(headBytes);
   const cellDelim = explicitCell || detectCellDelimiterBytes(headBytes, lineDelim);
@@ -217,20 +218,20 @@ async function readSliceHeader(
     for (;;) {
       while (headerStart < headBytes.length) {
         const blank = framer.lineLength(headBytes, headerStart);
-        if (!blank) break;
+        if (!blank) {break;}
         headerStart += blank;
       }
       headerEnd = framer.recordEnd(headBytes, headerStart, true);
-      if (headerEnd >= 0) break;
-      if (!allowLongHeader || headEnd === totalSize) return null;
+      if (headerEnd >= 0) {break;}
+      if (!allowLongHeader || headEnd === totalSize) {return null;}
       headEnd = Math.min(totalSize, 2 * headEnd);
       headBytes = await readByteRange(input, 0, headEnd, signal);
     }
-    if (headerEnd >= totalSize) return null;
+    if (headerEnd >= totalSize) {return null;}
     // Use the full file's byte semantics even if the header alone is under 8 KiB.
     const parsedHeaderRows = parseBytesJS(headBytes.subarray(0, headerEnd), {
       header: false, cast: false, cellDelimiter: cellDelim, lineDelimiter: lineDelim,
-    }, DEFAULT_DESERIALIZE) as string[][];
+    }, DEFAULT_DESERIALIZE) as Array<Array<string>>;
     const parsedHeaders = parsedHeaderRows[0];
     if (!parsedHeaders || parsedHeaders.length === 0) {
       return null;
@@ -263,10 +264,10 @@ async function planParallelSlices(
   }
 
   const totalSize = isBlobInput(input) ? input.size : input.byteLength;
-  if (!canSlice(totalSize, coreOptions)) return null;
+  if (!canSlice(totalSize, coreOptions)) {return null;}
 
   const header = await readSliceHeader(input, coreOptions, totalSize, signal);
-  if (!header?.canSplit) return null;
+  if (!header?.canSplit) {return null;}
   const { dataStart, workerOptions, delimCode } = header;
   const bodySize = totalSize - dataStart;
   const maxSlices = sliceCount(bodySize);
@@ -284,7 +285,7 @@ async function planParallelSlices(
         const idx = probe.indexOf(10);
         // Each standalone worker must see some content. A whitespace-only range
         // in a nonblank file can contain real one-column or TSV records.
-        if (idx < 0 || probe[idx + 1] === 0xef || !hasContent(probe, idx + 1)) return -1;
+        if (idx < 0 || probe[idx + 1] === 0xef || !hasContent(probe, idx + 1)) {return -1;}
         return approx + idx + 1;
       })
     );
@@ -321,22 +322,22 @@ async function planParallelSlices(
 }
 
 function columnLength(vector: ColumnPart): number {
-  if ("lengths" in vector) return vector.lengths.length;
-  if ("indices" in vector) return vector.indices.length;
+  if ("lengths" in vector) {return vector.lengths.length;}
+  if ("indices" in vector) {return vector.indices.length;}
   return vector.length;
 }
 
-type ColumnarPart = ColumnPart[] | Record<string, ColumnPart>;
-type ClientColumns = CSVColumnarResult | CSVColumnData[];
+type ColumnarPart = Array<ColumnPart> | Record<string, ColumnPart>;
+type ClientColumns = CSVColumnarResult | Array<CSVColumnData>;
 
 async function mergeColumnarResults(
-  parts: ColumnarPart[],
+  parts: Array<ColumnarPart>,
   signal?: AbortSignal
 ): Promise<ClientColumns> {
   const first = parts[0]!;
   const keys = Array.isArray(first) ? undefined : Object.keys(first);
   // A headerless ragged file can introduce a column in a later slice.
-  const width = keys?.length ?? Math.max(...parts.map(part => (part as ColumnPart[]).length));
+  const width = keys?.length ?? Math.max(...parts.map(part => (part as Array<ColumnPart>).length));
   const counts = parts.map(part => {
     const vector = Array.isArray(part) ? part[0] : part[keys![0]!];
     return vector ? columnLength(vector) : 0;
@@ -366,7 +367,7 @@ async function mergeColumnarResults(
         } else if (!vector) {
           out.fill(undefined, offset + start, offset + end);
         } else if ("indices" in vector) {
-          for (let i = start; i < end; i++) out[offset + i] = vector.dictionary[vector.indices[i]!];
+          for (let i = start; i < end; i++) {out[offset + i] = vector.dictionary[vector.indices[i]!];}
         } else if ("lengths" in vector) {
           for (let i = start; i < end; i++) {
             const next = textOffset + vector.lengths[i]!;
@@ -374,25 +375,25 @@ async function mergeColumnarResults(
             textOffset = next;
           }
         } else {
-          for (let i = start; i < end; i++) out[offset + i] = vector[i];
+          for (let i = start; i < end; i++) {out[offset + i] = vector[i];}
         }
       }
       offset += count;
     }
-    if (Array.isArray(out)) normalizeColumnTypes(out);
+    if (Array.isArray(out)) {normalizeColumnTypes(out);}
     columns[c] = out;
   }
   // fromEntries also defines "__proto__" as an ordinary own property.
   return keys ? Object.fromEntries(keys.map((key, c) => [key, columns[c]!])) : columns;
 }
 
-function packStringArray(arr: readonly string[]): StringColumn {
+function packStringArray(arr: ReadonlyArray<string>): StringColumn {
   const len = arr.length;
   const offsets = new Uint32Array(len + 1);
   let totalBytes = 0;
   for (let i = 0; i < len; i++) {
     const s = arr[i];
-    if (s) totalBytes += s.length * 3;
+    if (s) {totalBytes += s.length * 3;}
   }
   let buf = new Uint8Array(Math.min(totalBytes || 16, 4 * 1024 * 1024));
   let pos = 0;
@@ -411,37 +412,43 @@ function packStringArray(arr: readonly string[]): StringColumn {
   return new StringColumn([{ data: buf.subarray(0, pos), offsets, startRow: 0, length: len }]);
 }
 
-function packBooleanArray(arr: readonly boolean[]): BooleanColumn {
+function packBooleanArray(arr: ReadonlyArray<boolean>): BooleanColumn {
   const len = arr.length;
   const bits = new Uint8Array((len + 7) >>> 3);
   for (let i = 0; i < len; i++) {
-    if (arr[i]) bits[i >>> 3]! |= 1 << (i & 7);
+    if (arr[i]) {bits[i >>> 3]! |= 1 << (i & 7);}
   }
   return new BooleanColumn([{ bits, startRow: 0, length: len }]);
 }
 
+function convertColumnarValue(col: unknown): unknown {
+  if (!Array.isArray(col) || col.length === 0) {return col;}
+  const type = typeof col[0];
+  if (type !== "string" && type !== "boolean") {return col;}
+  for (let i = 1; i < col.length; i++) {if (typeof col[i] !== type) {return col;}}
+  return type === "string" ? packStringArray(col as Array<string>) : packBooleanArray(col as Array<boolean>);
+}
+
 function maybePackColumnarStrings<T>(result: T, options?: ClientCSVOptions): T {
-  if (options?.layout !== "columns") return result;
-  const convert = (col: unknown): unknown => {
-    if (!Array.isArray(col) || col.length === 0) return col;
-    const type = typeof col[0];
-    if (type !== "string" && type !== "boolean") return col;
-    for (let i = 1; i < col.length; i++) if (typeof col[i] !== type) return col;
-    return type === "string" ? packStringArray(col) : packBooleanArray(col);
-  };
+  if (options?.layout !== "columns") {return result;}
   if (Array.isArray(result)) {
-    return result.map(convert) as unknown as T;
+    return (result as Array<unknown>).map(convertColumnarValue) as T;
   }
   if (result && typeof result === "object") {
-    return Object.fromEntries(Object.entries(result).map(([key, col]) => [key, convert(col)])) as T;
+    return Object.fromEntries(Object.entries(result).map(([key, col]) => [key, convertColumnarValue(col)])) as T;
   }
   return result;
+}
+
+interface WorkerPayload {
+  payload: string | ArrayBuffer | Blob;
+  transfer: Array<Transferable>;
 }
 
 function prepareWorkerPayload(
   input: ClientCSVInput,
   signal?: AbortSignal
-): { payload: string | ArrayBuffer | Blob; transfer: Transferable[] } {
+): WorkerPayload {
   throwIfAborted(signal);
   if (input instanceof Uint8Array) {
     // Buffer.slice() can alias a caller-owned allocation. Copy the view exactly.
@@ -455,26 +462,26 @@ function makeSlicePayload(
   input: Blob | Uint8Array,
   start: number,
   end: number
-): { payload: Blob | ArrayBuffer; transfer: Transferable[] } {
+): { payload: Blob | ArrayBuffer; transfer: Array<Transferable> } {
   const slice = input instanceof Uint8Array ? input.subarray(start, end) : input.slice(start, end);
-  return prepareWorkerPayload(slice) as { payload: Blob | ArrayBuffer; transfer: Transferable[] };
+  return prepareWorkerPayload(slice) as { payload: Blob | ArrayBuffer; transfer: Array<Transferable> };
 }
 
 function isInlineBoundarySafe(bytes: Uint8Array, start: number, end: number, delimCode: number): boolean {
   const firstQuote = bytes.indexOf(34, start);
-  if (firstQuote < 0 || firstQuote >= end) return true;
+  if (firstQuote < 0 || firstQuote >= end) {return true;}
   const lastQuote = bytes.lastIndexOf(34, end - 1);
   if (lastQuote > start) {
     const prev = bytes[lastQuote - 1]!;
-    if (prev !== delimCode && prev !== 34 && prev !== 10 && prev !== 13) return true;
+    if (prev !== delimCode && prev !== 34 && prev !== 10 && prev !== 13) {return true;}
   }
   let state = 0;
   for (let i = start; i < end; i++) {
     const b = bytes[i]!;
     if (state === 2) {
       if (b === 34) {
-        if (i + 1 < end && bytes[i + 1] === 34) i++;
-        else state = 3;
+        if (i + 1 < end && bytes[i + 1] === 34) {i++;}
+        else {state = 3;}
       }
       continue;
     }
@@ -482,8 +489,8 @@ function isInlineBoundarySafe(bytes: Uint8Array, start: number, end: number, del
       state = 0;
       continue;
     }
-    if (state === 0) state = b === 34 ? 2 : 1;
-    else if (b === 34) return false;
+    if (state === 0) {state = b === 34 ? 2 : 1;}
+    else if (b === 34) {return false;}
   }
   return state !== 2;
 }
@@ -494,7 +501,7 @@ async function parseLargeInlineBytes<T>(
   options: CSVOptions,
   delimCode: number,
   signal?: AbortSignal
-): Promise<T[]> {
+): Promise<Array<T>> {
   const length = bytes.length;
   const span = length - bodyStart;
   const crlf = options.newline === "\r\n";
@@ -502,7 +509,7 @@ async function parseLargeInlineBytes<T>(
   const safe = (from: number, cut: number) => cut > from && cut < length &&
     (!crlf || bytes[cut - 2] === 13) && bytes[cut] !== 0xef && bytes[cut] !== 10 && bytes[cut] !== 13 &&
     isInlineBoundarySafe(bytes, from, cut, delimCode);
-  const rows: T[] = [];
+  const rows: Array<T> = [];
   const push = (row: T) => { rows.push(row); };
   const read = (from: number, to: number) => parseByteRows<T>(bytes.subarray(from, to), options, push);
   const first = quarter(1);
@@ -541,9 +548,9 @@ async function parseOnMainThread<T>(
   input: ClientCSVInput,
   coreOptions: CSVOptions,
   signal?: AbortSignal
-): Promise<T[]> {
+): Promise<Array<T>> {
   throwIfAborted(signal);
-  if (!isBlobInput(input)) return coreParse<T>(input, coreOptions);
+  if (!isBlobInput(input)) {return coreParse<T>(input, coreOptions);}
 
   const cell = coreOptions.delimiter;
   const standardRows = coreOptions.layout !== "columns" && coreOptions.skip === undefined &&
@@ -588,7 +595,7 @@ async function parseOnMainThread<T>(
     }
     if (mode === false) {
       // Callback mode enables the compiled quoted-array reader once it knows the row width.
-      const rows: T[] = [];
+      const rows: Array<T> = [];
       parseByteRows<T>(bytes, coreOptions, row => rows.push(row));
       return rows;
     }
@@ -597,14 +604,14 @@ async function parseOnMainThread<T>(
 }
 
 function requestWorkerParse<T>(
-  worker: Worker, message: Extract<ClientToWorkerMessage, { type: "parse" }>, transfer: Transferable[], signal?: AbortSignal
+  worker: Worker, message: Extract<ClientToWorkerMessage, { type: "parse" }>, transfer: Array<Transferable>, signal?: AbortSignal
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     throwIfAborted(signal);
     const { id } = message;
     const release = () => {
       pendingRequests.delete(id);
-      signal?.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", terminateWorker);
       scheduleIdleTerminate();
     };
     const fail = (error: unknown) => { release(); reject(error); };
@@ -632,26 +639,26 @@ function requestWorkerParse<T>(
   });
 }
 
-function getParseWorkers(url: URL, timeout: number, count: number): Worker[] {
+function getParseWorkers(url: URL, timeout: number, count: number): Array<Worker> {
   try {
     return getOrCreateWorkerPool(url, timeout, count);
-  } catch (cause) {
+  } catch (error) {
     scheduleIdleTerminate(timeout);
-    throw new WorkerStartupError(cause instanceof Error ? cause.message : String(cause), { cause });
+    throw new WorkerStartupError(error instanceof Error ? error.message : String(error), { cause: error });
   }
 }
 
 const SLICE_UNSAFE_SENTINEL = /*#__PURE__*/ Symbol("slice-unsafe");
 
 async function parseColumnsInWorkerPool(
-  workers: Worker[],
+  workers: Array<Worker>,
   input: Blob | Uint8Array,
   plan: ParallelSlicePlan,
   signal?: AbortSignal
 ): Promise<ClientColumns | typeof SLICE_UNSAFE_SENTINEL> {
   throwIfAborted(signal);
   const { slices, workerOptions, delimCode } = plan;
-  const ids: number[] = [];
+  const ids: Array<number> = [];
   // The original abort reason must reach the caller before termination rejects sibling requests.
   let aborted = false;
   const abort = () => { aborted = true; terminateWorker(); };
@@ -666,7 +673,7 @@ async function parseColumnsInWorkerPool(
         checkBoundary: i < slices.length - 1, delimCode,
       }, transfer);
     }));
-    return mergeColumnarResults(parts, signal);
+    return await mergeColumnarResults(parts, signal);
   } catch (error) {
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i]!;
@@ -675,31 +682,33 @@ async function parseColumnsInWorkerPool(
         catch { /* Worker may have been terminated. */ }
       }
     }
-    if (aborted) throw createAbortError(signal);
-    if (error === SLICE_UNSAFE_SENTINEL) return error;
+    if (aborted) {throw createAbortError(signal);}
+    if (error === SLICE_UNSAFE_SENTINEL) {return error;}
     throw error;
   } finally {
-    signal?.removeEventListener("abort", abort);
+    signal?.removeEventListener("abort", terminateWorker);
     scheduleIdleTerminate();
   }
 }
 
+/* oxlint-disable typescript/no-explicit-any -- preserve v1.0 public generic defaults */
 export async function parse<T = Record<string, any>>(
   input: ClientCSVInput,
-  options: ClientCSVOptions & { header: true | readonly string[] }
-): Promise<T[]>;
-export async function parse<T = any[]>(
+  options: ClientCSVOptions & { header: true | ReadonlyArray<string> }
+): Promise<Array<T>>;
+export async function parse<T = Array<any>>(
   input: ClientCSVInput,
   options?: ClientCSVOptions & { header?: false }
-): Promise<T[]>;
+): Promise<Array<T>>;
 export async function parse<T = any>(
   input: ClientCSVInput,
   options?: ClientCSVOptions
-): Promise<T[]>;
-export async function parse<T = any>(
+): Promise<Array<T>>;
+/* oxlint-enable typescript/no-explicit-any */
+export async function parse<T = unknown>(
   input: ClientCSVInput,
   options?: ClientCSVOptions
-): Promise<T[]> {
+): Promise<Array<T>> {
   const signal = options?.signal;
   throwIfAborted(signal);
 
@@ -722,7 +731,7 @@ export async function parse<T = any>(
       if (preloadCount > 0) {
         const workers = getParseWorkers(workerUrl, idleTimeoutMs, preloadCount);
         if (usingBundledWorkers(workers)) {
-          const rows: T[] = [];
+          const rows: Array<T> = [];
           await readWorkerSlices<T>(workers, input, coreOptions, workerUrl, idleTimeoutMs, signal, "preload", rows).next();
           return rows;
         }
@@ -736,10 +745,10 @@ export async function parse<T = any>(
       if (columnar) {
         const columns = await parseColumnsInWorkerPool(workers, input, plan, signal);
         if (columns !== SLICE_UNSAFE_SENTINEL) {
-          return maybePackColumnarStrings(columns as T[], options);
+          return maybePackColumnarStrings(columns as Array<T>, options);
         }
       } else {
-        const rows: T[] = [];
+        const rows: Array<T> = [];
         await readWorkerSlices<T>(workers, input, coreOptions, workerUrl, idleTimeoutMs, signal, plan, rows).next();
         return rows;
       }
@@ -747,11 +756,11 @@ export async function parse<T = any>(
     const worker = getParseWorkers(workerUrl, idleTimeoutMs, 1)[0]!;
     const { payload, transfer } = prepareWorkerPayload(input, signal);
     return maybePackColumnarStrings(
-      await requestWorkerParse<T[]>(worker, { type: "parse", id: allocateRequestId(), payload, options: coreOptions }, transfer, signal),
+      await requestWorkerParse<Array<T>>(worker, { type: "parse", id: allocateRequestId(), payload, options: coreOptions }, transfer, signal),
       options
     );
   } catch (error) {
-    if (options?.worker === true || !(error instanceof WorkerStartupError)) throw error;
+    if (options?.worker === true || !(error instanceof WorkerStartupError)) {throw error;}
     return maybePackColumnarStrings(
       await parseOnMainThread<T>(input, coreOptions, signal),
       options
@@ -783,7 +792,7 @@ async function* inlineChunks(input: ClientCSVInput, signal?: AbortSignal) {
 interface SliceStreamSlot<T> {
   id: number;
   worker: Worker;
-  batches: (T[] | PackedRows | SpanBatch | undefined)[];
+  batches: Array<Array<T> | PackedRows | SpanBatch | undefined>;
   batchHead: number;
   done: boolean;
   unsafeOffset?: number;
@@ -811,8 +820,8 @@ function registerStreamSlot<T>(
           onMeta?.(reply);
           break;
         case "stream-batch":
-          if (reply.headOffset !== undefined) slot.headOffset = reply.headOffset;
-          slot.batches.push(reply.rows as T[] | PackedRows | SpanBatch);
+          if (reply.headOffset !== undefined) {slot.headOffset = reply.headOffset;}
+          slot.batches.push(reply.rows as Array<T> | PackedRows | SpanBatch);
           wake();
           break;
         case "slice-unsafe":
@@ -821,6 +830,8 @@ function registerStreamSlot<T>(
           break;
         case "stream-end":
           finish();
+          break;
+        default:
           break;
       }
     },
@@ -832,10 +843,10 @@ function registerStreamSlot<T>(
   return slot;
 }
 
-function cancelSlots<T>(slots: SliceStreamSlot<T>[], from: number): void {
+function cancelSlots<T>(slots: Array<SliceStreamSlot<T>>, from: number): void {
   for (let i = from; i < slots.length; i++) {
     const slot = slots[i];
-    if (!slot || slot.done) continue;
+    if (!slot || slot.done) {continue;}
     slot.done = true;
     pendingRequests.delete(slot.id);
     try {
@@ -846,9 +857,9 @@ function cancelSlots<T>(slots: SliceStreamSlot<T>[], from: number): void {
   }
 }
 
-function takeSlotBatch<T>(slot: SliceStreamSlot<T>): T[] | PackedRows | SpanBatch | undefined {
+function takeSlotBatch<T>(slot: SliceStreamSlot<T>): Array<T> | PackedRows | SpanBatch | undefined {
   const { batches } = slot;
-  if (slot.batchHead >= batches.length) return undefined;
+  if (slot.batchHead >= batches.length) {return undefined;}
   const batch = batches[slot.batchHead]!;
   batches[slot.batchHead++] = undefined;
   if (slot.batchHead === batches.length) {
@@ -860,7 +871,7 @@ function takeSlotBatch<T>(slot: SliceStreamSlot<T>): T[] | PackedRows | SpanBatc
 
 interface SliceState {
   canSplit?: boolean;
-  headers?: readonly string[];
+  headers?: ReadonlyArray<string>;
   buildRow?: ReturnType<typeof createObjectRowBuilder>;
   workerOptions: CSVOptions;
   spanMasks?: SpanMaskState;
@@ -870,8 +881,8 @@ type RegisterSlot<T> = (
 ) => SliceStreamSlot<T>;
 
 function launchPreloadedSlices<T>(
-  workers: Worker[], input: Blob, coreOptions: CSVOptions, state: SliceState,
-  sliceStarts: number[], preloadIds: number[], register: RegisterSlot<T>,
+  workers: Array<Worker>, input: Blob, coreOptions: CSVOptions, state: SliceState,
+  sliceStarts: Array<number>, preloadIds: Array<number>, register: RegisterSlot<T>,
   cancelRange: (start: number) => void, wake: (i: number) => void
 ) {
   const count = workers.length;
@@ -896,7 +907,7 @@ function launchPreloadedSlices<T>(
     explicitCell.charCodeAt(0) < 128 &&
     explicitCell.charCodeAt(0) !== 34;
 
-  const sliceBlob = (w: number) => input.slice(sliceStarts[w]!, Math.min(totalSize, sliceStarts[w + 1]! + BOUNDARY_PROBE_BYTES));
+  const sliceBlob = (w: number) => input.slice(sliceStarts[w], Math.min(totalSize, sliceStarts[w + 1]! + BOUNDARY_PROBE_BYTES));
   const launchWorkerSlot = (w: number, pid: number, opts: CSVOptions, code: number, rowWidth?: number) => {
     const id = allocateRequestId();
     register(w, id);
@@ -919,12 +930,12 @@ function launchPreloadedSlices<T>(
   };
 
   const dispatchRemaining = () => {
-    if (launchedAll) return;
+    if (launchedAll) {return;}
     launchedAll = true;
-    const projectCols = state.workerOptions!.columns === undefined;
+    const projectCols = state.workerOptions.columns === undefined;
     const transportOpts = state.headers && projectCols
-      ? { ...state.workerOptions!, header: false }
-      : state.workerOptions!;
+      ? { ...state.workerOptions, header: false }
+      : state.workerOptions;
     const rowWidth = projectCols ? state.headers?.length : undefined;
 
     for (let w = 1; w < count; w++) {
@@ -966,11 +977,11 @@ function launchPreloadedSlices<T>(
     batchSize: STREAM_BATCH_SIZE,
     compactRows: true,
     checkBoundary: true,
-  } as ClientToWorkerMessage);
+  });
 
   if (earlyLaunch) {
     launchedAll = true;
-    const code = explicitCell!.charCodeAt(0);
+    const code = explicitCell.charCodeAt(0);
     const earlyOpts = { ...coreOptions, header: false as const, delimiter: explicitCell };
     for (let w = 1; w < count; w++) {
       preloadIds[w] = -1;
@@ -984,28 +995,28 @@ function launchPreloadedSlices<T>(
         type: "preload",
         id: pid,
         payload: sliceBlob(w),
-      } as ClientToWorkerMessage);
+      });
     }
   }
 
 }
 
 type SliceSource = ParallelSlicePlan | "preload" | "single";
-type ConsumeBatch<T> = (batch: T[] | PackedRows | SpanBatch, state: SliceState) => void;
+type ConsumeBatch<T> = (batch: Array<T> | PackedRows | SpanBatch, state: SliceState) => void;
 
 // The three transports share ordered draining, cancellation and frame budgeting.
 // Only preload needs worker-reported header and boundary offsets.
 async function* readWorkerSlices<T>(
-  workers: Worker[], input: ClientCSVInput, coreOptions: CSVOptions, workerUrl: URL,
+  workers: Array<Worker>, input: ClientCSVInput, coreOptions: CSVOptions, workerUrl: URL,
   idleTimeoutMs: number, signal: AbortSignal | undefined, source: SliceSource,
-  target?: T[], consume?: ConsumeBatch<T>
-): AsyncIterableIterator<T[]> {
+  target?: Array<T>, consume?: ConsumeBatch<T>
+): AsyncIterableIterator<Array<T>> {
   throwIfAborted(signal);
   const preload = source === "preload";
   const count = workers.length;
   const slots = new Array<SliceStreamSlot<T>>(count);
-  const sliceStarts: number[] = [];
-  const preloadIds: number[] = [];
+  const sliceStarts: Array<number> = [];
+  const preloadIds: Array<number> = [];
   const state: SliceState = {
     canSplit: preload ? undefined : true, workerOptions: coreOptions,
     spanMasks: preload ? { otherMask: 0, numMask: 0, boolMask: 0 } : undefined,
@@ -1040,17 +1051,16 @@ async function* readWorkerSlices<T>(
     wake(-1);
   };
   activeStreams.add(fail);
-  const abort = () => terminateWorker();
-  signal?.addEventListener("abort", abort, { once: true });
+  signal?.addEventListener("abort", terminateWorker, { once: true });
 
   let retry = -1;
   try {
     if (preload) {
       launchPreloadedSlices(workers, input as Blob, coreOptions, state, sliceStarts, preloadIds, register, cancelRange, wake);
-      while (state.canSplit === undefined && !failure && !slots[0]!.error) await wait(0);
-      if (failure) throw failure;
-      if (slots[0]!.error) throw slots[0]!.error;
-      if (!state.canSplit) retry = 0;
+      while (state.canSplit === undefined && !failure && !slots[0]!.error) {await wait(0);}
+      if (failure) {throw failure;}
+      if (slots[0]!.error) {throw slots[0]!.error;}
+      if (!state.canSplit) {retry = 0;}
     } else if (source === "single") {
       const { payload, transfer } = prepareWorkerPayload(input, signal);
       const id = allocateRequestId();
@@ -1081,7 +1091,7 @@ async function* readWorkerSlices<T>(
       const slot = slots[i]!;
       let checkWidth = preload && i > 0;
       for (;;) {
-        if (failure) throw failure;
+        if (failure) {throw failure;}
         const batch = takeSlotBatch(slot);
         if (batch) {
           throwIfAborted(signal);
@@ -1090,10 +1100,10 @@ async function* readWorkerSlices<T>(
             break;
           }
           checkWidth = false;
-          if (consume) consume(batch, state);
+          if (consume) {consume(batch, state);}
           else {
             const rows = materializeBatch(batch, state.buildRow, state.headers, state.spanMasks, target);
-            if (!target) yield rows;
+            if (!target) {yield rows;}
           }
           if (source !== "single" && performance.now() - turnStart >= STREAM_FRAME_BUDGET_MS) {
             await yieldMacrotask();
@@ -1103,7 +1113,7 @@ async function* readWorkerSlices<T>(
         } else if (slot.error) {
           throw slot.error;
         } else if (slot.unsafeOffset !== undefined) {
-          if (source === "single") throw new Error("Unsafe parallel slice boundary");
+          if (source === "single") {throw new Error("Unsafe parallel slice boundary");}
           retry = sliceStarts[i]! + (preload ? slot.unsafeOffset : 0);
           break;
         } else if (slot.done) {
@@ -1117,7 +1127,7 @@ async function* readWorkerSlices<T>(
   } finally {
     activeStreams.delete(fail);
     cancelRange(0);
-    signal?.removeEventListener("abort", abort);
+    signal?.removeEventListener("abort", terminateWorker);
     scheduleIdleTerminate();
   }
   if (retry >= 0) {
@@ -1132,7 +1142,7 @@ async function* readWorkerSlices<T>(
 
 async function* streamBatches<T>(
   input: ClientCSVInput, options?: ClientCSVOptions
-): AsyncIterableIterator<T[]> {
+): AsyncIterableIterator<Array<T>> {
   const signal = options?.signal;
   throwIfAborted(signal);
   const core = extractCoreOptions(options);
@@ -1146,7 +1156,7 @@ async function* streamBatches<T>(
       if (preloadCount > 0) {
         const workers = getParseWorkers(url, timeout, preloadCount);
         if (usingBundledWorkers(workers)) {
-          for await (const batch of readWorkerSlices<T>(workers, input as Blob, core, url, timeout, signal, "preload")) {
+          for await (const batch of readWorkerSlices<T>(workers, input, core, url, timeout, signal, "preload")) {
             emitted = true;
             yield batch;
           }
@@ -1155,7 +1165,7 @@ async function* streamBatches<T>(
       }
 
       const plan = await planParallelSlices(input, core, signal);
-      let batches: AsyncIterableIterator<T[]>;
+      let batches: AsyncIterableIterator<Array<T>>;
       if (plan && (isBlobInput(input) || input instanceof Uint8Array)) {
         batches = readWorkerSlices<T>(getParseWorkers(url, timeout, plan.slices.length), input, core, url, timeout, signal, plan);
       } else {
@@ -1167,7 +1177,7 @@ async function* streamBatches<T>(
       }
       return;
     } catch (error) {
-      if (options?.worker === true || emitted || !(error instanceof WorkerStartupError)) throw error;
+      if (options?.worker === true || emitted || !(error instanceof WorkerStartupError)) {throw error;}
     }
   }
   yield* fallbackBatches<T>(input, core, signal);
@@ -1175,7 +1185,7 @@ async function* streamBatches<T>(
 
 async function* fallbackBatches<T>(
   input: ClientCSVInput, core: CSVOptions, signal?: AbortSignal
-): AsyncIterableIterator<T[]> {
+): AsyncIterableIterator<Array<T>> {
   throwIfAborted(signal);
   if (typeof input !== "string" && estimateByteSize(input) < WASM_CROSSOVER_BYTES) {
     // A complete small byte input uses the core text decoder, including its BOM rules.
@@ -1197,7 +1207,7 @@ async function* fallbackBatches<T>(
           yield* fallbackBatches<T>(remaining, { ...core, skip: 0 }, signal);
           return;
         }
-        if (end === size) return;
+        if (end === size) {return;}
         end = Math.min(size, end * 2);
       }
       return;
@@ -1234,11 +1244,11 @@ async function* fallbackBatches<T>(
         const chunkOptions = offset === 0 ? firstOptions : options;
         if (hasContent(bytes)) {
           seenContent = true;
-          yield parseBytesJS(bytes, chunkOptions, DEFAULT_DESERIALIZE) as T[];
+          yield parseBytesJS(bytes, chunkOptions, DEFAULT_DESERIALIZE) as Array<T>;
         } else if (seenContent) {
           // The file is nonblank, so whitespace records in this ASCII chunk count.
           // The core chunk reader has no whole-file blank-input shortcut.
-          const rows: T[] = [];
+          const rows: Array<T> = [];
           const state = createStringStreamState(chunkOptions, row => rows.push(row as T));
           parseStringChunk(new TextDecoder().decode(bytes), chunkOptions, DEFAULT_DESERIALIZE, state);
           yield rows;
@@ -1261,7 +1271,7 @@ async function* fallbackBatches<T>(
   }
 }
 
-async function* iterateRows<T>(batches: AsyncIterableIterator<T[]>, signal?: AbortSignal): AsyncIterableIterator<T> {
+async function* iterateRows<T>(batches: AsyncIterableIterator<Array<T>>, signal?: AbortSignal): AsyncIterableIterator<T> {
   for await (const batch of batches) {
     for (const row of batch) {
       throwIfAborted(signal);
@@ -1271,7 +1281,7 @@ async function* iterateRows<T>(batches: AsyncIterableIterator<T[]>, signal?: Abo
 }
 
 async function consumeStreamWithCallback<T>(
-  batches: AsyncIterableIterator<T[]>, callback: (row: T, index: number) => void, signal?: AbortSignal, index = 0
+  batches: AsyncIterableIterator<Array<T>>, callback: (row: T, index: number) => void, signal?: AbortSignal, index = 0
 ): Promise<void> {
   for await (const batch of batches) {
     for (const row of batch) {
@@ -1281,11 +1291,12 @@ async function consumeStreamWithCallback<T>(
   }
 }
 
+/* oxlint-disable typescript/no-explicit-any -- preserve v1.0 public generic defaults */
 export function stream<T = Record<string, any>>(
   input: ClientCSVInput,
-  options: ClientCSVOptions & { header: true | readonly string[] }
+  options: ClientCSVOptions & { header: true | ReadonlyArray<string> }
 ): AsyncIterableIterator<T>;
-export function stream<T = any[]>(
+export function stream<T = Array<any>>(
   input: ClientCSVInput,
   options?: ClientCSVOptions & { header?: false }
 ): AsyncIterableIterator<T>;
@@ -1295,7 +1306,7 @@ export function stream<T = any>(
 ): Promise<void>;
 export function stream<T = Record<string, any>>(
   input: ClientCSVInput,
-  options: ClientCSVOptions & { header: true | readonly string[] },
+  options: ClientCSVOptions & { header: true | ReadonlyArray<string> },
   callback: (record: T, index: number) => void
 ): Promise<void>;
 export function stream<T = any>(
@@ -1307,7 +1318,8 @@ export function stream<T = any>(
   input: ClientCSVInput,
   options?: ClientCSVOptions
 ): AsyncIterableIterator<T>;
-export function stream<T = any>(
+/* oxlint-enable typescript/no-explicit-any */
+export function stream<T = unknown>(
   input: ClientCSVInput,
   optionsOrCallback?: ClientCSVOptions | ((record: T, index: number) => void),
   callback?: (record: T, index: number) => void
@@ -1354,7 +1366,7 @@ export function stream<T = any>(
             return;
           }
         } catch (error) {
-          if (options?.worker === true || !(error instanceof WorkerStartupError)) throw error;
+          if (options?.worker === true || !(error instanceof WorkerStartupError)) {throw error;}
           await consumeStreamWithCallback(fallbackBatches<T>(input, core, signal), onRow, signal);
           return;
         }

@@ -3,24 +3,25 @@ import { createWASMEncodeBytes } from "./wasm-encode-bytes";
 import { STATIC_ENCODE_MODULE, STATIC_WASM_ENCODE } from "./wasm-encode-module";
 import type { CSVEncodeInput, CSVOptions, CSVSerializeMap, ResolvedEncodeOptions } from "./types";
 
-export type CSVColumnarEncodeInput = Record<string, Float64Array | readonly unknown[]>;
+export type CSVColumnarEncodeInput = Record<string, Float64Array | ReadonlyArray<unknown>>;
 
 /**
  * Returns true for non-empty columnar objects (`{ col: Float64Array | unknown[] }`),
  * while rejecting `{}` and arbitrary plain objects so `new CSV({})` still throws.
  */
-export function isColumnarInput(data: unknown): data is CSVColumnarEncodeInput {
-  if (data === null || typeof data !== "object") return false;
-  if (Array.isArray(data) || ArrayBuffer.isView(data)) return false;
+export function isColumnarInput<T>(data: T): data is Extract<T, CSVColumnarEncodeInput> {
+  if (data === null || typeof data !== "object") {return false;}
+  if (Array.isArray(data) || ArrayBuffer.isView(data)) {return false;}
+  const record = data as Record<PropertyKey, unknown>;
   if (
-    typeof (data as Iterable<unknown>)[Symbol.iterator] === "function" ||
-    typeof (data as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
+    typeof record[Symbol.iterator] === "function" ||
+    typeof record[Symbol.asyncIterator] === "function"
   ) {
     return false;
   }
   const keys = Object.keys(data);
   return keys.length > 0 && keys.every(key => {
-    const column = (data as Record<string, unknown>)[key];
+    const column = record[key];
     return Array.isArray(column) || column instanceof Float64Array;
   });
 }
@@ -39,13 +40,13 @@ const MIN_PROFILE_ROWS = 17;
 // (Node/Chrome) accumulates large ConsString trees under `+=` that inflate RSS and GC;
 // flattening fixed-size batches via `Array.prototype.join` is both faster and leaner on V8.
 const USE_ROPE_CONCAT =
-  typeof (globalThis as Record<string, unknown>).Bun !== "undefined";
+  (globalThis as Record<string, unknown>).Bun !== undefined;
 
 // For a narrow range of decimal measurements, the cent value usually identifies
 // a reusable spelling. Compare the original number so collisions never round it.
 const DECIMAL_SLOTS = 8192;
 let decimalValues: Float64Array | undefined;
-let decimalTexts: (string | undefined)[] | undefined;
+let decimalTexts: Array<string | undefined> | undefined;
 
 function ensureDecimalCache(): void {
   if (decimalValues === undefined) {
@@ -55,7 +56,7 @@ function ensureDecimalCache(): void {
 }
 
 function formatDecimal(value: number): string | number {
-  if (value === (value | 0)) return value;
+  if (value === (value | 0)) {return value;}
   const slot = (value * 100 + 0.5) & (DECIMAL_SLOTS - 1);
   if (decimalValues![slot] !== value) {
     decimalValues![slot] = value;
@@ -71,7 +72,7 @@ function escapeCSVString(str: string): string {
 }
 
 export const DEFAULT_SERIALIZE: CSVSerializeMap = {
-  object(object: Record<string, unknown>): unknown[] {
+  object(object: Record<string, unknown>): Array<unknown> {
     const keys = Object.keys(object);
     const serialized = new Array<unknown>(keys.length);
     for (let i = 0; i < keys.length; i++) {
@@ -79,7 +80,7 @@ export const DEFAULT_SERIALIZE: CSVSerializeMap = {
     }
     return serialized;
   },
-  array(array: readonly unknown[]): unknown[] {
+  array(array: ReadonlyArray<unknown>): Array<unknown> {
     const serialized = new Array<unknown>(array.length);
     for (let i = 0; i < array.length; i++) {
       serialized[i] = serializeAuto(this, array[i]);
@@ -93,32 +94,35 @@ export const DEFAULT_SERIALIZE: CSVSerializeMap = {
     return "";
   },
   primitive(value: unknown): unknown {
-    return value == null ? "" : value;
+    return value === null || value === undefined ? "" : value;
   },
 };
 
-function serializeAuto(map: CSVSerializeMap, val: unknown): unknown {
-  if (val == null) return "";
-  if (typeof val === "string") return escapeCSVString(val);
-  if (typeof val === "number" || typeof val === "boolean") return val;
-  if (Array.isArray(val)) return map.array(val);
-  if (typeof val === "object") return map.object(val as Record<string, unknown>);
+function serializeAuto(
+  map: CSVSerializeMap,
+  val: unknown
+): string | number | boolean | Array<unknown> {
+  if (val === null || val === undefined) {return "";}
+  if (typeof val === "string") {return escapeCSVString(val);}
+  if (typeof val === "number" || typeof val === "boolean") {return val;}
+  if (Array.isArray(val)) {return map.array(val);}
+  if (typeof val === "object") {return map.object(val as Record<string, unknown>);}
   return String(val);
 }
 
 function encodeCellDefault(val: unknown): string {
-  if (val == null) return "";
-  if (typeof val === "string") return escapeCSVString(val);
-  if (typeof val === "number" || typeof val === "boolean") return String(val);
+  if (val === null || val === undefined) {return "";}
+  if (typeof val === "string") {return escapeCSVString(val);}
+  if (typeof val === "number" || typeof val === "boolean") {return String(val);}
   return escapeCSVString(String(val));
 }
 
 function resolveHeaderLine(
   header: ResolvedEncodeOptions["header"],
-  keys: readonly string[] | null,
+  keys: ReadonlyArray<string> | null,
   delim: string
 ): string | null {
-  if (!header) return null;
+  if (!header) {return null;}
   const explicit = Array.isArray(header);
   const fields = explicit ? header : keys;
   return fields && (fields.length > 0 || explicit) ? encodeHeaderRow(fields, delim) : null;
@@ -127,9 +131,9 @@ function resolveHeaderLine(
 type CompiledEncodeFn = (value: unknown) => unknown;
 
 function compileEncodeCasts(
-  cast: readonly unknown[],
+  cast: ReadonlyArray<unknown>,
   serialize: CSVSerializeMap
-): CompiledEncodeFn[] {
+): Array<CompiledEncodeFn> {
   const compiled = new Array<CompiledEncodeFn>(cast.length);
   for (let i = 0; i < cast.length; i++) {
     const entry = cast[i];
@@ -141,7 +145,7 @@ function compileEncodeCasts(
       if (typeof fn !== "function") {
         throw new Error(`Unknown encode cast type: ${entry}`);
       }
-      compiled[i] = fn.bind(serialize);
+      compiled[i] = (fn as CompiledEncodeFn).bind(serialize);
     } else {
       compiled[i] = (val: unknown) => encodeCellDefault(val);
     }
@@ -150,7 +154,7 @@ function compileEncodeCasts(
 }
 
 type CompiledObjectTreeFn = (
-  data: readonly Record<string, unknown>[],
+  data: ReadonlyArray<Record<string, unknown>>,
   start: number,
   end: number,
   hdr: string,
@@ -160,7 +164,7 @@ type CompiledObjectTreeFn = (
 ) => string;
 
 type CompiledObjectStreamFn = (
-  data: readonly Record<string, unknown>[],
+  data: ReadonlyArray<Record<string, unknown>>,
   cb: (line: string, index: number) => void,
   startIdx: number,
   fmt: typeof formatDecimal,
@@ -168,19 +172,19 @@ type CompiledObjectStreamFn = (
 ) => void;
 
 type CompiledArrayTreeFn = (
-  data: readonly (readonly unknown[])[],
+  data: ReadonlyArray<ReadonlyArray<unknown>>,
   start: number,
   end: number,
   hdr: string,
   hasHdr: boolean,
   fmt: typeof formatDecimal,
   esc: (s: string) => string,
-  fallbackRow: (row: readonly unknown[], delim: string) => string,
+  fallbackRow: (row: ReadonlyArray<unknown>, delim: string) => string,
   delim: string
 ) => string;
 
 type CompiledColumnarTreeFn = (
-  cols: readonly (Float64Array | readonly unknown[])[],
+  cols: ReadonlyArray<Float64Array | ReadonlyArray<unknown>>,
   start: number,
   end: number,
   hdr: string,
@@ -200,44 +204,44 @@ function propAccessExpr(key: string): string {
     return `o.${key}`;
   }
   const kLit = JSON.stringify(key)
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
+    .replaceAll('\u2028', String.raw`\u2028`)
+    .replaceAll('\u2029', String.raw`\u2029`);
   return `o[${kLit}]`;
 }
 
 // Refine the existing type sample without reading user-provided rows a second time.
 // Typed numeric columns can omit the per-cell type guard in the generated code.
-function profileTag(tag: string, samples: unknown[], typed = false): string {
+function profileTag(tag: string, samples: Array<unknown>, typed = false): string {
   if (tag === "s") {
-    for (const text of samples as string[]) {
-      if (text.indexOf('"') !== -1) return "q";
+    for (const text of samples as Array<string>) {
+      if (text.indexOf('"') !== -1) {return "q";}
     }
     return "s";
   }
-  if (tag !== "n") return typed ? "f" : tag;
+  if (tag !== "n") {return typed ? "f" : tag;}
   let minCents = Infinity;
   let maxCents = -Infinity;
   let hasFraction = false;
-  for (const value of samples as number[]) {
+  for (const value of samples as Array<number>) {
     const cents = Math.round(value * 100);
-    if (cents / 100 !== value) return typed ? "f" : "p";
+    if (cents / 100 !== value) {return typed ? "f" : "p";}
     minCents = Math.min(minCents, cents);
     maxCents = Math.max(maxCents, cents);
     hasFraction ||= !Number.isInteger(value);
   }
   // Uppercase tags can trust the numeric type of a full Float64Array.
-  if (hasFraction && maxCents - minCents < DECIMAL_SLOTS) return typed ? "D" : "d";
-  if (minCents === 0 && maxCents === 100) return typed ? "I" : "i";
+  if (hasFraction && maxCents - minCents < DECIMAL_SLOTS) {return typed ? "D" : "d";}
+  if (minCents === 0 && maxCents === 100) {return typed ? "I" : "i";}
   return typed ? "f" : "n";
 }
 
 /** Infer a schema from bounded samples without invoking object property getters. */
 function inferSchemaTags(
-  data: readonly unknown[],
+  data: ReadonlyArray<unknown>,
   rowCount: number,
   width: number,
   layout: "object" | "array" | "columnar",
-  keys?: readonly string[]
+  keys?: ReadonlyArray<string>
 ): string {
   // A possible header in the first array row must not mask numeric columns.
   const firstRow = layout === "array" && rowCount >= MIN_PROFILE_ROWS ? 1 : 0;
@@ -248,10 +252,10 @@ function inferSchemaTags(
   let tags = "";
   for (let c = 0; c < width; c++) {
     const key = keys?.[c];
-    let vector: readonly unknown[] | Float64Array | undefined;
+    let vector: ReadonlyArray<unknown> | Float64Array | undefined;
     let typed = false;
     if (layout === "columnar") {
-      vector = data[c] as readonly unknown[] | Float64Array;
+      vector = data[c] as ReadonlyArray<unknown> | Float64Array;
       typed = vector instanceof Float64Array && vector.length >= rowCount;
       if (typed && (samples === null || !ArrayBuffer.isView(vector))) {
         // A proxy around a typed array can intercept element reads during sampling.
@@ -283,14 +287,14 @@ function inferSchemaTags(
       } else if (vector !== undefined) {
         value = vector[row];
       } else {
-        const cells = data[row] as readonly unknown[];
+        const cells = data[row] as ReadonlyArray<unknown>;
         if (cells.length !== width) {
           tag = "x";
           break;
         }
         value = cells[c];
       }
-      if (samples !== null) samples[s] = value;
+      if (samples !== null) {samples[s] = value;}
       const type = typeof value;
       const current = type === "string" ? "s" : type === "number" ? "n" : type === "boolean" ? "b" : "x";
       if (tag && tag !== current) {
@@ -309,20 +313,15 @@ function buildSpecializedRowParts(
   tags: string,
   delim: string,
   getVarExpr: (i: number) => string
-): {
-  varsDecl: string;
-  guardExpr: string | null;
-  fastRow: string;
-  slowRow: string;
-} {
+) {
   const dLit = escapeTemplateText(delim);
   const vars = new Array<string>(count);
-  const guards: string[] = [];
+  const guards: Array<string> = [];
   const fastExprs = new Array<string>(count);
   const slowExprs = new Array<string>(count);
   let strColCount = 0;
   for (let i = 0; i < count; i++) {
-    if (tags[i] === "s") strColCount++;
+    if (tags[i] === "s") {strColCount++;}
   }
   const inlineStrQuote = strColCount <= 4;
 
@@ -338,7 +337,7 @@ function buildSpecializedRowParts(
       `${v} == null ? '' : '"' + esc(String(${v})) + '"')`;
 
     if (tag === "i" || tag === "I") {
-      if (tag === "i") guards.push(`typeof ${v} === 'number'`);
+      if (tag === "i") {guards.push(`typeof ${v} === 'number'`);}
       const suffix = i + 1 < count && delim.length === 1 ? delim : "";
       if (suffix) {
         separator = "";
@@ -347,7 +346,7 @@ function buildSpecializedRowParts(
         fastExprs[i] = `\${${v}}`;
       }
     } else if (tag === "d" || tag === "D") {
-      if (tag === "d") guards.push(`typeof ${v} === 'number'`);
+      if (tag === "d") {guards.push(`typeof ${v} === 'number'`);}
       fastExprs[i] = `\${fmt(${v})}`;
     } else if (tag === "f") {
       fastExprs[i] = `\${${v}}`;
@@ -390,14 +389,14 @@ function rowExpression(
   prefix = "",
   trustTypedColumns = false
 ): string {
-  if (guardExpr) return `(${guardExpr}) ? \`${prefix}${fastRow}\` : \`${prefix}${slowRow}\``;
+  if (guardExpr) {return `(${guardExpr}) ? \`${prefix}${fastRow}\` : \`${prefix}${slowRow}\``;}
   return `\`${prefix}${trustTypedColumns ? fastRow : slowRow}\``;
 }
 
 function cacheSet<V>(cache: Map<string, V>, key: string, value: V): void {
   if (cache.size >= JIT_CACHE_MAX) {
     const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
+    if (oldest !== undefined) {cache.delete(oldest);}
   }
   cache.set(key, value);
 }
@@ -412,7 +411,7 @@ function buildTreeBody(
     `if (!hasHdr) { ${writeRow("out", false)} r++; }` +
     `while (r < end) { var stop = r + ${TREE_BATCH_SIZE}; if (stop > end) stop = end; var chunk = "";` +
     `for (; r < stop; r++) { ${writeRow("chunk", true)} } out += chunk; } return out;`;
-  if (USE_ROPE_CONCAT) return setup + ropeLoop;
+  if (USE_ROPE_CONCAT) {return setup + ropeLoop;}
 
   // Joining each block flattens its rows. Appending those blocks avoids a
   // second copy of the complete result and keeps V8's rope shallow.
@@ -447,19 +446,19 @@ function compileRangeTree(
     (target, append) => {
       const op = append ? "+=" : "=";
       const write = `var ${parts.varsDecl}; ${target} ${op} ${append ? rowWithNewline : row};`;
-      if (columnar) return write;
-      if (!arrays) return `var o = data[r]; ${write}`;
+      if (columnar) {return write;}
+      if (!arrays) {return `var o = data[r]; ${write}`;}
       const fallback = append ? `${JSON.stringify(nl)} + fb(o, delim)` : "fb(o, delim)";
       return `var o = data[r]; if (o.length === ${width}) { ${write} } else { ${target} ${op} ${fallback}; }`;
     },
     init
   );
   const parameters = [columnar ? "cols" : "data", "start", "end", "hdr", "hasHdr", "fmt", "esc"];
-  if (arrays) parameters.push("fb", "delim");
+  if (arrays) {parameters.push("fb", "delim");}
   return new Function(...parameters, body);
 }
 
-type RangeTree<Data, Extra extends unknown[]> = (
+type RangeTree<Data, Extra extends Array<unknown>> = (
   data: Data,
   start: number,
   end: number,
@@ -473,9 +472,9 @@ const DEC_PROBE_ROWS = 16;
 const decProbePages = new Set<number>();
 
 function checkDecimalProbeVal(val: unknown): boolean {
-  if (typeof val !== "number") return true;
+  if (typeof val !== "number") {return true;}
   const cents = Math.round(val * 100);
-  if (cents / 100 !== val) return false;
+  if (cents / 100 !== val) {return false;}
   decProbePages.add(Math.floor(cents / DECIMAL_SLOTS));
   return true;
 }
@@ -492,7 +491,7 @@ function encodeProbePrefix<Data>(
   end: number,
   header: string,
   hasHeader: boolean
-): { text: string; narrow: boolean } {
+) {
   decProbePages.clear();
   let narrow = true;
   let out = header;
@@ -509,18 +508,18 @@ function encodeProbePrefix<Data>(
         if ((tag === "d" || tag === "D") && !checkDecimalProbeVal(val)) {
           narrow = false;
         }
-        if (c > 0) rowStr += delim;
+        if (c > 0) {rowStr += delim;}
         rowStr += encodeCellDefault(val);
       }
       line = rowStr;
     }
-    if (r === start && !hasHeader) out = line;
-    else out += nl + line;
+    if (r === start && !hasHeader) {out = line;}
+    else {out += nl + line;}
   }
   return { text: out, narrow };
 }
 
-function confirmDecimalRange<Data, Extra extends unknown[]>(
+function confirmDecimalRange<Data, Extra extends Array<unknown>>(
   compiled: RangeTree<Data, Extra>,
   tags: string,
   delim: string,
@@ -532,12 +531,12 @@ function confirmDecimalRange<Data, Extra extends unknown[]>(
   captureColumns?: (data: Data) => Data
 ): RangeTree<Data, Extra> {
   const count = tags.match(/[dD]/g)?.length ?? 0;
-  if (count === 0) return compiled;
+  if (count === 0) {return compiled;}
   const nativeTags = tags.replaceAll("d", "n").replaceAll("D", "f");
   let native: RangeTree<Data, Extra> | null = null;
   return (data, start, end, header, hasHeader, format, ...extra) => {
     ensureDecimalCache();
-    if (end - start <= 256) return compiled(data, start, end, header, hasHeader, format, ...extra);
+    if (end - start <= 256) {return compiled(data, start, end, header, hasHeader, format, ...extra);}
     // Encode the prefix without passing a probe closure into `compiled`, keeping
     // `compiled`'s `fmt` parameter 100% monomorphic (`formatDecimal`) for JSC FTL inlining.
     const input = captureColumns ? captureColumns(data) : data;
@@ -559,14 +558,14 @@ const STRING_WORD_SLOTS = 256;
 
 function withPackedNumbers(
   fallback: CompiledObjectTreeFn,
-  keys: readonly string[],
+  keys: ReadonlyArray<string>,
   tags: string,
   delim: string,
   nl: string
 ): CompiledObjectTreeFn {
   if (!tags.includes("d") || /[^dpnis]/.test(tags) ||
       tags.replaceAll("s", "").length < keys.length / 2 ||
-      delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) return fallback;
+      delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) {return fallback;}
 
   const reads = keys.map((key, i) => `const v${i} = ${propAccessExpr(key)};`).join("\n");
   const cells = keys.map((_, i) => {
@@ -612,35 +611,60 @@ function withPackedNumbers(
   const compilePacked = () => {
     const slotCount = NUMBER_WORD_SLOTS + STRING_WORD_SLOTS;
     const lengths = new Uint8Array(slotCount);
-    const numbers = new Float64Array(NUMBER_WORD_SLOTS).fill(NaN);
+    const numbers = new Float64Array(NUMBER_WORD_SLOTS).fill(Number.NaN);
     const strings = new Array<string | undefined>(STRING_WORD_SLOTS);
     const low = new Uint32Array(slotCount);
     const mid = new Uint32Array(slotCount);
     const high = new Uint32Array(slotCount);
     function fill(slot: number, value: number | string): boolean {
       const text = encodeCellDefault(value) + delim;
-      if (text.length > 12) return false;
+      if (text.length > 12) {return false;}
       let a = 0, b = 0, c = 0;
       for (let i = 0; i < text.length; i++) {
         const code = text.charCodeAt(i);
-        if (code > 127) return false;
-        if (i < 4) a |= code << (8 * i);
-        else if (i < 8) b |= code << (8 * (i - 4));
-        else c |= code << (8 * (i - 8));
+        if (code > 127) {return false;}
+        if (i < 4) {a |= code << (8 * i);}
+        else if (i < 8) {b |= code << (8 * (i - 4));}
+        else {c |= code << (8 * (i - 8));}
       }
       low[slot] = a;
       mid[slot] = b;
       high[slot] = c;
       lengths[slot] = text.length;
-      if (typeof value === "string") strings[slot - NUMBER_WORD_SLOTS] = value;
-      else numbers[slot] = value;
+      if (typeof value === "string") {strings[slot - NUMBER_WORD_SLOTS] = value;}
+      else {numbers[slot] = value;}
       return true;
     }
 
     try {
-      return new Function(
+      const factory = new Function(
         "low", "mid", "high", "lengths", "strings", "numbers", "fill", "decoder", "row", "delim", "fallback", body
-      )(low, mid, high, lengths, strings, numbers, fill, new TextDecoder(), encodeArrayRowDefault, delim, fallback) as CompiledObjectTreeFn;
+      ) as (
+        low: Uint32Array,
+        mid: Uint32Array,
+        high: Uint32Array,
+        lengths: Uint8Array,
+        strings: Array<string | undefined>,
+        numbers: Float64Array,
+        fillFn: typeof fill,
+        decoder: TextDecoder,
+        row: typeof encodeArrayRowDefault,
+        d: string,
+        fb: CompiledObjectTreeFn
+      ) => CompiledObjectTreeFn;
+      return factory(
+        low,
+        mid,
+        high,
+        lengths,
+        strings,
+        numbers,
+        fill,
+        new TextDecoder(),
+        encodeArrayRowDefault,
+        delim,
+        fallback
+      );
     } catch {
       return fallback;
     }
@@ -673,12 +697,12 @@ function createTextPageEncoder() {
     src: number, dst: number, meta: number, rows: number, width: number, delimiter: number, crlf: number
   ) => number;
   return (raw: string, sizes: Int32Array, rows: number, width: number, delim: string, nl: string, prefix: boolean) => {
-    if (raw.length > INPUT_LIMIT - 16 || raw.includes('"')) return null;
+    if (raw.length > INPUT_LIMIT - 16 || raw.includes('"')) {return null;}
     // A truncated UTF-8 write ends within three bytes of the limit, beyond raw.length.
     const written = nodeOutput && !USE_ROPE_CONCAT
       ? nodeOutput.write(raw, 0, INPUT_LIMIT, "utf8")
       : pageEncoder.encodeInto(raw, input).written;
-    if (written !== raw.length) return null;
+    if (written !== raw.length) {return null;}
     // Only primitive strings and local typed arrays are touched while WASM owns the page.
     metadata.set(sizes);
     const end = encode(0, OUTPUT_START, META_START, rows, width, delim.charCodeAt(0), +(nl === "\r\n"));
@@ -695,9 +719,9 @@ function renderTextPage(
 ): string {
   let out = "", offset = 0, cell = 0;
   for (let r = 0; r < rows; r++) {
-    if (r || prefix) out += nl;
+    if (r || prefix) {out += nl;}
     for (let c = 0; c < width; c++) {
-      if (c) out += delim;
+      if (c) {out += delim;}
       const flags = sizes[cell++]!;
       if (flags >= 32) {
         out += String(flags - 32);
@@ -713,20 +737,20 @@ function renderTextPage(
 }
 
 function withInterpretedTextPages(
-  fallback: SessionWriter<readonly Record<string, unknown>[]>,
-  keys: readonly string[],
+  fallback: SessionWriter<ReadonlyArray<Record<string, unknown>>>,
+  keys: ReadonlyArray<string>,
   tags: string,
   delim: string,
   nl: string
-): SessionWriter<readonly Record<string, unknown>[]> {
+): SessionWriter<ReadonlyArray<Record<string, unknown>>> {
   if (keys.length < 4 || tags.split("s").length - 1 < keys.length / 2 ||
-      delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) return fallback;
+      delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) {return fallback;}
   const kLen = keys.length;
   const pageRows = Math.min(PAGE_ROWS, Math.floor(8192 / kLen));
   const intCols = new Uint8Array(kLen);
   for (let i = 0; i < kLen; i++) {
     const t = tags[i];
-    if (t === "n" || t === "p" || t === "i") intCols[i] = 1;
+    if (t === "n" || t === "p" || t === "i") {intCols[i] = 1;}
   }
   return (data, start, end, hdr, hasHdr, fmt, esc, arrFallback, d) => {
     if (end - start >= 1024 && encodeTextPage !== null) {
@@ -739,7 +763,7 @@ function withInterpretedTextPages(
       }
       if (encodeTextPage) {
         const sizes = new Int32Array(pageRows * kLen);
-        const parts: string[] = [];
+        const parts: Array<string> = [];
         let out = hdr;
         for (let r = start; r < end;) {
           const first = r;
@@ -751,15 +775,16 @@ function withInterpretedTextPages(
             const o = data[r]!;
             for (let c = 0; c < kLen; c++) {
               const v = o[keys[c]!];
-              if (intCols[c] && typeof v === "number" && (v >>> 0) === v && v <= 2147483615) {
+              if (intCols[c] && typeof v === "number" && (v >>> 0) === v && v <= 2_147_483_615) {
                 sizes[t + c] = v + 32;
               } else if (typeof v === "string") {
                 parts[n++] = v;
                 sizes[t + c] = ~v.length;
               } else {
-                const s = v == null ? "" : String(v);
+                const isNullish = v === null || v === undefined;
+                const s = isNullish ? "" : String(v);
                 parts[n++] = s;
-                sizes[t + c] = v != null && typeof v !== "number" && typeof v !== "boolean" ? ~s.length : s.length;
+                sizes[t + c] = !isNullish && typeof v !== "number" && typeof v !== "boolean" ? ~s.length : s.length;
               }
             }
             t += kLen;
@@ -782,13 +807,13 @@ function withInterpretedTextPages(
 
 function withTextPages(
   fallback: CompiledObjectTreeFn,
-  keys: readonly string[],
+  keys: ReadonlyArray<string>,
   tags: string,
   delim: string,
   nl: string
 ): CompiledObjectTreeFn {
   if (keys.length < 4 || tags.split("s").length - 1 < keys.length / 2 ||
-      delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) return fallback;
+      delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) {return fallback;}
   const reads = keys.map((key, i) => `const v${i} = ${propAccessExpr(key)};`).join("\n");
   const cells = keys.map((_, i) => {
     const v = `v${i}`;
@@ -843,29 +868,36 @@ function withTextPages(
     if (end - start >= 1024 && encodeTextPage !== null) {
       try {
         encodeTextPage ??= createTextPageEncoder();
-        packed ??= new Function("page", "render", "delim", "nl", "fallback", body)(
-          encodeTextPage, renderTextPage, delim, nl, fallback
-        ) as CompiledObjectTreeFn;
+        if (!packed && encodeTextPage) {
+          const factory = new Function("page", "render", "delim", "nl", "fallback", body) as (
+            page: NonNullable<typeof encodeTextPage>,
+            render: typeof renderTextPage,
+            d: string,
+            n: string,
+            fb: CompiledObjectTreeFn
+          ) => CompiledObjectTreeFn;
+          packed = factory(encodeTextPage, renderTextPage, delim, nl, fallback);
+        }
       } catch {
         encodeTextPage = null;
       }
-      if (packed) return packed(data, start, end, hdr, hasHdr, fmt, esc);
+      if (packed) {return packed(data, start, end, hdr, hasHdr, fmt, esc);}
     }
     return fallback(data, start, end, hdr, hasHdr, fmt, esc);
   };
 }
 
 function getObjectTreeEncoder(
-  keys: readonly string[],
+  keys: ReadonlyArray<string>,
   tags: string,
   delim: string,
   nl: string,
   large: boolean
 ): CompiledObjectTreeFn | null {
-  if (jitDisabled) return null;
+  if (jitDisabled) {return null;}
   const cacheKey = `${large ? 1 : 0}${JSON.stringify(keys)}\0${tags}\0${delim.length}:${delim}${nl}`;
   const cached = objectTreeCache.get(cacheKey);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {return cached;}
 
   // The packed-word cache hashes at cent precision. Native formatting avoids
   // cache fills for high-precision measurements, and bounded blocks keep the
@@ -909,14 +941,14 @@ function getObjectTreeEncoder(
 }
 
 function getObjectStreamEncoder(
-  keys: readonly string[],
+  keys: ReadonlyArray<string>,
   tags: string,
   delim: string
 ): CompiledObjectStreamFn | null {
-  if (jitDisabled) return null;
+  if (jitDisabled) {return null;}
   const cacheKey = `${JSON.stringify(keys)}\0${tags}\0${delim}`;
   const cached = objectStreamCache.get(cacheKey);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {return cached;}
 
   try {
     const parts = buildSpecializedRowParts(
@@ -930,7 +962,7 @@ function getObjectStreamEncoder(
       `for (var r = 0; r < len; r++) {` +
       `var o = data[r]; var ${parts.varsDecl}; cb(${rowExpression(parts)}, idx++);` +
       `}`;
-    if (/[dD]/.test(tags)) ensureDecimalCache();
+    if (/[dD]/.test(tags)) {ensureDecimalCache();}
     const fn = new Function("data", "cb", "idx", "fmt", "esc", body) as CompiledObjectStreamFn;
     cacheSet(objectStreamCache, cacheKey, fn);
     return fn;
@@ -946,10 +978,10 @@ function getArrayTreeEncoder(
   delim: string,
   nl: string
 ): CompiledArrayTreeFn | null {
-  if (jitDisabled) return null;
+  if (jitDisabled) {return null;}
   const cacheKey = `${cols}\0${tags}\0${delim.length}:${delim}${nl}`;
   const cached = arrayTreeCache.get(cacheKey);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {return cached;}
 
   try {
     const fn = compileRangeTree(
@@ -978,9 +1010,9 @@ function getArrayTreeEncoder(
   }
 }
 
-function encodeArrayRowDefault(row: readonly unknown[], delim: string): string {
+function encodeArrayRowDefault(row: ReadonlyArray<unknown>, delim: string): string {
   const rLen = row.length;
-  if (rLen === 0) return "";
+  if (rLen === 0) {return "";}
   let line = encodeCellDefault(row[0]);
   for (let c = 1; c < rLen; c++) {
     line += delim + encodeCellDefault(row[c]);
@@ -989,13 +1021,13 @@ function encodeArrayRowDefault(row: readonly unknown[], delim: string): string {
 }
 
 function encodeArrayRowCasts(
-  row: readonly unknown[],
+  row: ReadonlyArray<unknown>,
   delim: string,
-  compiledCasts: readonly CompiledEncodeFn[],
+  compiledCasts: ReadonlyArray<CompiledEncodeFn>,
   castLen: number
 ): string {
   const rLen = row.length;
-  if (rLen === 0) return "";
+  if (rLen === 0) {return "";}
   const firstVal = 0 < castLen ? compiledCasts[0]!(row[0]) : encodeCellDefault(row[0]);
   let line = String(firstVal ?? "");
   for (let c = 1; c < rLen; c++) {
@@ -1007,7 +1039,7 @@ function encodeArrayRowCasts(
 
 function encodeObjectRowDefault(
   obj: Record<string, unknown>,
-  keys: readonly string[],
+  keys: ReadonlyArray<string>,
   kLen: number,
   delim: string
 ): string {
@@ -1019,7 +1051,7 @@ function encodeObjectRowDefault(
 }
 
 function encodeFlatObjectRows(
-  rows: readonly Record<string, unknown>[], keys: readonly string[], start: number, end: number,
+  rows: ReadonlyArray<Record<string, unknown>>, keys: ReadonlyArray<string>, start: number, end: number,
   header: string, hasHeader: boolean, delim: string, nl: string
 ): string {
   // Flatten a bounded number of cells at a time. Joining only at the end
@@ -1037,7 +1069,12 @@ function encodeFlatObjectRows(
       const obj = rows[row]!;
       for (const key of keys) {
         const value = obj[key];
-        if (typeof value === "number" || typeof value === "boolean" || value == null) {
+        if (
+          typeof value === "number" ||
+          typeof value === "boolean" ||
+          value === null ||
+          value === undefined
+        ) {
           parts[pos++] = value ?? "";
           parts[pos++] = delim;
         } else {
@@ -1057,10 +1094,10 @@ function encodeFlatObjectRows(
 
 function encodeObjectRowCasts(
   obj: Record<string, unknown>,
-  keys: readonly string[],
+  keys: ReadonlyArray<string>,
   kLen: number,
   delim: string,
-  compiledCasts: readonly CompiledEncodeFn[],
+  compiledCasts: ReadonlyArray<CompiledEncodeFn>,
   castLen: number
 ): string {
   const firstVal =
@@ -1085,11 +1122,11 @@ function joinRows(
   let r = start;
   let out = hdr;
   if (USE_ROPE_CONCAT || end - start <= V8_FLATTEN_ROW_THRESHOLD) {
-    if (!hasHeader) out = encodeRow(r++);
+    if (!hasHeader) {out = encodeRow(r++);}
     while (r < end) {
       const stop = Math.min(r + TREE_BATCH_SIZE, end);
       let chunk = "";
-      for (; r < stop; r++) chunk += nl + encodeRow(r);
+      for (; r < stop; r++) {chunk += nl + encodeRow(r);}
       out += chunk;
     }
     return out;
@@ -1099,7 +1136,7 @@ function joinRows(
   while (r < end) {
     const n = Math.min(TREE_BATCH_SIZE, end - r);
     const prefix = r === start && !hasHeader ? "" : nl;
-    for (let i = 0; i < n; i++, r++) buf[i] = encodeRow(r);
+    for (let i = 0; i < n; i++, r++) {buf[i] = encodeRow(r);}
     buf.length = n;
     out += prefix + buf.join(nl);
   }
@@ -1109,7 +1146,7 @@ function joinRows(
 export interface EncodeRangeSession {
   readonly totalRows: number;
   readonly lineDelimiter: string;
-  readonly objectKeys: readonly string[] | null;
+  readonly objectKeys: ReadonlyArray<string> | null;
   encodeRange(start: number, end: number, includeHeader: boolean): string;
 }
 
@@ -1123,7 +1160,7 @@ type SessionWriter<Data> = RangeTree<Data, [
 function createRangeSession<Data>(
   totalRows: number,
   lineDelimiter: string,
-  objectKeys: readonly string[] | null,
+  objectKeys: ReadonlyArray<string> | null,
   header: string | null,
   data: Data,
   delim: string,
@@ -1134,7 +1171,7 @@ function createRangeSession<Data>(
     lineDelimiter,
     objectKeys,
     encodeRange(start, end, includeHeader) {
-      if (start >= end) return "";
+      if (start >= end) {return "";}
       const useHeader = includeHeader && header !== null;
       return write(
         data, start, end, useHeader ? header : "", useHeader,
@@ -1144,12 +1181,12 @@ function createRangeSession<Data>(
   };
 }
 
-function emptyRangeSession(lineDelimiter: string, objectKeys: readonly string[] | null): EncodeRangeSession {
+function emptyRangeSession(lineDelimiter: string, objectKeys: ReadonlyArray<string> | null): EncodeRangeSession {
   return { totalRows: 0, lineDelimiter, objectKeys, encodeRange: () => "" };
 }
 
 function encodeBlankRows(count: number, hdr: string, useHeader: boolean, nl: string): string {
-  if (useHeader) return hdr + nl.repeat(count);
+  if (useHeader) {return hdr + nl.repeat(count);}
   return count <= 1 ? "" : nl.repeat(count - 1);
 }
 
@@ -1158,10 +1195,10 @@ function encodeBlankRows(count: number, hdr: string, useHeader: boolean, nl: str
  * worker encoding without slicing the input array or re-sampling the schema per chunk.
  */
 export function createEncodeSession(
-  data: readonly unknown[],
+  data: ReadonlyArray<unknown>,
   options: ResolvedEncodeOptions,
   serialize: CSVSerializeMap = DEFAULT_SERIALIZE,
-  explicitObjectKeys?: readonly string[] | null,
+  explicitObjectKeys?: ReadonlyArray<string> | null,
   arrayRows?: boolean
 ): EncodeRangeSession {
   const len = data.length;
@@ -1173,7 +1210,7 @@ export function createEncodeSession(
   }
 
   const headerOpt = options.header;
-  const sample = data[0];
+  const sample: unknown = data[0];
   const isArrayMode = arrayRows ?? Array.isArray(sample);
   const compiledCasts = Array.isArray(options.cast)
     ? compileEncodeCasts(options.cast, serialize)
@@ -1184,7 +1221,7 @@ export function createEncodeSession(
   const header = resolveHeaderLine(headerOpt, objectKeys, delim);
 
   if (isArrayMode) {
-    const arrData = data as readonly (readonly unknown[])[];
+    const arrData = data as ReadonlyArray<ReadonlyArray<unknown>>;
     const cols = arrData[0]!.length;
     const arrayTreeFn =
       compiledCasts === null && cols > 0 && cols <= JIT_MAX_KEYS
@@ -1206,7 +1243,7 @@ export function createEncodeSession(
   }
 
   if (objectKeys !== null) {
-    const objData = data as readonly Record<string, unknown>[];
+    const objData = data as ReadonlyArray<Record<string, unknown>>;
     const keys = objectKeys;
     const kLen = keys.length;
     const schemaTags =
@@ -1219,7 +1256,7 @@ export function createEncodeSession(
         : null;
 
     const fallbackWrite: SessionWriter<typeof objData> = (rows, start, end, hdr, useHdr) => {
-      if (kLen === 0) return encodeBlankRows(end - start, hdr, useHdr, nl);
+      if (kLen === 0) {return encodeBlankRows(end - start, hdr, useHdr, nl);}
       if (compiledCasts === null) {
         if (USE_ROPE_CONCAT && kLen > JIT_MAX_KEYS) {
           return encodeFlatObjectRows(rows, keys, start, end, hdr, useHdr, delim, nl);
@@ -1258,10 +1295,10 @@ function getColumnarTreeEncoder(
   delim: string,
   nl: string
 ): CompiledColumnarTreeFn | null {
-  if (jitDisabled) return null;
+  if (jitDisabled) {return null;}
   const cacheKey = `${colsCount}\0${tags}\0${delim.length}:${delim}${nl}`;
   const cached = columnarTreeCache.get(cacheKey);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {return cached;}
 
   try {
     const fn = compileRangeTree(
@@ -1283,8 +1320,8 @@ function getColumnarTreeEncoder(
       (native) => getColumnarTreeEncoder(colsCount, native, delim, nl),
       (columns) => {
         // Both parts of one range must observe the same column references.
-        const captured = new Array<Float64Array | readonly unknown[]>(colsCount);
-        for (let i = 0; i < colsCount; i++) captured[i] = columns[i]!;
+        const captured = new Array<Float64Array | ReadonlyArray<unknown>>(colsCount);
+        for (let i = 0; i < colsCount; i++) {captured[i] = columns[i]!;}
         return captured;
       }
     );
@@ -1297,7 +1334,7 @@ function getColumnarTreeEncoder(
 }
 
 function encodeColumnarRowDefault(
-  cols: readonly (Float64Array | readonly unknown[])[],
+  cols: ReadonlyArray<Float64Array | ReadonlyArray<unknown>>,
   cLen: number,
   rowIdx: number,
   delim: string
@@ -1310,11 +1347,11 @@ function encodeColumnarRowDefault(
 }
 
 function encodeColumnarRowCasts(
-  cols: readonly (Float64Array | readonly unknown[])[],
+  cols: ReadonlyArray<Float64Array | ReadonlyArray<unknown>>,
   cLen: number,
   rowIdx: number,
   delim: string,
-  compiledCasts: readonly CompiledEncodeFn[],
+  compiledCasts: ReadonlyArray<CompiledEncodeFn>,
   castLen: number
 ): string {
   const firstRaw = cols[0]![rowIdx];
@@ -1329,8 +1366,8 @@ function encodeColumnarRowCasts(
 }
 
 export function createColumnarEncodeSession(
-  columns: readonly (Float64Array | readonly unknown[])[],
-  keys: readonly string[],
+  columns: ReadonlyArray<Float64Array | ReadonlyArray<unknown>>,
+  keys: ReadonlyArray<string>,
   rowCount: number,
   options: ResolvedEncodeOptions,
   serialize: CSVSerializeMap = DEFAULT_SERIALIZE
@@ -1356,7 +1393,7 @@ export function createColumnarEncodeSession(
       : null;
 
   const write: SessionWriter<typeof columns> = colTreeFn ?? ((data, start, end, hdr, useHdr) => {
-    if (cLen === 0) return encodeBlankRows(end - start, hdr, useHdr, nl);
+    if (cLen === 0) {return encodeBlankRows(end - start, hdr, useHdr, nl);}
     if (compiledCasts === null) {
       return joinRows(start, end, hdr, useHdr, nl, (r) =>
         encodeColumnarRowDefault(data, cLen, r, delim)
@@ -1370,24 +1407,26 @@ export function createColumnarEncodeSession(
   return createRangeSession(rowCount, nl, keys, header, columns, delim, write);
 }
 
+export interface ColumnarLayout {
+  keys: Array<string>;
+  columns: Array<Float64Array | ReadonlyArray<unknown>>;
+  rowCount: number;
+}
+
 export function extractColumnarLayout(
   data: CSVColumnarEncodeInput,
-  headerOpt: boolean | readonly string[]
-): {
-  keys: string[];
-  columns: (Float64Array | readonly unknown[])[];
-  rowCount: number;
-} {
+  headerOpt: boolean | ReadonlyArray<string>
+): ColumnarLayout {
   const keys = Array.isArray(headerOpt)
-    ? (headerOpt as readonly string[]).slice()
+    ? (headerOpt as ReadonlyArray<string>).slice()
     : Object.keys(data);
-  const columns = new Array<Float64Array | readonly unknown[]>(keys.length);
+  const columns = new Array<Float64Array | ReadonlyArray<unknown>>(keys.length);
   let rowCount = 0;
   for (let i = 0; i < keys.length; i++) {
     const col = data[keys[i]!];
     if (col !== undefined) {
       columns[i] = col;
-      if (col.length > rowCount) rowCount = col.length;
+      if (col.length > rowCount) {rowCount = col.length;}
     } else {
       columns[i] = [];
     }
@@ -1396,20 +1435,20 @@ export function extractColumnarLayout(
   if (rowCount === 0 && Array.isArray(headerOpt)) {
     for (const key of Object.keys(data)) {
       const col = data[key];
-      if (col && col.length > rowCount) rowCount = col.length;
+      if (col && col.length > rowCount) {rowCount = col.length;}
     }
   }
   return { keys, columns, rowCount };
 }
 
 function encodeAll(
-  data: readonly unknown[] | CSVColumnarEncodeInput,
+  data: ReadonlyArray<unknown> | CSVColumnarEncodeInput,
   options: ResolvedEncodeOptions,
   serialize: CSVSerializeMap
 ): string {
   if (Array.isArray(data)) {
     const rowCount = data.length;
-    if (rowCount === 0) return "";
+    if (rowCount === 0) {return "";}
     return createEncodeSession(data, options, serialize).encodeRange(0, rowCount, true);
   }
 
@@ -1417,17 +1456,17 @@ function encodeAll(
     data as CSVColumnarEncodeInput,
     options.header
   );
-  if (rowCount === 0) return "";
+  if (rowCount === 0) {return "";}
   return createColumnarEncodeSession(columns, keys, rowCount, options, serialize).encodeRange(0, rowCount, true);
 }
 
 export function encodeData(
-  data: readonly unknown[] | CSVColumnarEncodeInput,
+  data: ReadonlyArray<unknown> | CSVColumnarEncodeInput,
   options: ResolvedEncodeOptions,
   serialize: CSVSerializeMap,
   callback?: (line: string, index: number) => void
 ): string | undefined {
-  if (!callback) return encodeAll(data, options, serialize);
+  if (!callback) {return encodeAll(data, options, serialize);}
 
   if (!Array.isArray(data)) {
     const { keys, columns, rowCount } = extractColumnarLayout(
@@ -1445,7 +1484,7 @@ export function encodeData(
     let lineIdx = 0;
     if (headerOpt) {
       const headerFields = Array.isArray(headerOpt)
-        ? (headerOpt as readonly string[])
+        ? (headerOpt as ReadonlyArray<string>)
         : keys;
       if (headerFields.length > 0 || Array.isArray(headerOpt)) {
         callback(encodeHeaderRow(headerFields, delim), lineIdx++);
@@ -1481,7 +1520,7 @@ export function encodeData(
 
   const delim = options.cellDelimiter;
   const headerOpt = options.header;
-  const sample = data[0];
+  const sample: unknown = (data as ReadonlyArray<unknown>)[0];
   const isArrayMode = Array.isArray(sample);
   const compiledCasts = Array.isArray(options.cast)
     ? compileEncodeCasts(options.cast, serialize)
@@ -1492,7 +1531,7 @@ export function encodeData(
   let lineIdx = 0;
   if (headerOpt) {
     const headerFields = Array.isArray(headerOpt)
-      ? (headerOpt as readonly string[])
+      ? (headerOpt as ReadonlyArray<string>)
       : (objectKeys ?? []);
     if (headerFields.length > 0 || Array.isArray(headerOpt)) {
       callback(encodeHeaderRow(headerFields, delim), lineIdx++);
@@ -1500,7 +1539,7 @@ export function encodeData(
   }
 
   if (isArrayMode) {
-    const arrData = data as readonly (readonly unknown[])[];
+    const arrData = data as ReadonlyArray<ReadonlyArray<unknown>>;
     if (compiledCasts === null) {
       for (let r = 0; r < len; r++) {
         callback(encodeArrayRowDefault(arrData[r]!, delim), lineIdx++);
@@ -1515,7 +1554,7 @@ export function encodeData(
   }
 
   if (objectKeys !== null) {
-    const objData = data as readonly Record<string, unknown>[];
+    const objData = data as ReadonlyArray<Record<string, unknown>>;
     const kLen = objectKeys.length;
     if (kLen === 0) {
       for (let r = 0; r < len; r++) {
@@ -1551,9 +1590,9 @@ export function encodeData(
 }
 
 export function defaultEncodeHeader(data: unknown): boolean {
-  if (isColumnarInput(data)) return true;
+  if (isColumnarInput(data)) {return true;}
   if (Array.isArray(data) && data.length > 0) {
-    const first = data[0];
+    const first: unknown = (data as ReadonlyArray<unknown>)[0];
     return first !== null && typeof first === "object" && !Array.isArray(first);
   }
   return false;
@@ -1564,8 +1603,8 @@ export function resolveEncodeOptions(
   options?: CSVOptions
 ): ResolvedEncodeOptions {
   return {
-    header: options?.header != null ? options.header : defaultEncodeHeader(data),
-    cast: options?.cast != null ? options.cast : true,
+    header: options?.header ?? defaultEncodeHeader(data),
+    cast: options?.cast ?? true,
     lineDelimiter: options?.newline || "\r\n",
     cellDelimiter: options?.delimiter || ",",
   };

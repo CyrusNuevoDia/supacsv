@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import * as CSV from "../src/index";
+import { parse, stream } from "../src/index";
+const CSV = { parse, stream };
 
 const spectrumDir = path.join(import.meta.dir, "fixtures", "spectrum");
 

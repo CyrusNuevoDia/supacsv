@@ -1,9 +1,10 @@
 import { parseFloatValidatedBytes, POW10_F64 } from "../parse/cast";
-import { growWASMScannerMemory, WASM_INPUT_OFFSET, type WASMSIMDScanner } from "../parse/wasm-simd";
+import { growWASMScannerMemory, WASM_INPUT_OFFSET } from '../parse/wasm-simd';
+import type { WASMSIMDScanner } from '../parse/wasm-simd';
 import { createWASMPackerBytes, WASM_PACK_PAGES, WASM_POW10_OFFSET } from "./wasm-packer-bytes";
 
 interface WASMColumnarPacker {
-  packChunk(
+  packChunk: (
     k: number,
     p0: number,
     eventCount: number,
@@ -12,21 +13,21 @@ interface WASMColumnarPacker {
     outColCount: number,
     maxRows: number,
     boolBitOffset: number
-  ): number;
-  packAllF64(
+  ) => number;
+  packAllF64: (
     pStart: number,
     chunkLen: number,
     delimCode: number,
     colCount: number,
     maxRows: number
-  ): number;
+  ) => number;
 }
 
 let compiledModule: WebAssembly.Module | null | undefined;
 let cachedPacker: WASMColumnarPacker | undefined;
 
 export function getCompiledPackerModule(module?: WebAssembly.Module): WebAssembly.Module | null {
-  if (compiledModule !== undefined) return compiledModule;
+  if (compiledModule !== undefined) {return compiledModule;}
   try {
     compiledModule = module ?? new WebAssembly.Module(createWASMPackerBytes());
   } catch {
@@ -37,10 +38,10 @@ export function getCompiledPackerModule(module?: WebAssembly.Module): WebAssembl
 
 /** Bind the packer to the realm's scanner so it can read the tape in place. */
 export function ensureWASMColumnarPacker(scanner: WASMSIMDScanner | null): WASMColumnarPacker | null {
-  if (scanner === null) return null;
-  if (cachedPacker !== undefined) return cachedPacker;
+  if (scanner === null) {return null;}
+  if (cachedPacker !== undefined) {return cachedPacker;}
   const module = getCompiledPackerModule();
-  if (module === null) return null;
+  if (module === null) {return null;}
 
   try {
     const { exports } = new WebAssembly.Instance(module, {
@@ -56,7 +57,7 @@ export function ensureWASMColumnarPacker(scanner: WASMSIMDScanner | null): WASMC
       },
     });
     const pages = scanner.memory.buffer.byteLength >>> 16;
-    if (pages < WASM_PACK_PAGES) growWASMScannerMemory(scanner, WASM_PACK_PAGES - pages);
+    if (pages < WASM_PACK_PAGES) {growWASMScannerMemory(scanner, WASM_PACK_PAGES - pages);}
     scanner.memoryF64.set(POW10_F64, WASM_POW10_OFFSET >>> 3);
     return (cachedPacker = {
       packChunk: exports.packChunk as WASMColumnarPacker["packChunk"],

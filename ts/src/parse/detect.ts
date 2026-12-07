@@ -18,7 +18,7 @@ function detectLine(length: number, codeAt: (index: number) => number): string {
       }
       continue;
     }
-    if (inQuotes) continue;
+    if (inQuotes) {continue;}
     if (ch === 13) {
       return i + 1 < length && codeAt(i + 1) === 10 ? "\r\n" : "\r";
     }
@@ -45,7 +45,7 @@ const DELIM_MAP = /*#__PURE__*/ createDelimiterMap();
 
 function createDelimiterMap(): Uint8Array {
   const slots = new Uint8Array(128);
-  for (let i = 0; i < DELIM_CODES.length; i++) slots[DELIM_CODES[i]!] = i + 1;
+  for (let i = 0; i < DELIM_CODES.length; i++) {slots[DELIM_CODES[i]!] = i + 1;}
   return slots;
 }
 
@@ -64,7 +64,7 @@ function pickBestDelimiter(
 
   for (let i = 0; i < DELIM_CODES.length; i++) {
     const total = totals[i]!;
-    if (total === 0) continue;
+    if (total === 0) {continue;}
     // Reward delimiters that appear consistently across lines over raw count
     const consistency = consistentLines[i]!;
     const score = lineCount > 1 ? consistency * 1_000_000 + total : total;
@@ -87,7 +87,7 @@ function recordDelimiterLine(
     for (let k = 0; k < 5; k++) {
       const c = lineCounts[k]!;
       firstLineCounts[k] = c;
-      if (c > 0) consistentLines[k] = 1;
+      if (c > 0) {consistentLines[k] = 1;}
     }
   } else {
     for (let k = 0; k < 5; k++) {
@@ -102,7 +102,7 @@ function recordDelimiterLine(
 export function detectCellDelimiter(text: string, _lineDelimiter: string): string {
   const limit = Math.min(text.length, SAMPLE_BYTE_LIMIT);
   // A sample with no alternative candidate can only score comma or fall back to it.
-  if (!/[;\t|^]/.test(text.slice(0, limit))) return ",";
+  if (!/[;\t|^]/.test(text.slice(0, limit))) {return ",";}
   const totals = SCRATCH_TOTALS;
   const lineCounts = SCRATCH_LINE_COUNTS;
   const firstLineCounts = SCRATCH_FIRST_LINE_COUNTS;
@@ -125,7 +125,7 @@ export function detectCellDelimiter(text: string, _lineDelimiter: string): strin
       }
       continue;
     }
-    if (inQuotes || ch >= 128) continue;
+    if (inQuotes || ch >= 128) {continue;}
 
     const slot = DELIM_MAP[ch]!;
     if (slot !== 0) {
@@ -139,7 +139,7 @@ export function detectCellDelimiter(text: string, _lineDelimiter: string): strin
       recordDelimiterLine(linesSeen, lineCounts, firstLineCounts, consistentLines);
       lineCounts.fill(0);
       linesSeen++;
-      if (linesSeen >= SAMPLE_LINE_LIMIT) break;
+      if (linesSeen >= SAMPLE_LINE_LIMIT) {break;}
     }
   }
 

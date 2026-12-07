@@ -11,8 +11,8 @@ export async function* stringify(
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   for await (const chunk of bytes(data, options)) {
     const text = decoder.decode(chunk, { stream: true });
-    if (text.length > 0) yield text;
+    if (text.length > 0) {yield text;}
   }
   const tail = decoder.decode();
-  if (tail.length > 0) yield tail;
+  if (tail.length > 0) {yield tail;}
 }

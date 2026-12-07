@@ -2,9 +2,9 @@ import type { CSVColumnarEncodeInput } from "../stringify";
 import type { CSVOptions } from "../types";
 
 export type ClientCSVInput = File | Blob | Uint8Array | string;
-export type ClientCSVEncodeRow = readonly unknown[] | Record<string, unknown>;
+export type ClientCSVEncodeRow = ReadonlyArray<unknown> | Record<string, unknown>;
 export type ClientCSVEncodeInput =
-  | readonly ClientCSVEncodeRow[]
+  | ReadonlyArray<ClientCSVEncodeRow>
   | CSVColumnarEncodeInput
   | Iterable<ClientCSVEncodeRow>
   | AsyncIterable<ClientCSVEncodeRow>;

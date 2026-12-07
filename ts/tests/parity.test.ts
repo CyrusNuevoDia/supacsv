@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import * as CSV from "../src/index";
+import { bytes, parse, stream, stringify } from "../src/index";
+const CSV = { bytes, parse, stream, stringify };
 import { parseBytesJS } from "../src/parse/bytes";
 import { DEFAULT_DESERIALIZE } from "../src/parse/cast";
 
 function makePRNG(seed: number) {
   let state = seed >>> 0;
   return () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 0x100000000;
+    state = (state * 1_664_525 + 1_013_904_223) >>> 0;
+    return state / 0x1_00_00_00_00;
   };
 }
 
@@ -15,7 +16,7 @@ const enc = new TextEncoder();
 
 describe("cross-engine parity and seeded fuzzing", () => {
   test("200 seeded random CSVs match across string, Uint8Array (WASM/SIMD), JS byte fallback, and forEach", () => {
-    const rand = makePRNG(0x5eed2026);
+    const rand = makePRNG(0x5e_ed_20_26);
     const delims = [",", ";", "\t", "|", "^"];
     const newlines = ["\r\n", "\n", "\r"];
     const tokens = [
@@ -47,7 +48,7 @@ describe("cross-engine parity and seeded fuzzing", () => {
         val.includes("\n") ||
         val.includes("\r")
       ) {
-        return `"${val.replace(/"/g, '""')}"`;
+        return `"${val.replaceAll('"', '""')}"`;
       }
       return val;
     };
@@ -60,14 +61,14 @@ describe("cross-engine parity and seeded fuzzing", () => {
       const useHeader = rand() < 0.5;
       const cast = rand() < 0.5;
 
-      const lines: string[] = [];
+      const lines: Array<string> = [];
       if (useHeader) {
         const headerCells = Array.from({ length: cols }, (_, c) => `h_${c}_${i}`);
         lines.push(headerCells.map((h) => quoteCell(h, delim)).join(delim));
       }
       for (let r = 0; r < rows; r++) {
         const rowCols = Math.max(1, cols + (rand() < 0.15 ? (rand() < 0.5 ? -1 : 1) : 0));
-        const cells: string[] = [];
+        const cells: Array<string> = [];
         for (let c = 0; c < rowCols; c++) {
           const tok = tokens[Math.floor(rand() * tokens.length)]!;
           cells.push(quoteCell(tok, delim));
@@ -97,12 +98,12 @@ describe("cross-engine parity and seeded fuzzing", () => {
       expect(bytesRes).toEqual(strRes);
       expect(jsBytesRes).toEqual(strRes);
 
-      const streamStr: unknown[] = [];
-      const streamBytes: unknown[] = [];
+      const streamStr: Array<unknown> = [];
+      const streamBytes: Array<unknown> = [];
       CSV.stream.parse(csvText, opts, (row) => streamStr.push(row));
       CSV.stream.parse(csvBytes, opts, (row) => streamBytes.push(row));
-      expect(streamStr).toEqual(strRes as unknown[]);
-      expect(streamBytes).toEqual(strRes as unknown[]);
+      expect(streamStr).toEqual(strRes as Array<unknown>);
+      expect(streamBytes).toEqual(strRes as Array<unknown>);
     }
   });
 
@@ -140,6 +141,7 @@ describe("cross-engine parity and seeded fuzzing", () => {
     const arrayData = [
       ["Alice", 30, true, "", -12.5],
       ["Bob, Jr.", 0, false, 'he said "yo"', 1e6],
+      // oxlint-disable-next-line oxc/approx-constant -- test fixture float literal
       ["Line\nBreak", 42, true, "007", 3.14159],
     ];
     const encodedArr = CSV.stringify(arrayData);
@@ -180,9 +182,9 @@ describe("cross-engine parity and seeded fuzzing", () => {
       expect(wasmRows).toEqual(strRows);
       expect(jsRows).toEqual(strRows);
       // Specifically verify -0 / -0.0 / -000 never produce Object.is(x, -0)
-      const checkRow = hasHeader ? (wasmRows[1] as Record<string, unknown>).c0 : (wasmRows[2] as unknown[])[0];
+      const checkRow = hasHeader ? (wasmRows[1] as Record<string, unknown>).c0 : (wasmRows[2] as Array<unknown>)[0];
       expect(Object.is(checkRow, 0)).toBe(true);
-      const checkMinus00 = hasHeader ? (wasmRows[1] as Record<string, unknown>).c1 : (wasmRows[2] as unknown[])[1];
+      const checkMinus00 = hasHeader ? (wasmRows[1] as Record<string, unknown>).c1 : (wasmRows[2] as Array<unknown>)[1];
       expect(Object.is(checkMinus00, 0)).toBe(true);
     }
   });
@@ -209,8 +211,8 @@ describe("cross-engine parity and seeded fuzzing", () => {
       expect(wasmRows).toEqual(strRows);
       expect(jsRows).toEqual(strRows);
       expect(strRows[0]).toEqual(["id", "score", "ratio", "tag"]);
-      expect(typeof (strRows[25] as unknown[])[0]).toBe("number");
-      expect(typeof (strRows[25] as unknown[])[1]).toBe("number");
+      expect(typeof (strRows[25] as Array<unknown>)[0]).toBe("number");
+      expect(typeof (strRows[25] as Array<unknown>)[1]).toBe("number");
 
       // Single-column headerless numeric input (exercises len === 1 reader checks)
       const singleText = ["count", ...Array.from({ length: 2200 }, (_, i) => String(i))].join(nl);
@@ -223,13 +225,13 @@ describe("cross-engine parity and seeded fuzzing", () => {
 
   test("string chunk readers and quoted LF line fast path recover identically from jagged rows, blank lines, and stray quotes", () => {
     const header = "a,b,c,d";
-    const lines: string[] = [header];
+    const lines: Array<string> = [header];
     for (let i = 0; i < 400; i++) {
-      if (i % 41 === 0) lines.push(""); // blank line
-      if (i % 53 === 0) lines.push(`${i},short`); // jagged short row
-      else if (i % 61 === 0) lines.push(`${i},w1,w2,w3,extra1,extra2`); // jagged wide row
-      else if (i % 71 === 0) lines.push(`${i},mid"quote,${i * 0.25},end`); // stray unquoted quote
-      else lines.push(`${i},${i % 2 === 0 ? "alpha" : "true"},${(i * 0.5).toFixed(1)},text`);
+      if (i % 41 === 0) {lines.push("");} // blank line
+      if (i % 53 === 0) {lines.push(`${i},short`);} // jagged short row
+      else if (i % 61 === 0) {lines.push(`${i},w1,w2,w3,extra1,extra2`);} // jagged wide row
+      else if (i % 71 === 0) {lines.push(`${i},mid"quote,${i * 0.25},end`);} // stray unquoted quote
+      else {lines.push(`${i},${i % 2 === 0 ? "alpha" : "true"},${(i * 0.5).toFixed(1)},text`);}
     }
     const text = lines.join("\n");
     const bytes = enc.encode(text);
@@ -248,9 +250,9 @@ describe("cross-engine parity and seeded fuzzing", () => {
     // Quoted LF object fast path (trailing empty cells + escaped quote fallback recovery)
     const qLines = ["id,name,city,zip"];
     for (let i = 0; i < 200; i++) {
-      if (i === 50) qLines.push(`${i},"escaped ""q""","Paris",`);
-      else if (i === 120) qLines.push(`${i},unquoted`); // jagged short line disables readRawQuotedLine cleanly
-      else qLines.push(`${i},"Name ${i}",,`);
+      if (i === 50) {qLines.push(`${i},"escaped ""q""","Paris",`);}
+      else if (i === 120) {qLines.push(`${i},unquoted`);} // jagged short line disables readRawQuotedLine cleanly
+      else {qLines.push(`${i},"Name ${i}",,`);}
     }
     const qText = qLines.join("\n");
     const qOpts = { header: true, cast: false, delimiter: ",", newline: "\n" } as const;
@@ -272,12 +274,12 @@ describe("cross-engine parity and seeded fuzzing", () => {
           const strRows = CSV.parse(fixture, fOpts);
           expect(CSV.parse(fBytes, fOpts)).toEqual(strRows);
           expect(parseBytesJS(fBytes, fResolvedOpts, DEFAULT_DESERIALIZE)).toEqual(strRows);
-          const cbStr: unknown[] = [];
-          const cbBytes: unknown[] = [];
+          const cbStr: Array<unknown> = [];
+          const cbBytes: Array<unknown> = [];
           CSV.stream.parse(fixture, fOpts, (r) => cbStr.push(r));
           CSV.stream.parse(fBytes, fOpts, (r) => cbBytes.push(r));
-          expect(cbStr).toEqual(strRows as unknown[]);
-          expect(cbBytes).toEqual(strRows as unknown[]);
+          expect(cbStr).toEqual(strRows as Array<unknown>);
+          expect(cbBytes).toEqual(strRows as Array<unknown>);
         }
       }
     }
@@ -285,7 +287,7 @@ describe("cross-engine parity and seeded fuzzing", () => {
 
   test("mixed ASCII and sparse UTF-8 multi-chunk inputs match across WASM UTF-8 JIT reader, string, JS fallback, and streaming", () => {
     const longAscii = "A".repeat(72); // >64B ASCII range check boundary
-    const rows: string[] = ["id,name,city,flag,code,note"];
+    const rows: Array<string> = ["id,name,city,flag,code,note"];
     for (let i = 0; i < 4800; i++) {
       const city = i % 97 === 0 ? "São Paulo, café 🚀" : i % 43 === 0 ? "München" : "Austin";
       const note = i % 101 === 0 ? 'quoted ""utf8"" café' : i % 67 === 0 ? "123é" : i % 73 === 0 ? longAscii : "ok";
@@ -299,7 +301,7 @@ describe("cross-engine parity and seeded fuzzing", () => {
       const expected = CSV.parse(text, opts);
       expect(CSV.parse(bytes, opts)).toEqual(expected);
       expect(parseBytesJS(bytes, resolvedOpts, DEFAULT_DESERIALIZE)).toEqual(expected);
-      const streamed: unknown[] = [];
+      const streamed: Array<unknown> = [];
       CSV.stream.parse(bytes, opts, (r) => streamed.push(r));
       expect(streamed).toEqual(expected);
     }
@@ -312,13 +314,13 @@ describe("cross-engine parity and seeded fuzzing", () => {
     combined.set(utf8Tail, asciiChunk.length);
     const streamOut = [...CSV.stream.parse([asciiChunk, utf8Tail], { header: true, cast: true, delimiter: ",", newline: "\n" })];
     expect(streamOut).toEqual(CSV.parse(combined, { header: true, cast: true }));
-    expect(streamOut[streamOut.length - 1]).toEqual({ h1: 99, h2: "café" });
+    expect(streamOut.at(-1)).toEqual({ h1: 99, h2: "café" });
   });
 
   test("encoder schema probe handles narrow-then-wide decimals and late ragged rows (>300 rows)", () => {
     const objRows = Array.from({ length: 320 }, (_, i) => ({
       id: i,
-      price: i < 20 ? Number((i * 0.25 + 0.1).toFixed(2)) : 123456.789123,
+      price: i < 20 ? Number((i * 0.25 + 0.1).toFixed(2)) : 123_456.789123,
       tag: i % 30 === 0 ? 'say "hi"' : `t${i}`,
     }));
     const encodedObj = CSV.stringify(objRows, { header: true });
@@ -326,7 +328,7 @@ describe("cross-engine parity and seeded fuzzing", () => {
     const streamedChunks = [...CSV.stream.stringify(objRows, { header: true })];
     expect(streamedChunks.join("")).toEqual(encodedObj);
 
-    const arrRows: unknown[][] = [
+    const arrRows: Array<Array<unknown>> = [
       ["id", "amt"],
       ...Array.from({ length: 300 }, (_, i) =>
         i === 5 || i === 275 ? [i, 1.25, "extra"] : [i, i < 20 ? 1.25 : 42.123456]

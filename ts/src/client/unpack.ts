@@ -1,21 +1,21 @@
 import type { PackedRows, SpanBatch } from "./worker";
 
 // Keep span sentinel constants identical to ./client-worker without importing runtime worker code into client.mjs.
-const SPAN_FALSE = 0x3ffc;
-const SPAN_TRUE = 0x3ffd;
-const SPAN_NUM = 0x3ffe;
-const SPAN_OTHER_LEN = 0x3fff;
+const SPAN_FALSE = 0x3f_fc;
+const SPAN_TRUE = 0x3f_fd;
+const SPAN_NUM = 0x3f_fe;
+const SPAN_OTHER_LEN = 0x3f_ff;
 
 type Batch = PackedRows | SpanBatch;
-type BatchReader = (batch: Batch, target?: unknown[]) => unknown[];
+type BatchReader = (batch: Batch, target?: Array<unknown>) => Array<unknown>;
 type BatchCallback = (batch: Batch, cb: (row: unknown, idx: number) => void, idx: number) => number;
 
 function compileBatchReader(
-  width: number, spans: boolean, masks: SpanMaskState, headers: readonly string[] | undefined, callback: boolean
+  width: number, spans: boolean, masks: SpanMaskState, headers: ReadonlyArray<string> | undefined, callback: boolean
 ) {
   const vector = spans ? "spans" : "lengths";
-  const reads: string[] = [];
-  const values: string[] = [];
+  const reads: Array<string> = [];
+  const values: Array<string> = [];
   for (let c = 0; c < width; c++) {
     const cell = `v${c}`;
     reads.push(`const ${cell} = ${vector}[i+${c}];`);
@@ -27,13 +27,13 @@ function compileBatchReader(
       const bit = 1 << c;
       const booleans = masks.boolMask & bit;
       value = booleans ? `${cell} === ${SPAN_TRUE}` : slice;
-      if (masks.otherMask & bit) value = `(${cell} === ${SPAN_OTHER_LEN} ? other[next++] : ${value})`;
-      if (masks.numMask & bit) value = `(${cell} === ${SPAN_NUM} ? nums[numNext++] : ${value})`;
-      if (booleans) value = `((${cell} & ${SPAN_OTHER_LEN}) < ${SPAN_FALSE} ? ${slice} : ${value})`;
+      if (masks.otherMask & bit) {value = `(${cell} === ${SPAN_OTHER_LEN} ? other[next++] : ${value})`;}
+      if (masks.numMask & bit) {value = `(${cell} === ${SPAN_NUM} ? nums[numNext++] : ${value})`;}
+      if (booleans) {value = `((${cell} & ${SPAN_OTHER_LEN}) < ${SPAN_FALSE} ? ${slice} : ${value})`;}
     } else {
       // Only text cells advance the UTF-16 offset in a length-packed batch.
       value = `text.slice(offset, offset += ${cell})`;
-      if (masks.otherMask) value = `(${cell} === 65535 ? other[next++] : ${value})`;
+      if (masks.otherMask) {value = `(${cell} === 65535 ? other[next++] : ${value})`;}
     }
     values.push(headers ? `${JSON.stringify(headers[c])}: ${value}` : value);
   }
@@ -53,16 +53,16 @@ function compileBatchReader(
 
 function batchReaderCache<B extends BatchReader | BatchCallback>(callback: boolean, spans: boolean) {
   const readers = new Map<string, B | null>();
-  const byHeaders = new WeakMap<readonly string[], Map<string, B | null>>();
-  return (width: number, masks: SpanMaskState, headers?: readonly string[]): B | null => {
-    if (width > 32 || (headers && (headers.length !== width || headers.includes("__proto__")))) return null;
+  const byHeaders = new WeakMap<ReadonlyArray<string>, Map<string, B | null>>();
+  return (width: number, masks: SpanMaskState, headers?: ReadonlyArray<string>): B | null => {
+    if (width > 32 || (headers && (headers.length !== width || headers.includes("__proto__")))) {return null;}
     const shape = `${width}|${masks.otherMask}|${masks.numMask}|${masks.boolMask}`;
     let local: Map<string, B | null> | undefined;
     if (headers) {
       local = byHeaders.get(headers);
-      if (!local) byHeaders.set(headers, local = new Map());
+      if (!local) {byHeaders.set(headers, local = new Map<string, B | null>());}
       const cached = local.get(shape);
-      if (cached !== undefined) return cached;
+      if (cached !== undefined) {return cached;}
     }
     const key = headers ? shape + JSON.stringify(headers) : shape;
     let reader = readers.get(key);
@@ -72,7 +72,7 @@ function batchReaderCache<B extends BatchReader | BatchCallback>(callback: boole
       } catch {
         reader = null; // CSP can disallow compilation.
       }
-      if (readers.size >= 64) readers.delete(readers.keys().next().value!);
+      if (readers.size >= 64) {readers.delete(readers.keys().next().value!);}
       readers.set(key, reader);
     }
     local?.set(shape, reader);
@@ -98,16 +98,16 @@ function resolveSpanMasks(
   const otherMask = batch.otherMask ?? (batch.other.length ? -1 : 0);
   const numMask = batch.numMask ?? (batch.nums ? -1 : 0);
   const boolMask = batch.boolMask ?? 0;
-  if (!maskState) return { otherMask, numMask, boolMask };
+  if (!maskState) {return { otherMask, numMask, boolMask };}
   maskState.otherMask |= otherMask;
-  if (numMask) maskState.numMask |= numMask;
-  if (boolMask) maskState.boolMask |= boolMask;
+  if (numMask) {maskState.numMask |= numMask;}
+  if (boolMask) {maskState.boolMask |= boolMask;}
   return maskState;
 }
 
 function selectReader<B extends BatchReader | BatchCallback>(
-  batch: Batch, headers: readonly string[] | undefined, masks: SpanMaskState | undefined,
-  spans: (width: number, masks: SpanMaskState, headers?: readonly string[]) => B | null,
+  batch: Batch, headers: ReadonlyArray<string> | undefined, masks: SpanMaskState | undefined,
+  spans: (width: number, masks: SpanMaskState, headers?: ReadonlyArray<string>) => B | null,
   lengths: typeof spans
 ): B | null {
   return "spans" in batch
@@ -116,7 +116,7 @@ function selectReader<B extends BatchReader | BatchCallback>(
 }
 
 function decodeFallback<T>(
-  batch: Batch, buildRow: ((values: unknown[]) => unknown) | undefined, onRow: (row: T, index: number) => void, idx: number
+  batch: Batch, buildRow: ((values: Array<unknown>) => unknown) | undefined, onRow: (row: T, index: number) => void, idx: number
 ): number {
   const { text, other, width } = batch;
   const spans = "spans" in batch;
@@ -129,10 +129,10 @@ function decodeFallback<T>(
     for (let c = 0; c < width; c++) {
       const value = vector[index++]!;
       if (!spans) {
-        row[c] = value === 65535 ? other[next++] : text.slice(offset, offset += value);
-      } else if (value === SPAN_NUM) row[c] = batch.nums![num++];
-      else if (value === SPAN_OTHER_LEN) row[c] = other[next++];
-      else if (value === SPAN_TRUE || value === SPAN_FALSE) row[c] = value === SPAN_TRUE;
+        row[c] = value === 65_535 ? other[next++] : text.slice(offset, offset += value);
+      } else if (value === SPAN_NUM) {row[c] = batch.nums![num++];}
+      else if (value === SPAN_OTHER_LEN) {row[c] = other[next++];}
+      else if (value === SPAN_TRUE || value === SPAN_FALSE) {row[c] = value === SPAN_TRUE;}
       else {
         const start = value >>> 14;
         row[c] = text.slice(start, start + (value & SPAN_OTHER_LEN));
@@ -144,24 +144,24 @@ function decodeFallback<T>(
 }
 
 export function materializeBatch<T>(
-  batch: T[] | PackedRows | SpanBatch,
-  buildRow?: (values: unknown[]) => unknown,
-  headers?: readonly string[],
+  batch: Array<T> | PackedRows | SpanBatch,
+  buildRow?: (values: Array<unknown>) => unknown,
+  headers?: ReadonlyArray<string>,
   maskState?: SpanMaskState,
-  target?: T[]
-): T[] {
+  target?: Array<T>
+): Array<T> {
   if (Array.isArray(batch)) {
-    if (!buildRow && !target) return batch;
+    if (!buildRow && !target) {return batch;}
     const out = target ?? batch;
     const base = target?.length ?? 0;
     for (let i = 0; i < batch.length; i++) {
-      out[base + i] = buildRow ? buildRow(batch[i] as unknown[]) as T : batch[i]!;
+      out[base + i] = buildRow ? buildRow(batch[i] as Array<unknown>) as T : batch[i]!;
     }
     return out;
   }
 
   const reader = selectReader(batch, headers, maskState, spanReader, packedReader);
-  if (reader) return reader(batch, target) as T[];
+  if (reader) {return reader(batch, target) as Array<T>;}
   const size = "spans" in batch ? batch.spans.length : batch.lengths.length;
   const out = target ?? new Array<T>(size / batch.width);
   decodeFallback<T>(batch, buildRow, (row, i) => { out[i] = row; }, target?.length ?? 0);
@@ -169,19 +169,19 @@ export function materializeBatch<T>(
 }
 
 export function emitBatchWithCallback<T>(
-  batch: T[] | PackedRows | SpanBatch,
+  batch: Array<T> | PackedRows | SpanBatch,
   cb: (row: T, idx: number) => void,
   startIdx: number,
-  buildRow?: (values: unknown[]) => unknown,
-  headers?: readonly string[],
+  buildRow?: (values: Array<unknown>) => unknown,
+  headers?: ReadonlyArray<string>,
   maskState?: SpanMaskState
 ): number {
   let idx = startIdx;
   if (Array.isArray(batch)) {
     if (buildRow) {
-      for (let j = 0; j < batch.length; j++) cb(buildRow(batch[j] as unknown[]) as T, idx++);
+      for (let j = 0; j < batch.length; j++) {cb(buildRow(batch[j] as Array<unknown>) as T, idx++);}
     } else {
-      for (let j = 0; j < batch.length; j++) cb(batch[j]!, idx++);
+      for (let j = 0; j < batch.length; j++) {cb(batch[j]!, idx++);}
     }
     return idx;
   }

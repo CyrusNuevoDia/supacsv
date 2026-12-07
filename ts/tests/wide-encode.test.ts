@@ -6,7 +6,7 @@ test("wide objects keep CSV escaping and property access order across blocks", (
   const values = Array.from({ length: 75 }, (_, row) =>
     keys.map((_, col) => [row + col / 10, false, 'quoted "水"\r\n', null, ""][(row + col) % 5])
   );
-  const reads: number[] = [];
+  const reads: Array<number> = [];
   const rows = values.map((cells, row) => {
     const obj = Object.fromEntries(keys.map((key, col) => [key, cells[col]]));
     for (const col of [0, 119]) {

@@ -24,19 +24,19 @@
 import fs from "node:fs";
 import path from "node:path";
 
-function uleb(n: number): number[] {
-  const out: number[] = [];
+function uleb(n: number): Array<number> {
+  const out: Array<number> = [];
   do {
     let b = n & 0x7f;
     n >>>= 7;
-    if (n !== 0) b |= 0x80;
+    if (n !== 0) {b |= 0x80;}
     out.push(b);
   } while (n !== 0);
   return out;
 }
 
-function sleb(n: number): number[] {
-  const out: number[] = [];
+function sleb(n: number): Array<number> {
+  const out: Array<number> = [];
   let more = true;
   while (more) {
     let b = n & 0x7f;
@@ -51,8 +51,8 @@ function sleb(n: number): number[] {
   return out;
 }
 
-function sleb64(n: bigint): number[] {
-  const out: number[] = [];
+function sleb64(n: bigint): Array<number> {
+  const out: Array<number> = [];
   let more = true;
   while (more) {
     let b = Number(n & 0x7fn);
@@ -67,11 +67,11 @@ function sleb64(n: bigint): number[] {
   return out;
 }
 
-function section(id: number, body: number[]): number[] {
+function section(id: number, body: Array<number>): Array<number> {
   return [id, ...uleb(body.length), ...body];
 }
 
-function strBytes(s: string): number[] {
+function strBytes(s: string): Array<number> {
   const bytes = Array.from(new TextEncoder().encode(s));
   return [...uleb(bytes.length), ...bytes];
 }
@@ -142,7 +142,7 @@ const OP_F64_MUL = 0xa2;
 const OP_F64_DIV = 0xa3;
 const OP_I32_WRAP_I64 = 0xa7;
 const OP_I64_EXTEND_I32_U = 0xad;
-const OP_F64_CONVERT_I32_U = 0xb8;
+const _OP_F64_CONVERT_I32_U = 0xb8;
 const OP_F64_CONVERT_I64_S = 0xb9;
 
 const SIMD = 0xfd;
@@ -160,8 +160,8 @@ const TYPE_V128 = 0x7b;
 const VOID = 0x40;
 
 export const INPUT_OFFSET = 64;
-export const TAPE_OFFSET = 262208;
-export const CHUNK_SIZE = 262144;
+export const TAPE_OFFSET = 262_208;
+export const CHUNK_SIZE = 262_144;
 export const NON_ASCII_MAP_OFFSET = TAPE_OFFSET + CHUNK_SIZE * 4 + 64;
 const KIND_OFFSET = NON_ASCII_MAP_OFFSET + (CHUNK_SIZE >>> 6);
 export const POW10_OFFSET = KIND_OFFSET + 256; // 1315200 (8B aligned)
@@ -178,9 +178,9 @@ export const SCRATCH_OFFSET = COL_STR_BASE_OFFSET + PACK_MAX_COLS * 4;
 export const INITIAL_PAGES = 24;
 export const MAX_PAGES = 48;
 
-function buildScanFuncBody(): number[] {
-  const code: number[] = [];
-  const push = (...xs: number[]) => code.push(...xs);
+function buildScanFuncBody(): Array<number> {
+  const code: Array<number> = [];
+  const push = (...xs: Array<number>) => code.push(...xs);
   const i32Const = (n: number) => push(OP_I32_CONST, ...sleb(n));
   const i64Const = (n: number) => push(OP_I64_CONST, ...sleb(n));
   const localGet = (idx: number) => push(OP_LOCAL_GET, ...uleb(idx));
@@ -626,16 +626,20 @@ function buildScanFuncBody(): number[] {
   ];
 }
 
+const wasmGet = (local: number) => [OP_LOCAL_GET, local];
+const wasmSet = (local: number) => [OP_LOCAL_SET, local];
+const wasmI32Const = (n: number) => [OP_I32_CONST, ...sleb(n)];
+
 // The ASCII callback reader uses one signed tag per structural event. A
 // nonnegative tag is the value of a short unsigned integer, -1 means slice
 // the text, and -2 delegates to the regular boolean/number parser. An opening
 // quote always gets -1 so a quoted "42" stays a string.
-function buildCastTagsBody(): number[] {
+function buildCastTagsBody(): Array<number> {
   const count = 0, output = 1, index = 2, start = 3, end = 4;
   const event = 5, ch = 6, pos = 7, integer = 8, tag = 9;
-  const get = (local: number) => [OP_LOCAL_GET, local];
-  const set = (local: number) => [OP_LOCAL_SET, local];
-  const value = (n: number) => [OP_I32_CONST, ...sleb(n)];
+  const get = wasmGet;
+  const set = wasmSet;
+  const value = wasmI32Const;
   const byteAt = (local: number) => [...get(local), OP_I32_LOAD8_U, 0, ...uleb(INPUT_OFFSET)];
   const next = (local: number) => [...get(local), ...value(1), OP_I32_ADD, ...set(local)];
   const length = [...get(end), ...get(start), OP_I32_SUB];
@@ -708,7 +712,7 @@ function buildCastTagsBody(): number[] {
   ];
 }
 
-function buildPackChunkFuncBody(): number[] {
+function buildPackChunkFuncBody(): Array<number> {
   // Params:
   //   0: k
   //   1: p0
@@ -774,8 +778,8 @@ function buildPackChunkFuncBody(): number[] {
   // Locals (v128):
   //  58: vQuote
   //  59: vTmp
-  const code: number[] = [];
-  const push = (...xs: number[]) => code.push(...xs);
+  const code: Array<number> = [];
+  const push = (...xs: Array<number>) => code.push(...xs);
   const i32Const = (n: number) => push(OP_I32_CONST, ...sleb(n | 0));
   const i64Const = (n: bigint | number) =>
     push(OP_I64_CONST, ...(typeof n === "bigint" ? sleb64(BigInt.asIntN(64, n)) : sleb(n)));
@@ -906,14 +910,14 @@ function buildPackChunkFuncBody(): number[] {
 
     const emitIs8Digits = (wLocal: number) => {
       localGet(wLocal);
-      i64Const(0xf0f0f0f0f0f0f0f0n);
+      i64Const(0xf0_f0_f0_f0_f0_f0_f0_f0n);
       push(OP_I64_AND);
-      i64Const(0x3030303030303030n);
+      i64Const(0x30_30_30_30_30_30_30_30n);
       push(OP_I64_XOR);
       localGet(wLocal);
-      i64Const(0x0606060606060606n);
+      i64Const(0x06_06_06_06_06_06_06_06n);
       push(OP_I64_ADD);
-      i64Const(0x4040404040404040n);
+      i64Const(0x40_40_40_40_40_40_40_40n);
       push(OP_I64_AND);
       push(OP_I64_OR);
       i64Const(0n);
@@ -922,21 +926,21 @@ function buildPackChunkFuncBody(): number[] {
 
     const emitParse8Digits = (wLocal: number) => {
       localGet(wLocal);
-      i64Const(0x0f0f0f0f0f0f0f0fn);
+      i64Const(0x0f_0f_0f_0f_0f_0f_0f_0fn);
       push(OP_I64_AND);
       i64Const(2561n);
       push(OP_I64_MUL);
       i64Const(8n);
       push(OP_I64_SHR_U);
-      i64Const(0x00ff00ff00ff00ffn);
+      i64Const(0x00_ff_00_ff_00_ff_00_ffn);
       push(OP_I64_AND);
-      i64Const(6553601n);
+      i64Const(6_553_601n);
       push(OP_I64_MUL);
       i64Const(16n);
       push(OP_I64_SHR_U);
-      i64Const(0x0000ffff0000ffffn);
+      i64Const(0x00_00_ff_ff_00_00_ff_ffn);
       push(OP_I64_AND);
-      i64Const(42949672960001n);
+      i64Const(42_949_672_960_001n);
       push(OP_I64_MUL);
       i64Const(32n);
       push(OP_I64_SHR_U);
@@ -1081,7 +1085,7 @@ function buildPackChunkFuncBody(): number[] {
 
     // Reached fEnd with NO '.' and NO 'e' -> Pure integer fast exit
     localGet(55);
-    i64Const(9007199254740991n);
+    i64Const(9_007_199_254_740_991n);
     push(OP_I64_GT_U);
     fOpenIf();
     fAbort();
@@ -1117,7 +1121,7 @@ function buildPackChunkFuncBody(): number[] {
     emitIs8Digits(56);
     push(OP_I32_EQZ, OP_BR_IF, fDepth - dFrac8Break);
     localGet(55);
-    i64Const(100000000n);
+    i64Const(100_000_000n);
     push(OP_I64_MUL);
     emitParse8Digits(56);
     push(OP_I64_ADD);
@@ -1201,7 +1205,7 @@ function buildPackChunkFuncBody(): number[] {
     fEnd();
 
     localGet(55);
-    i64Const(9007199254740991n);
+    i64Const(9_007_199_254_740_991n);
     push(OP_I64_GT_U);
     fOpenIf();
     localGet(21);
@@ -1283,7 +1287,7 @@ function buildPackChunkFuncBody(): number[] {
     localGet(37);
     localSet(35);
     localGet(55);
-    i64Const(9007199254740991n);
+    i64Const(9_007_199_254_740_991n);
     push(OP_I64_GT_U);
     fOpenIf();
     i32Const(1);
@@ -1325,7 +1329,7 @@ function buildPackChunkFuncBody(): number[] {
     push(OP_I64_EXTEND_I32_U);
     push(OP_I64_ADD);
     localTee(55);
-    i64Const(9007199254740991n);
+    i64Const(9_007_199_254_740_991n);
     push(OP_I64_GT_U);
     fOpenIf();
     i32Const(1);
@@ -1794,7 +1798,7 @@ function buildPackChunkFuncBody(): number[] {
   push(OP_I32_SHL);
   localTee(44); // address of the first tape event, relative to TAPE_OFFSET
   push(OP_I64_LOAD, 0x02, ...uleb(TAPE_OFFSET));
-  i64Const(0x3_0000_0003n);
+  i64Const(0x3_00_00_00_03n);
   push(OP_I64_AND);
   i64Const(0);
   push(OP_I64_EQ, OP_IF, VOID);
@@ -2343,7 +2347,7 @@ function buildPackChunkFuncBody(): number[] {
   push(OP_IF, VOID);
   localGet(21);
   push(OP_I32_LOAD, 0x00, ...uleb(INPUT_OFFSET));
-  i32Const(0x65757274); // "true"
+  i32Const(0x65_75_72_74); // "true"
   push(OP_I32_EQ);
   push(OP_IF, VOID);
   localGet(7);
@@ -2377,7 +2381,7 @@ function buildPackChunkFuncBody(): number[] {
   push(OP_IF, VOID);
   localGet(21);
   push(OP_I32_LOAD, 0x00, ...uleb(INPUT_OFFSET));
-  i32Const(0x736c6166); // "fals"
+  i32Const(0x73_6c_61_66); // "fals"
   push(OP_I32_EQ);
   localGet(21);
   push(OP_I32_LOAD8_U, 0x00, ...uleb(INPUT_OFFSET + 4));
@@ -2462,7 +2466,7 @@ function buildPackChunkFuncBody(): number[] {
   ];
 }
 
-function buildPackAllF64FuncBody(): number[] {
+function buildPackAllF64FuncBody(): Array<number> {
   // Params:
   //   0: pStart
   //   1: chunkLen
@@ -2493,8 +2497,8 @@ function buildPackAllF64FuncBody(): number[] {
   //  24: swarW8
   // Locals (f64):
   //  25: fval
-  const code: number[] = [];
-  const push = (...xs: number[]) => code.push(...xs);
+  const code: Array<number> = [];
+  const push = (...xs: Array<number>) => code.push(...xs);
   const i32Const = (n: number) => push(OP_I32_CONST, ...sleb(n | 0));
   const i64Const = (n: bigint | number) =>
     push(OP_I64_CONST, ...(typeof n === "bigint" ? sleb64(BigInt.asIntN(64, n)) : sleb(n)));
@@ -2661,14 +2665,14 @@ function buildPackAllF64FuncBody(): number[] {
 
   const emitIs8Digits = (wLocal: number) => {
     localGet(wLocal);
-    i64Const(0xf0f0f0f0f0f0f0f0n);
+    i64Const(0xf0_f0_f0_f0_f0_f0_f0_f0n);
     push(OP_I64_AND);
-    i64Const(0x3030303030303030n);
+    i64Const(0x30_30_30_30_30_30_30_30n);
     push(OP_I64_XOR);
     localGet(wLocal);
-    i64Const(0x0606060606060606n);
+    i64Const(0x06_06_06_06_06_06_06_06n);
     push(OP_I64_ADD);
-    i64Const(0x4040404040404040n);
+    i64Const(0x40_40_40_40_40_40_40_40n);
     push(OP_I64_AND);
     push(OP_I64_OR);
     i64Const(0n);
@@ -2677,21 +2681,21 @@ function buildPackAllF64FuncBody(): number[] {
 
   const emitParse8Digits = (wLocal: number) => {
     localGet(wLocal);
-    i64Const(0x0f0f0f0f0f0f0f0fn);
+    i64Const(0x0f_0f_0f_0f_0f_0f_0f_0fn);
     push(OP_I64_AND);
     i64Const(2561n);
     push(OP_I64_MUL);
     i64Const(8n);
     push(OP_I64_SHR_U);
-    i64Const(0x00ff00ff00ff00ffn);
+    i64Const(0x00_ff_00_ff_00_ff_00_ffn);
     push(OP_I64_AND);
-    i64Const(6553601n);
+    i64Const(6_553_601n);
     push(OP_I64_MUL);
     i64Const(16n);
     push(OP_I64_SHR_U);
-    i64Const(0x0000ffff0000ffffn);
+    i64Const(0x00_00_ff_ff_00_00_ff_ffn);
     push(OP_I64_AND);
-    i64Const(42949672960001n);
+    i64Const(42_949_672_960_001n);
     push(OP_I64_MUL);
     i64Const(32n);
     push(OP_I64_SHR_U);
@@ -2740,7 +2744,7 @@ function buildPackAllF64FuncBody(): number[] {
   push(OP_I32_GT_U); // >18 digits -> unsafe/re-parse cleanly on general path
   push(OP_I32_OR);
   localGet(23);
-  i64Const(9007199254740991n);
+  i64Const(9_007_199_254_740_991n);
   push(OP_I64_GT_U); // unsafe int (> MAX_SAFE_INTEGER)
   push(OP_I32_OR);
   openIf();
@@ -2799,7 +2803,7 @@ function buildPackAllF64FuncBody(): number[] {
   emitIs8Digits(24);
   openIf();
   localGet(23);
-  i64Const(100000000n);
+  i64Const(100_000_000n);
   push(OP_I64_MUL);
   emitParse8Digits(24);
   push(OP_I64_ADD);
@@ -2874,7 +2878,7 @@ function buildPackAllF64FuncBody(): number[] {
   localSet(25);
   elseB();
   localGet(23);
-  i64Const(9007199254740991n);
+  i64Const(9_007_199_254_740_991n);
   push(OP_I64_LE_U);
   localGet(16);
   i32Const(22);
@@ -3058,7 +3062,7 @@ function buildPackAllF64FuncBody(): number[] {
   localSet(25);
   elseB();
   localGet(23);
-  i64Const(9007199254740991n);
+  i64Const(9_007_199_254_740_991n);
   push(OP_I64_LE_U);
   localGet(20);
   i32Const(22);
@@ -3256,11 +3260,11 @@ function buildPackerModule(): Uint8Array {
 function buildEncodeModule(): Uint8Array {
   const [src, dst, meta, rows, width, delim, crlf, col, flags, len, copied] =
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
-  const get = (i: number) => [OP_LOCAL_GET, i];
-  const set = (i: number) => [OP_LOCAL_SET, i];
-  const k = (i: number) => [OP_I32_CONST, ...sleb(i)];
-  const add = (i: number, value: number[]) => [...get(i), ...value, OP_I32_ADD, ...set(i)];
-  const put = (byte: number[]) => [...get(dst), ...byte, OP_I32_STORE8, 0, 0, ...add(dst, k(1))];
+  const get = wasmGet;
+  const set = wasmSet;
+  const k = wasmI32Const;
+  const add = (i: number, value: Array<number>) => [...get(i), ...value, OP_I32_ADD, ...set(i)];
+  const put = (byte: Array<number>) => [...get(dst), ...byte, OP_I32_STORE8, 0, 0, ...add(dst, k(1))];
   const quote = [...get(dst), ...k(34), OP_I32_STORE8, 0, 0, ...add(dst, get(flags))];
   const body = [
     1, 4, TYPE_I32,

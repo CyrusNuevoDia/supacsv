@@ -1,14 +1,10 @@
 import type { CSVCell, CSVCastOption, CSVDeserializeMap } from "../types";
 
 export const DEFAULT_DESERIALIZE: CSVDeserializeMap = {
-  string(value: string): string {
-    return String(value);
-  },
-  number(value: string): number {
-    return Number(value);
-  },
+  string: String,
+  number: Number,
   boolean(value: string): boolean {
-    if (value === "false" || value === "0" || value === "") return false;
+    if (value === "false" || value === "0" || value === "") {return false;}
     return Boolean(value);
   },
 };
@@ -39,9 +35,10 @@ const POW10 = [
 export const POW10_F64 = /*#__PURE__*/ new Float64Array(POW10);
 
 const ASCII_DECODER = /*#__PURE__*/ new TextDecoder("ascii");
-const USE_SUBSTRING = typeof (globalThis as Record<string, unknown>).Bun !== "undefined";
+const USE_SUBSTRING = (globalThis as Record<string, unknown>).Bun !== undefined;
 
 function sliceStr(s: string, start: number, end: number): string {
+  // oxlint-disable-next-line unicorn/prefer-string-slice -- JSC substring is faster than slice on Bun
   return USE_SUBSTRING ? s.substring(start, end) : s.slice(start, end);
 }
 
@@ -51,13 +48,13 @@ function sliceStr(s: string, start: number, end: number): string {
  */
 export function parseNumberFromString(str: string, start: number, end: number): number | undefined {
   const len = end - start;
-  if (len <= 0) return undefined;
+  if (len <= 0) {return undefined;}
 
   let i = start;
   let neg = false;
   let c0 = str.charCodeAt(i);
   if (c0 === 45 || c0 === 43) {
-    if (len === 1) return undefined;
+    if (len === 1) {return undefined;}
     neg = c0 === 45;
     c0 = str.charCodeAt(++i);
   }
@@ -82,7 +79,7 @@ export function parseNumberFromString(str: string, start: number, end: number): 
             return undefined;
           }
         }
-        if (end - numStart > 16) return parseFloatValidatedString(str, start, end);
+        if (end - numStart > 16) {return parseFloatValidatedString(str, start, end);}
         const val = fracDigits > 0 ? acc / POW10_F64[fracDigits]! : acc;
         return neg && val !== 0 ? -val : val;
       } else if (ch === 101 || ch === 69) {
@@ -91,7 +88,7 @@ export function parseNumberFromString(str: string, start: number, end: number): 
         return undefined;
       }
     }
-    if (end - numStart > 15) return parseFloatValidatedString(str, start, end);
+    if (end - numStart > 15) {return parseFloatValidatedString(str, start, end);}
     return neg && acc !== 0 ? -acc : acc;
   }
 
@@ -100,9 +97,9 @@ export function parseNumberFromString(str: string, start: number, end: number): 
 
 function parseFloatValidatedString(str: string, start: number, end: number): number | undefined {
   const text = str.slice(start, end);
-  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return undefined;
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) {return undefined;}
   const num = Number(text);
-  if (!Number.isFinite(num) || (!Number.isSafeInteger(num) && !/[.eE]/.test(text))) return undefined;
+  if (!Number.isFinite(num) || (!Number.isSafeInteger(num) && !/[.eE]/.test(text))) {return undefined;}
   return num || 0;
 }
 
@@ -111,13 +108,13 @@ function parseFloatValidatedString(str: string, start: number, end: number): num
  */
 export function parseNumberFromBytes(bytes: Uint8Array, start: number, end: number): number | undefined {
   const len = end - start;
-  if (len <= 0) return undefined;
+  if (len <= 0) {return undefined;}
 
   let i = start;
   let neg = false;
   let b0 = bytes[i]!;
   if (b0 === 45) {
-    if (len === 1) return undefined;
+    if (len === 1) {return undefined;}
     neg = true;
     i++;
     b0 = bytes[i]!;
@@ -143,7 +140,7 @@ export function parseNumberFromBytes(bytes: Uint8Array, start: number, end: numb
             return undefined;
           }
         }
-        if (end - numStart > 16) return parseFloatValidatedBytes(bytes, start, end);
+        if (end - numStart > 16) {return parseFloatValidatedBytes(bytes, start, end);}
         const val = fracDigits > 0 ? acc / POW10_F64[fracDigits]! : acc;
         return neg && val !== 0 ? -val : val;
       } else if (b === 101 || b === 69) {
@@ -152,7 +149,7 @@ export function parseNumberFromBytes(bytes: Uint8Array, start: number, end: numb
         return undefined;
       }
     }
-    if (end - numStart > 15 && !Number.isSafeInteger(acc)) return undefined;
+    if (end - numStart > 15 && !Number.isSafeInteger(acc)) {return undefined;}
     return neg && acc !== 0 ? -acc : acc;
   }
 
@@ -168,23 +165,23 @@ export function parseFloatValidatedBytes(bytes: Uint8Array, start: number, end: 
   let dot = -1;
   for (; i < end; i++) {
     const b = bytes[i]!;
-    if (b >= 48 && b <= 57) mantissa = mantissa * 10 + (b - 48);
-    else if (b === 46 && dot < 0) dot = i;
-    else break;
+    if (b >= 48 && b <= 57) {mantissa = mantissa * 10 + (b - 48);}
+    else if (b === 46 && dot < 0) {dot = i;}
+    else {break;}
   }
-  if (i - mantissaStart <= (dot < 0 ? 0 : 1)) return undefined;
+  if (i - mantissaStart <= (dot < 0 ? 0 : 1)) {return undefined;}
 
   let scale = dot < 0 ? 0 : dot + 1 - i;
   if (i < end) {
-    if (bytes[i] !== 101 && bytes[i] !== 69) return undefined;
+    if (bytes[i] !== 101 && bytes[i] !== 69) {return undefined;}
     i++;
     const minus = bytes[i] === 45;
-    if (minus || bytes[i] === 43) i++;
-    if (i >= end) return undefined;
+    if (minus || bytes[i] === 43) {i++;}
+    if (i >= end) {return undefined;}
     let exponent = 0;
     for (; i < end; i++) {
       const digit = bytes[i]! - 48;
-      if (digit < 0 || digit > 9) return undefined;
+      if (digit < 0 || digit > 9) {return undefined;}
       exponent = exponent * 10 + digit;
     }
     scale += minus ? -exponent : exponent;
@@ -204,8 +201,8 @@ export function parseFloatValidatedBytes(bytes: Uint8Array, start: number, end: 
 
 export function parseBooleanFromString(str: string, start: number, end: number): boolean | undefined {
   const len = end - start;
-  if (len === 4 && str.startsWith("true", start)) return true;
-  if (len === 5 && str.startsWith("false", start)) return false;
+  if (len === 4 && str.startsWith("true", start)) {return true;}
+  if (len === 5 && str.startsWith("false", start)) {return false;}
   return undefined;
 }
 
@@ -234,16 +231,16 @@ export function parseBooleanFromBytes(bytes: Uint8Array, start: number, end: num
 }
 
 export function castUnquotedString(str: string, start: number, end: number): CSVCell {
-  if (start >= end) return "";
+  if (start >= end) {return "";}
   const first = str.charCodeAt(start);
   if (first < 128) {
     const lead = CAST_LEAD[first]!;
     if (lead === 1) {
       const num = parseNumberFromString(str, start, end);
-      if (num !== undefined) return num;
+      if (num !== undefined) {return num;}
     } else if (lead === 2) {
       const bool = parseBooleanFromString(str, start, end);
-      if (bool !== undefined) return bool;
+      if (bool !== undefined) {return bool;}
     }
   }
   return sliceStr(str, start, end);
@@ -255,28 +252,28 @@ export function castUnquotedBytes(
   end: number,
   decodeSlice: (bytes: Uint8Array, start: number, end: number) => string
 ): CSVCell {
-  if (start >= end) return "";
+  if (start >= end) {return "";}
   const lead = CAST_LEAD[bytes[start]!]!;
   if (lead === 1) {
     const num = parseNumberFromBytes(bytes, start, end);
-    if (num !== undefined) return num;
+    if (num !== undefined) {return num;}
   } else if (lead === 2) {
     const bool = parseBooleanFromBytes(bytes, start, end);
-    if (bool !== undefined) return bool;
+    if (bool !== undefined) {return bool;}
   }
   return decodeSlice(bytes, start, end);
 }
 
 export function inferValueKind(val: CSVCell): number {
-  if (typeof val === "number") return COL_NUM;
-  if (typeof val === "boolean") return COL_BOOL;
-  if (val === "") return COL_UNKNOWN;
+  if (typeof val === "number") {return COL_NUM;}
+  if (typeof val === "boolean") {return COL_BOOL;}
+  if (val === "") {return COL_UNKNOWN;}
   return COL_STR;
 }
 
 export function mergeColumnKind(prev: number, next: number): number {
-  if (next === COL_UNKNOWN) return prev;
-  if (prev === COL_UNKNOWN) return next;
+  if (next === COL_UNKNOWN) {return prev;}
+  if (prev === COL_UNKNOWN) {return next;}
   return prev === next ? prev : COL_MIXED;
 }
 
@@ -285,12 +282,13 @@ export type CompiledParseCastFn = (value: string) => unknown;
 export function compileParseCasts(
   cast: CSVCastOption,
   deserialize: CSVDeserializeMap
-): CompiledParseCastFn[] | null {
-  if (!Array.isArray(cast)) return null;
+): Array<CompiledParseCastFn> | null {
+  if (!Array.isArray(cast)) {return null;}
 
-  const compiled = new Array<CompiledParseCastFn>(cast.length);
-  for (let i = 0; i < cast.length; i++) {
-    const entry = cast[i];
+  const castList = cast as ReadonlyArray<unknown>;
+  const compiled = new Array<CompiledParseCastFn>(castList.length);
+  for (let i = 0; i < castList.length; i++) {
+    const entry = castList[i];
     if (typeof entry === "function") {
       compiled[i] = entry as CompiledParseCastFn;
     } else if (typeof entry === "string") {

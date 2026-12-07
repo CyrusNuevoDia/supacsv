@@ -1,5 +1,5 @@
 export type CSVCell = string | number | boolean;
-export type CSVRow = CSVCell[];
+export type CSVRow = Array<CSVCell>;
 export type CSVObjectRow<T = Record<string, CSVCell>> = T;
 
 export type CSVParseInput = string | Uint8Array;
@@ -12,10 +12,10 @@ export type CSVAsyncStreamInput =
   | AsyncIterable<Uint8Array | string>;
 export type CSVStreamInput = CSVSyncStreamInput | CSVAsyncStreamInput;
 
-export type CSVEncodeRow = readonly unknown[] | Record<string, unknown>;
+export type CSVEncodeRow = ReadonlyArray<unknown> | Record<string, unknown>;
 export type CSVEncodeInput =
-  | readonly CSVEncodeRow[]
-  | Record<string, Float64Array | readonly unknown[]>;
+  | ReadonlyArray<CSVEncodeRow>
+  | Record<string, Float64Array | ReadonlyArray<unknown>>;
 export type CSVSyncStreamEncodeInput =
   | CSVEncodeInput
   | Iterable<CSVEncodeRow>;
@@ -47,17 +47,17 @@ export type CSVCustomEncodeCast = (this: CSVSerializeMap, value: unknown) => unk
 
 export type CSVCastOption =
   | boolean
-  | readonly (CSVParseCastName | CSVEncodeCastName | CSVCustomParseCast | CSVCustomEncodeCast)[];
+  | ReadonlyArray<CSVParseCastName | CSVEncodeCastName | CSVCustomParseCast | CSVCustomEncodeCast>;
 
-export type CSVColumnData = Float64Array | string[] | boolean[] | unknown[];
+export type CSVColumnData = Float64Array | Array<string> | Array<boolean> | Array<unknown>;
 export type CSVColumnarResult = Record<string, CSVColumnData>;
 
 export interface CSVOptions {
-  header?: boolean | readonly string[];
+  header?: boolean | ReadonlyArray<string>;
   cast?: CSVCastOption;
   delimiter?: string;
   newline?: string;
-  columns?: readonly string[];
+  columns?: ReadonlyArray<string>;
   layout?: "rows" | "columns";
   skip?: number;
   limit?: number;
@@ -71,27 +71,27 @@ export interface CSVDeserializeMap {
 }
 
 export interface CSVSerializeMap {
-  object: (value: Record<string, unknown>) => unknown[];
-  array: (value: readonly unknown[]) => unknown[];
+  object: (value: Record<string, unknown>) => Array<unknown>;
+  array: (value: ReadonlyArray<unknown>) => Array<unknown>;
   string: (value: unknown) => string;
   null: (value: unknown) => string;
   primitive: (value: unknown) => unknown;
-  [key: string]: ((value: any) => any) | undefined;
+  [key: string]: ((value: never) => unknown) | undefined;
 }
 
 export interface ResolvedParseOptions {
-  header: boolean | readonly string[];
+  header: boolean | ReadonlyArray<string>;
   cast: CSVCastOption;
   lineDelimiter: string;
   cellDelimiter: string;
-  columns?: readonly string[];
+  columns?: ReadonlyArray<string>;
   layout?: "rows" | "columns";
   skip?: number;
   limit?: number;
 }
 
 export interface ResolvedEncodeOptions {
-  header: boolean | readonly string[];
+  header: boolean | ReadonlyArray<string>;
   cast: CSVCastOption;
   lineDelimiter: string;
   cellDelimiter: string;

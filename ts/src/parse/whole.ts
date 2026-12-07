@@ -17,6 +17,8 @@ import {
 import type { skipRowsString } from "./skip";
 import { parseString, parseStringRows } from "./string";
 
+const LIMIT_SENTINEL = /*#__PURE__*/ new Error("limit");
+
 function emptyResult(options: CSVOptions): unknown {
   return options.layout === "columns" && (options.header ?? true) ? {} : [];
 }
@@ -37,7 +39,7 @@ function parseWhole<Input extends CSVParseInput>(
     callback?: CSVRowCallback
   ) => unknown,
   callback?: CSVRowCallback
-): unknown {
+): Array<unknown> | CSVColumnarResult | Array<CSVColumnData> | undefined {
   const resolved = {
     header: options.header ?? true,
     cast: options.cast ?? true,
@@ -46,15 +48,23 @@ function parseWhole<Input extends CSVParseInput>(
     columns: options.columns,
     layout: options.layout,
   };
-  if (options.limit === undefined) return engine(data, resolved, DEFAULT_DESERIALIZE, callback);
+  if (options.limit === undefined) {
+    return engine(data, resolved, DEFAULT_DESERIALIZE, callback) as
+      | Array<unknown>
+      | CSVColumnarResult
+      | Array<CSVColumnData>
+      | undefined;
+  }
 
   const limit = Math.max(0, Math.floor(options.limit));
-  if (limit === 0) return emptyResult(options);
+  if (limit === 0) {
+    return emptyResult(options) as Array<unknown> | CSVColumnarResult | Array<CSVColumnData>;
+  }
 
   if (resolved.layout === "columns" && !callback) {
     // Later rows determine column types even when the caller requests a shorter view.
-    const columns = engine(data, resolved, DEFAULT_DESERIALIZE) as CSVColumnarResult | CSVColumnData[];
-    if (Array.isArray(columns)) return columns.map(column => sliceColumn(column, limit));
+    const columns = engine(data, resolved, DEFAULT_DESERIALIZE) as CSVColumnarResult | Array<CSVColumnData>;
+    if (Array.isArray(columns)) {return columns.map(column => sliceColumn(column, limit));}
     // The collector has already defined __proto__ as an own data property.
     for (const name of Object.keys(columns)) {
       columns[name] = sliceColumn(columns[name]!, limit);
@@ -62,17 +72,16 @@ function parseWhole<Input extends CSVParseInput>(
     return columns;
   }
 
-  const rows: unknown[] = [];
-  const done = Symbol();
+  const rows: Array<unknown> = [];
   let count = 0;
   try {
     engine(data, resolved, DEFAULT_DESERIALIZE, (row, index) => {
-      if (callback) callback(row, index);
-      else rows.push(row);
-      if (++count >= limit) throw done;
+      if (callback) {callback(row, index);}
+      else {rows.push(row);}
+      if (++count >= limit) {throw LIMIT_SENTINEL;}
     });
   } catch (error) {
-    if (error !== done) throw error;
+    if (error !== LIMIT_SENTINEL) {throw error;}
   }
   return rows;
 }
@@ -84,9 +93,9 @@ export function parseStringInput(
 ): unknown {
   const skip = Math.floor(options.skip ?? 0);
   if (skip > 0) {
-    if (data.charCodeAt(0) === 0xfeff) data = data.slice(1);
+    if (data.charCodeAt(0) === 0xfe_ff) {data = data.slice(1);}
     const { offset } = skipRows(data, skip, false, false, options.newline);
-    if (offset === data.length) return emptyResult(options);
+    if (offset === data.length) {return emptyResult(options);}
     data = data.slice(offset);
   }
   const newline = options.newline || detectLineDelimiter(data);
@@ -105,9 +114,9 @@ function readByteRows(
 export function parseByteInput(data: Uint8Array, options: CSVOptions = {}, callback?: CSVRowCallback): unknown {
   const skip = Math.floor(options.skip ?? 0);
   if (skip > 0) {
-    if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) data = data.subarray(3);
+    if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) {data = data.subarray(3);}
     const { offset } = skipRowsBytes(data, skip, false, false, options.newline);
-    if (offset === data.length) return emptyResult(options);
+    if (offset === data.length) {return emptyResult(options);}
     data = data.subarray(offset);
   }
   const newline = options.newline || detectLineDelimiterBytes(data);

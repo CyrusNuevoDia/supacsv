@@ -29,62 +29,68 @@ export function detectDelimiter(input: CSVParseInput, newline?: string): string 
 
 export function parseString(
   data: string,
-  options: CSVOptions & { header?: true | readonly string[]; layout: "columns" }
+  options: CSVOptions & { header?: true | ReadonlyArray<string>; layout: "columns" }
 ): CSVColumnarResult;
 export function parseString(
   data: string,
   options: CSVOptions & { header: false; layout: "columns" }
-): CSVColumnData[];
-export function parseString<T = any[]>(
+): Array<CSVColumnData>;
+/* oxlint-disable typescript/no-explicit-any -- preserve v1.0 public generic defaults */
+export function parseString<T = Array<any>>(
   data: string,
   options: CSVOptions & { header: false }
-): T[];
+): Array<T>;
 export function parseString<T = Record<string, any>>(
   data: string,
   options?: CSVOptions
-): T[];
-export function parseString(data: string, options?: CSVOptions): any {
+): Array<T>;
+/* oxlint-enable typescript/no-explicit-any */
+export function parseString(data: string, options?: CSVOptions): unknown {
   return parseStringInput(data, options, skipRowsString);
 }
 
 export function parseBytes(
   data: Uint8Array,
-  options: CSVOptions & { header?: true | readonly string[]; layout: "columns" }
+  options: CSVOptions & { header?: true | ReadonlyArray<string>; layout: "columns" }
 ): CSVColumnarResult;
 export function parseBytes(
   data: Uint8Array,
   options: CSVOptions & { header: false; layout: "columns" }
-): CSVColumnData[];
-export function parseBytes<T = any[]>(
+): Array<CSVColumnData>;
+/* oxlint-disable typescript/no-explicit-any -- preserve v1.0 public generic defaults */
+export function parseBytes<T = Array<any>>(
   data: Uint8Array,
   options: CSVOptions & { header: false }
-): T[];
+): Array<T>;
 export function parseBytes<T = Record<string, any>>(
   data: Uint8Array,
   options?: CSVOptions
-): T[];
-export function parseBytes(data: Uint8Array, options?: CSVOptions): any {
+): Array<T>;
+/* oxlint-enable typescript/no-explicit-any */
+export function parseBytes(data: Uint8Array, options?: CSVOptions): unknown {
   return parseByteInput(data, options);
 }
 
 export function parse(
   data: CSVParseInput,
-  options: CSVOptions & { header?: true | readonly string[]; layout: "columns" }
+  options: CSVOptions & { header?: true | ReadonlyArray<string>; layout: "columns" }
 ): CSVColumnarResult;
 export function parse(
   data: CSVParseInput,
   options: CSVOptions & { header: false; layout: "columns" }
-): CSVColumnData[];
-export function parse<T = any[]>(
+): Array<CSVColumnData>;
+/* oxlint-disable typescript/no-explicit-any -- preserve v1.0 public generic defaults */
+export function parse<T = Array<any>>(
   data: CSVParseInput,
   options: CSVOptions & { header: false }
-): T[];
+): Array<T>;
 export function parse<T = Record<string, any>>(
   data: CSVParseInput,
   options?: CSVOptions
-): T[];
-export function parse<T = any>(data: CSVParseInput, options?: CSVOptions): any {
-  if (typeof data === "string") return parseStringInput(data, options, skipRowsWithWASM);
-  if (data instanceof Uint8Array) return parseBytes<T>(data, options);
+): Array<T>;
+/* oxlint-enable typescript/no-explicit-any */
+export function parse(data: CSVParseInput, options?: CSVOptions): unknown {
+  if (typeof data === "string") {return parseStringInput(data, options, skipRowsWithWASM);}
+  if (data instanceof Uint8Array) {return parseBytes(data, options);}
   throw new Error("Incompatible format!");
 }

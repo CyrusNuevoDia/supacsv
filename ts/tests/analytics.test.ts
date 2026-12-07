@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import * as CSV from "../src/index";
+import { parse, stream, stringify } from "../src/index";
+
+const CSV = { parse, stream, stringify };
 
 const enc = new TextEncoder();
 
@@ -33,7 +35,7 @@ describe("columns projection and layout: 'columns' analytics modes", () => {
         yield bytes.subarray(i, i + 7);
       }
     }
-    const asyncOut: unknown[] = [];
+    const asyncOut: Array<unknown> = [];
     for await (const row of CSV.stream.parse(chunkedBytes(), opts)) {
       asyncOut.push(row);
     }
@@ -41,7 +43,7 @@ describe("columns projection and layout: 'columns' analytics modes", () => {
 
     // Large >10KB input to exercise WASM SIMD128 chunk path
     const header = "id,name,score,active,notes\r\n";
-    const bigRows: string[] = [];
+    const bigRows: Array<string> = [];
     for (let i = 0; i < 400; i++) {
       bigRows.push(
         i % 5 === 0
@@ -132,7 +134,7 @@ describe("columns projection and layout: 'columns' analytics modes", () => {
   });
 
   test("layout: 'columns' combined with columns projection matches across string and WASM (>10KB)", () => {
-    const rows: string[] = ["id,cut,price,x,y,z"];
+    const rows: Array<string> = ["id,cut,price,x,y,z"];
     for (let i = 0; i < 1200; i++) {
       rows.push(`${i},"Ideal",${300 + i},${(i * 0.1).toFixed(2)},${(i * 0.2).toFixed(2)},${i % 3 === 0 ? "bad" : i}`);
     }
@@ -160,12 +162,12 @@ describe("columns projection and layout: 'columns' analytics modes", () => {
     expect(wasmCols.cut).toEqual(strCols.cut);
     // z is mixed -> normalized to uniform string[]
     expect(Array.isArray(strCols.z)).toBe(true);
-    expect((strCols.z as string[])[0]).toBe("bad");
-    expect((strCols.z as string[])[1]).toBe("1");
+    expect((strCols.z as Array<string>)[0]).toBe("bad");
+    expect((strCols.z as Array<string>)[1]).toBe("1");
     expect(wasmCols.z).toEqual(strCols.z);
     // missing -> array of undefined
-    expect((strCols.missing as unknown[]).length).toBe(1200);
-    expect((strCols.missing as unknown[])[0]).toBeUndefined();
+    expect((strCols.missing as Array<unknown>).length).toBe(1200);
+    expect((strCols.missing as Array<unknown>)[0]).toBeUndefined();
     expect(wasmCols.missing).toEqual(strCols.missing);
   });
 

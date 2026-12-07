@@ -23,7 +23,8 @@ import type {
 
 const STREAM_ENCODE_CHUNK_ROWS = 2000;
 
-export function parse<T = any[]>(
+/* oxlint-disable typescript/no-explicit-any -- preserve v1.0 public generic defaults */
+export function parse<T = Array<any>>(
   source: CSVSyncStreamInput,
   options: CSVOptions & { header: false }
 ): IterableIterator<T>;
@@ -35,7 +36,7 @@ export function parse<T = Record<string, any>>(
   source: CSVSyncStreamInput,
   callback: (record: T, index: number) => void
 ): void;
-export function parse<T = any[]>(
+export function parse<T = Array<any>>(
   source: CSVSyncStreamInput,
   options: CSVOptions & { header: false },
   callback: (record: T, index: number) => void
@@ -45,7 +46,7 @@ export function parse<T = Record<string, any>>(
   options: CSVOptions,
   callback: (record: T, index: number) => void
 ): void;
-export function parse<T = any[]>(
+export function parse<T = Array<any>>(
   source: CSVAsyncStreamInput,
   options: CSVOptions & { header: false }
 ): AsyncIterableIterator<T>;
@@ -57,7 +58,7 @@ export function parse<T = Record<string, any>>(
   source: CSVAsyncStreamInput,
   callback: (record: T, index: number) => void
 ): Promise<void>;
-export function parse<T = any[]>(
+export function parse<T = Array<any>>(
   source: CSVAsyncStreamInput,
   options: CSVOptions & { header: false },
   callback: (record: T, index: number) => void
@@ -67,7 +68,8 @@ export function parse<T = Record<string, any>>(
   options: CSVOptions,
   callback: (record: T, index: number) => void
 ): Promise<void>;
-export function parse<T = any>(
+/* oxlint-enable typescript/no-explicit-any */
+export function parse<T = unknown>(
   source: CSVStreamInput,
   optionsOrCallback?: CSVOptions | ((record: T, index: number) => void),
   callback?: (record: T, index: number) => void
@@ -82,7 +84,7 @@ export function parse<T = any>(
   ) as IterableIterator<T> | AsyncIterableIterator<T> | void | Promise<void>;
 }
 
-function isAsyncIterable(value: unknown): value is AsyncIterable<CSVEncodeRow> {
+function isAsyncIterable<T>(value: T): value is Extract<T, AsyncIterable<CSVEncodeRow>> {
   return (
     value !== null &&
     typeof value === "object" &&
@@ -91,7 +93,7 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<CSVEncodeRow> {
   );
 }
 
-function isSyncIterable(value: unknown): value is Iterable<CSVEncodeRow> {
+function isSyncIterable<T>(value: T): value is Extract<T, Iterable<CSVEncodeRow>> {
   return (
     value !== null &&
     typeof value === "object" &&
@@ -102,12 +104,12 @@ function isSyncIterable(value: unknown): value is Iterable<CSVEncodeRow> {
 
 function createBatchEncoder(options?: CSVOptions) {
   let resolved: ResolvedEncodeOptions | undefined;
-  let keys: readonly string[] | null = null;
-  return (batch: CSVEncodeRow[]) => {
+  let keys: ReadonlyArray<string> | null = null;
+  return (batch: Array<CSVEncodeRow>) => {
     const first = resolved === undefined;
     resolved ??= resolveEncodeOptions(batch, options);
     const session = createEncodeSession(batch, resolved, DEFAULT_SERIALIZE, keys, first ? undefined : keys === null);
-    if (first) keys = session.objectKeys;
+    if (first) {keys = session.objectKeys;}
     const text = session.encodeRange(0, batch.length, first);
     return first ? text : resolved.lineDelimiter + text;
   };
@@ -130,15 +132,15 @@ function* stringifySyncGenerator(
     const total = session.totalRows;
     if (total === 0) {
       const headerChunk = session.encodeRange(0, 0, true);
-      if (headerChunk.length > 0) yield headerChunk;
+      if (headerChunk.length > 0) {yield headerChunk;}
       return;
     }
     const nl = session.lineDelimiter;
     for (let start = 0; start < total; start += STREAM_ENCODE_CHUNK_ROWS) {
       const end = Math.min(start + STREAM_ENCODE_CHUNK_ROWS, total);
       const chunk = session.encodeRange(start, end, start === 0);
-      if (end < total) yield chunk + nl;
-      else if (chunk) yield chunk;
+      if (end < total) {yield chunk + nl;}
+      else if (chunk) {yield chunk;}
     }
     return;
   }
@@ -149,15 +151,15 @@ function* stringifySyncGenerator(
     const total = session.totalRows;
     if (total === 0) {
       const headerChunk = session.encodeRange(0, 0, true);
-      if (headerChunk.length > 0) yield headerChunk;
+      if (headerChunk.length > 0) {yield headerChunk;}
       return;
     }
     const nl = session.lineDelimiter;
     for (let start = 0; start < total; start += STREAM_ENCODE_CHUNK_ROWS) {
       const end = Math.min(start + STREAM_ENCODE_CHUNK_ROWS, total);
       const chunk = session.encodeRange(start, end, start === 0);
-      if (end < total) yield chunk + nl;
-      else if (chunk) yield chunk;
+      if (end < total) {yield chunk + nl;}
+      else if (chunk) {yield chunk;}
     }
     return;
   }
@@ -166,7 +168,7 @@ function* stringifySyncGenerator(
     throw new Error("Incompatible format!");
   }
 
-  const batch: CSVEncodeRow[] = [];
+  const batch: Array<CSVEncodeRow> = [];
   const encode = createBatchEncoder(options);
   for (const row of data) {
     batch.push(row);
@@ -175,14 +177,14 @@ function* stringifySyncGenerator(
       batch.length = 0;
     }
   }
-  if (batch.length) yield encode(batch);
+  if (batch.length) {yield encode(batch);}
 }
 
 async function* stringifyAsyncGenerator(
   data: CSVAsyncStreamEncodeInput,
   options?: CSVOptions
 ): AsyncIterableIterator<string> {
-  const batch: CSVEncodeRow[] = [];
+  const batch: Array<CSVEncodeRow> = [];
   const encode = createBatchEncoder(options);
   for await (const row of data) {
     batch.push(row);
@@ -191,7 +193,7 @@ async function* stringifyAsyncGenerator(
       batch.length = 0;
     }
   }
-  if (batch.length) yield encode(batch);
+  if (batch.length) {yield encode(batch);}
 }
 
 export function stringify(
@@ -218,7 +220,7 @@ function createChunkEncoder() {
   return (chunk: string, flush = false) => {
     const text = pending + chunk;
     const last = text.charCodeAt(text.length - 1);
-    if (!flush && last >= 0xd800 && last <= 0xdbff) {
+    if (!flush && last >= 0xd8_00 && last <= 0xdb_ff) {
       pending = text.slice(-1);
       return encodeUTF8String(text.slice(0, -1));
     }
@@ -232,9 +234,9 @@ function* bytesSyncGenerator(
   options?: CSVOptions
 ): IterableIterator<Uint8Array> {
   const encode = createChunkEncoder();
-  for (const chunk of stringifySyncGenerator(data, options)) yield encode(chunk);
+  for (const chunk of stringifySyncGenerator(data, options)) {yield encode(chunk);}
   const tail = encode("", true);
-  if (tail.length) yield tail;
+  if (tail.length) {yield tail;}
 }
 
 async function* bytesAsyncGenerator(
@@ -242,9 +244,9 @@ async function* bytesAsyncGenerator(
   options?: CSVOptions
 ): AsyncIterableIterator<Uint8Array> {
   const encode = createChunkEncoder();
-  for await (const chunk of stringifyAsyncGenerator(data, options)) yield encode(chunk);
+  for await (const chunk of stringifyAsyncGenerator(data, options)) {yield encode(chunk);}
   const tail = encode("", true);
-  if (tail.length) yield tail;
+  if (tail.length) {yield tail;}
 }
 
 export function bytes(

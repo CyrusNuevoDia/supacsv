@@ -5,11 +5,11 @@ import type { BooleanColumnChunk } from "./types";
  * more `Uint8Array` bitset chunks transferred zero-copy from workers.
  */
 export class BooleanColumn implements Iterable<boolean> {
-  readonly chunks: readonly BooleanColumnChunk[];
+  readonly chunks: ReadonlyArray<BooleanColumnChunk>;
   readonly length: number;
   readonly byteLength: number;
 
-  constructor(chunks: readonly BooleanColumnChunk[]) {
+  constructor(chunks: ReadonlyArray<BooleanColumnChunk>) {
     this.chunks = chunks;
     let totalRows = 0;
     let totalBytes = 0;
@@ -23,10 +23,10 @@ export class BooleanColumn implements Iterable<boolean> {
   }
 
   private locate(index: number): { chunk: BooleanColumnChunk; local: number } | null {
-    if (index < 0 || index >= this.length) return null;
+    if (index < 0 || index >= this.length) {return null;}
     const chunks = this.chunks;
     const n = chunks.length;
-    if (n === 1) return { chunk: chunks[0]!, local: index };
+    if (n === 1) {return { chunk: chunks[0]!, local: index };}
     let lo = 0;
     let hi = n - 1;
     while (lo <= hi) {
@@ -46,13 +46,13 @@ export class BooleanColumn implements Iterable<boolean> {
   /** Returns the boolean at `index`, or `undefined` if out of bounds. */
   get(index: number): boolean | undefined {
     const loc = this.locate(index);
-    if (!loc) return undefined;
+    if (!loc) {return undefined;}
     const { chunk, local } = loc;
     return ((chunk.bits[local >>> 3]! >>> (local & 7)) & 1) !== 0;
   }
 
   /** Materializes all cells into a standard `boolean[]`. */
-  toArray(): boolean[] {
+  toArray(): Array<boolean> {
     const out = new Array<boolean>(this.length);
     const chunks = this.chunks;
     let writeIdx = 0;

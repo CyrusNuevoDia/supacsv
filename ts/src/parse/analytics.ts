@@ -1,16 +1,17 @@
-import { createObjectRowBuilder, type ObjectRowBuilder } from "./row-builder";
+import { createObjectRowBuilder } from './row-builder';
+import type { ObjectRowBuilder } from './row-builder';
 import type { CSVColumnData, CSVColumnarResult } from "../types";
 
 export interface ColumnProjection {
-  readonly names: string[];
+  readonly names: Array<string>;
   readonly sourceIndices: Int32Array;
   readonly keepMask: Uint8Array;
   readonly maxSourceIndex: number;
 }
 
 export function createColumnProjection(
-  headers: readonly string[],
-  columns: readonly string[]
+  headers: ReadonlyArray<string>,
+  columns: ReadonlyArray<string>
 ): ColumnProjection {
   const headerIndex = new Map<string, number>();
   for (let i = 0; i < headers.length; i++) {
@@ -28,7 +29,7 @@ export function createColumnProjection(
     if (idx !== undefined) {
       sourceIndices[i] = idx;
       keepMask[idx] = 1;
-      if (idx > maxSourceIndex) maxSourceIndex = idx;
+      if (idx > maxSourceIndex) {maxSourceIndex = idx;}
     } else {
       sourceIndices[i] = -1;
     }
@@ -55,7 +56,7 @@ const INITIAL_COL_CAP = 1024;
 export class ColumnarCollector {
   private hasHeaders: boolean;
   private allowNumeric: boolean;
-  private names: string[] | null = null;
+  private names: Array<string> | null = null;
   /** @internal */
   sourceIndices: Int32Array | null = null;
   /** @internal */
@@ -63,9 +64,9 @@ export class ColumnarCollector {
   /** @internal */
   modes: Uint8Array = new Uint8Array(0);
   /** @internal */
-  f64Cols: (Float64Array | null)[] = [];
+  f64Cols: Array<Float64Array | null> = [];
   /** @internal */
-  arrCols: (unknown[] | null)[] = [];
+  arrCols: Array<Array<unknown> | null> = [];
   /** @internal */
   rowCount = 0;
   /** @internal */
@@ -81,11 +82,11 @@ export class ColumnarCollector {
   /** @internal */
   setInitialRowEstimate(rows: number): void {
     if (rows > INITIAL_COL_CAP) {
-      this.initCap = Math.min(rows, 262144);
+      this.initCap = Math.min(rows, 262_144);
     }
   }
 
-  initHeaders(headers: readonly string[], projection: ColumnProjection | null): void {
+  initHeaders(headers: ReadonlyArray<string>, projection: ColumnProjection | null): void {
     if (projection !== null) {
       this.names = projection.names;
       this.sourceIndices = projection.sourceIndices;
@@ -98,10 +99,10 @@ export class ColumnarCollector {
   }
 
   private ensureCols(needed: number): void {
-    if (needed <= this.colCount) return;
+    if (needed <= this.colCount) {return;}
     const prev = this.colCount;
     const nextModes = new Uint8Array(needed);
-    if (prev > 0) nextModes.set(this.modes);
+    if (prev > 0) {nextModes.set(this.modes);}
     this.modes = nextModes;
 
     for (let c = prev; c < needed; c++) {
@@ -125,7 +126,7 @@ export class ColumnarCollector {
   private promoteToArray(col: number, val: unknown, rowIdx: number): void {
     const old = this.f64Cols[col]!;
     const arr = new Array<unknown>(rowIdx + 1);
-    for (let i = 0; i < rowIdx; i++) arr[i] = old[i];
+    for (let i = 0; i < rowIdx; i++) {arr[i] = old[i];}
     arr[rowIdx] = val;
     this.f64Cols[col] = null;
     this.arrCols[col] = arr;
@@ -141,7 +142,7 @@ export class ColumnarCollector {
     this.f64Cols[col] = grown;
   }
 
-  pushRow(values: readonly unknown[], len: number): void {
+  pushRow(values: ReadonlyArray<unknown>, len: number): void {
     const rowIdx = this.rowCount;
     const src = this.sourceIndices;
     if (!this.hasHeaders && len > this.colCount) {
@@ -161,8 +162,8 @@ export class ColumnarCollector {
       } else if (mode === MODE_F64) {
         if (typeof val === "number") {
           const buf = f64Cols[c]!;
-          if (rowIdx < buf.length) buf[rowIdx] = val;
-          else this.growF64(c, val, rowIdx);
+          if (rowIdx < buf.length) {buf[rowIdx] = val;}
+          else {this.growF64(c, val, rowIdx);}
         } else {
           this.promoteToArray(c, val, rowIdx);
         }
@@ -184,7 +185,7 @@ export class ColumnarCollector {
     this.rowCount = rowIdx + 1;
   }
 
-  finish(): CSVColumnarResult | CSVColumnData[] {
+  finish(): CSVColumnarResult | Array<CSVColumnData> {
     const rows = this.rowCount;
     const cols = this.colCount;
     const vectors = new Array<CSVColumnData>(cols);
@@ -194,8 +195,8 @@ export class ColumnarCollector {
         vectors[c] = this.f64Cols[c]!.subarray(0, rows);
       } else if (mode === MODE_ARR) {
         const arr = this.arrCols[c]!;
-        if (arr.length !== rows) arr.length = rows;
-        if (this.allowNumeric) normalizeColumnTypes(arr);
+        if (arr.length !== rows) {arr.length = rows;}
+        if (this.allowNumeric) {normalizeColumnTypes(arr);}
         vectors[c] = arr;
       } else {
         vectors[c] = [];
@@ -212,7 +213,7 @@ export class ColumnarCollector {
 }
 
 // Mixed primitive columns share the same string representation after a single parse or a worker merge.
-export function normalizeColumnTypes(arr: unknown[]): void {
+export function normalizeColumnTypes(arr: Array<unknown>): void {
   const rows = arr.length;
   let hasStr = false;
   let hasNum = false;
@@ -220,9 +221,9 @@ export function normalizeColumnTypes(arr: unknown[]): void {
   let hasOther = false;
   for (let i = 0; i < rows; i++) {
     const t = typeof arr[i];
-    if (t === "string") hasStr = true;
-    else if (t === "number") hasNum = true;
-    else if (t === "boolean") hasBool = true;
+    if (t === "string") {hasStr = true;}
+    else if (t === "number") {hasNum = true;}
+    else if (t === "boolean") {hasBool = true;}
     else if (t !== "undefined") {
       hasOther = true;
       break;

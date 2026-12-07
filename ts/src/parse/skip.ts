@@ -14,7 +14,7 @@ function skipCustom(
   isQuote: (offset: number) => boolean, matchesLine: (offset: number) => boolean
 ): SkipState {
   while (offset < length && remaining > 0) {
-    if (isQuote(offset)) inQuote = !inQuote;
+    if (isQuote(offset)) {inQuote = !inQuote;}
     else if (!inQuote && matchesLine(offset)) {
       offset += width;
       remaining--;
@@ -36,7 +36,7 @@ function skipStandard(
   while (offset < length && remaining > 0) {
     if (quote < offset) {
       quote = nextQuote(offset);
-      if (quote < 0) quote = length;
+      if (quote < 0) {quote = length;}
     }
     if (inQuote) {
       if (quote === length) { offset = length; break; }
@@ -46,20 +46,20 @@ function skipStandard(
     }
     if (lf < offset) {
       lf = nextLF(offset);
-      if (lf < 0) lf = length;
+      if (lf < 0) {lf = length;}
     }
     if (cr < offset) {
       cr = nextCR(offset);
-      if (cr < 0) cr = length;
+      if (cr < 0) {cr = length;}
     }
     offset = Math.min(quote, lf, cr);
-    if (offset === length) break;
-    if (offset === quote) inQuote = true;
+    if (offset === length) {break;}
+    if (offset === quote) {inQuote = true;}
     else {
       remaining--;
       if (offset === cr) {
-        if (offset + 1 === length) pendingCR = true;
-        else if (lf === offset + 1) offset++;
+        if (offset + 1 === length) {pendingCR = true;}
+        else if (lf === offset + 1) {offset++;}
       }
     }
     offset++;
@@ -86,8 +86,8 @@ export function skipRowsBytes(
   if (isCustomLine(lineDelimiter) && remaining > 0) {
     const line = new TextEncoder().encode(lineDelimiter);
     const matchesLine = (i: number) => {
-      if (bytes[i] !== line[0]) return false;
-      for (let j = 1; j < line.length; j++) if (bytes[i + j] !== line[j]) return false;
+      if (bytes[i] !== line[0]) {return false;}
+      for (let j = 1; j < line.length; j++) {if (bytes[i + j] !== line[j]) {return false;}}
       return true;
     };
     return skipCustom(bytes.length, line.length, start, remaining, inQuote, i => bytes[i] === 34, matchesLine);

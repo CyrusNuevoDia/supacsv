@@ -1,6 +1,7 @@
 import { copyFileSync } from "node:fs";
 import path from "node:path";
-import { defineConfig, type UserConfig } from "tsdown";
+import { defineConfig } from 'tsdown';
+import type { UserConfig } from 'tsdown';
 
 const core = {
   index: "src/index.ts",
@@ -33,9 +34,9 @@ export default defineConfig([
     plugins: [{
       name: "stream-namespace",
       resolveId(id, importer) {
-        if (id !== "./stream") return;
-        if (importer?.endsWith("/src/client/index.ts")) return { id: "./client-stream.mjs", external: true };
-        if (importer?.endsWith("/src/index.ts")) return { id: "./stream.mjs", external: true };
+        if (id !== "./stream") {return;}
+        if (importer?.endsWith("/src/client/index.ts")) {return { id: "./client-stream.mjs", external: true };}
+        if (importer?.endsWith("/src/index.ts")) {return { id: "./stream.mjs", external: true };}
       },
     }],
     dts: true,

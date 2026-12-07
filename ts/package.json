@@ -114,6 +114,7 @@
   ],
   "scripts": {
     "build": "tsdown",
+    "lint": "oxlint .",
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
     "bench": "bun run build && bun run scripts/benchmark/speed.ts",
@@ -121,7 +122,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/knrz/CSV.js"
+    "url": "https://github.com/CyrusNuevoDia/supacsv"
   },
   "keywords": [
     "csv",
@@ -139,10 +140,11 @@
   "author": "Kash Nouroozi <hi@knrz.co> (http://knrz.co/)",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/knrz/CSV.js/issues"
+    "url": "https://github.com/CyrusNuevoDia/supacsv/issues"
   },
-  "homepage": "https://github.com/knrz/CSV.js",
+  "homepage": "https://github.com/CyrusNuevoDia/supacsv",
   "devDependencies": {
+    "@cloudflare/oxlint-config": "^0.2.0",
     "@std/csv": "npm:@jsr/std__csv@^1.0.6",
     "@types/bun": "latest",
     "@types/d3-dsv": "^3.0.7",
@@ -154,8 +156,10 @@
     "mitata": "^1.0.34",
     "neat-csv": "^7.0.0",
     "nodejs-polars": "^0.26.2",
+    "oxlint": "^1.94.0",
     "papaparse": "^5.5.2",
     "tsdown": "^0.23.7",
+    "tsrs": "^7.1.0-beta.tsrs3",
     "typescript": "^5.8.2"
   }
 }

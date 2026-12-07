@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import * as CSV from "../src/index";
-import { stream } from "../src/index";
+import { bytes, parse, stream, stringify } from "../src/index";
+
+const CSV = { bytes, parse, stream, stringify };
 
 const spectrumDir = path.join(import.meta.dir, "fixtures", "spectrum");
 const distDir = path.resolve(import.meta.dir, "..", "dist");
@@ -28,8 +29,8 @@ const SPECTRUM_CASES = [
 function makePRNG(seed: number) {
   let state = seed >>> 0;
   return () => {
-    state = (state * 1664525 + 1013904223) >>> 0;
-    return state / 0x100000000;
+    state = (state * 1_664_525 + 1_013_904_223) >>> 0;
+    return state / 0x1_00_00_00_00;
   };
 }
 
@@ -57,12 +58,12 @@ async function* chunkBytesAsync(bytes: Uint8Array, size: number): AsyncGenerator
   }
 }
 
-function toReadableStream<T>(chunks: T[]): ReadableStream<T> {
+function toReadableStream<T>(chunks: Array<T>): ReadableStream<T> {
   let idx = 0;
   return new ReadableStream<T>({
     pull(controller) {
       if (idx < chunks.length) {
-        controller.enqueue(chunks[idx++]!);
+        controller.enqueue(chunks[idx++]);
       } else {
         controller.close();
       }
@@ -70,9 +71,9 @@ function toReadableStream<T>(chunks: T[]): ReadableStream<T> {
   });
 }
 
-async function collectAsync<T>(it: AsyncIterable<T>): Promise<T[]> {
-  const out: T[] = [];
-  for await (const item of it) out.push(item);
+async function collectAsync<T>(it: AsyncIterable<T>): Promise<Array<T>> {
+  const out: Array<T> = [];
+  for await (const item of it) {out.push(item);}
   return out;
 }
 
@@ -107,7 +108,7 @@ describe("CSV.stream sync and async compliance", () => {
         expect(asyncByteOut).toEqual(expected);
       }
 
-      const rsChunks: Uint8Array[] = [];
+      const rsChunks: Array<Uint8Array> = [];
       for (let i = 0; i < csvBytes.length; i += 5) {
         rsChunks.push(csvBytes.subarray(i, i + 5));
       }
@@ -128,14 +129,14 @@ describe("CSV.stream sync and async compliance", () => {
       syncPulls++;
       yield "9,10\n";
     }
-    const firstSync: unknown[] = [];
+    const firstSync: Array<unknown> = [];
     for (const row of CSV.stream.parse(syncSource(), {
       header: true,
       delimiter: ",",
       newline: "\n",
     })) {
       firstSync.push(row);
-      if (firstSync.length === 1) break;
+      if (firstSync.length === 1) {break;}
     }
     expect(firstSync).toEqual([{ a: 1, b: 2 }]);
     expect(syncPulls).toBe(1);
@@ -150,10 +151,10 @@ describe("CSV.stream sync and async compliance", () => {
       autoPulls++;
       yield "5,6\n";
     }
-    const firstAuto: unknown[] = [];
+    const firstAuto: Array<unknown> = [];
     for (const row of CSV.stream.parse(autoSource(), { header: true })) {
       firstAuto.push(row);
-      if (firstAuto.length === 1) break;
+      if (firstAuto.length === 1) {break;}
     }
     expect(firstAuto).toEqual([{ a: 1, b: 2 }]);
     expect(autoPulls).toBe(1);
@@ -169,17 +170,17 @@ describe("CSV.stream sync and async compliance", () => {
         asyncCancelled = true;
       },
     });
-    const firstAsync: unknown[] = [];
+    const firstAsync: Array<unknown> = [];
     for await (const row of CSV.stream.parse(rs, { header: true })) {
       firstAsync.push(row);
-      if (firstAsync.length === 1) break;
+      if (firstAsync.length === 1) {break;}
     }
     expect(firstAsync).toEqual([{ x: 10, y: 20 }]);
     expect(asyncCancelled).toBe(true);
   });
 
   test("120 seeded fuzz CSVs match CSV.parse across sync, async, iterator, and callback modes", async () => {
-    const rand = makePRNG(0x57ea1234);
+    const rand = makePRNG(0x57_ea_12_34);
     const delims = [",", ";", "\t", "|", "^"];
     const newlines = ["\r\n", "\n", "\r"];
     const tokens = [
@@ -211,7 +212,7 @@ describe("CSV.stream sync and async compliance", () => {
         val.includes("\n") ||
         val.includes("\r")
       ) {
-        return `"${val.replace(/"/g, '""')}"`;
+        return `"${val.replaceAll('"', '""')}"`;
       }
       return val;
     };
@@ -224,14 +225,14 @@ describe("CSV.stream sync and async compliance", () => {
       const useHeader = rand() < 0.5;
       const cast = rand() < 0.5;
 
-      const lines: string[] = [];
+      const lines: Array<string> = [];
       if (useHeader) {
         const hdrs = Array.from({ length: cols }, (_, c) => `h_${c}_${i}`);
         lines.push(hdrs.map((h) => quoteCell(h, delim)).join(delim));
       }
       for (let r = 0; r < rows; r++) {
         const rowCols = Math.max(1, cols + (rand() < 0.15 ? (rand() < 0.5 ? -1 : 1) : 0));
-        const cells: string[] = [];
+        const cells: Array<string> = [];
         for (let c = 0; c < rowCols; c++) {
           cells.push(quoteCell(tokens[Math.floor(rand() * tokens.length)]!, delim));
         }
@@ -261,8 +262,8 @@ describe("CSV.stream sync and async compliance", () => {
       expect([...CSV.stream.parse(randSyncStrChunks(), opts)]).toEqual(expected);
 
       // Sync callback returns undefined synchronously (not a Promise)
-      const syncCbRows: unknown[] = [];
-      const syncCbIndices: number[] = [];
+      const syncCbRows: Array<unknown> = [];
+      const syncCbIndices: Array<number> = [];
       const syncRet = CSV.stream.parse(randSyncStrChunks(), opts, (row, idx) => {
         syncCbRows.push(row);
         syncCbIndices.push(idx);
@@ -281,8 +282,8 @@ describe("CSV.stream sync and async compliance", () => {
       }
       expect(await collectAsync(CSV.stream.parse(randByteChunks(), opts))).toEqual(expected);
 
-      const asyncCbRows: unknown[] = [];
-      const asyncCbIndices: number[] = [];
+      const asyncCbRows: Array<unknown> = [];
+      const asyncCbIndices: Array<number> = [];
       const asyncRet = await CSV.stream.parse(randByteChunks(), opts, (row, idx) => {
         asyncCbRows.push(row);
         asyncCbIndices.push(idx);
@@ -295,7 +296,7 @@ describe("CSV.stream sync and async compliance", () => {
 
   test("large >300KB quoted & unquoted multi-chunk streams match CSV.parse across WASM & string engines", async () => {
     const header = "id,name,score,active,note\n";
-    const rows: string[] = [];
+    const rows: Array<string> = [];
     for (let i = 0; i < 6500; i++) {
       const note =
         i % 3 === 0
@@ -309,15 +310,15 @@ describe("CSV.stream sync and async compliance", () => {
     const expectedCast = CSV.parse(bigText, { header: true, cast: true });
     const expectedRaw = CSV.parse(bigText, { header: true, cast: false });
 
-    expect([...CSV.stream.parse(chunkStringSync(bigText, 11177), { header: true, cast: true })]).toEqual(
+    expect([...CSV.stream.parse(chunkStringSync(bigText, 11_177), { header: true, cast: true })]).toEqual(
       expectedCast
     );
-    expect([...CSV.stream.parse(chunkBytesSync(bigBytes, 11177), { header: true, cast: true })]).toEqual(
+    expect([...CSV.stream.parse(chunkBytesSync(bigBytes, 11_177), { header: true, cast: true })]).toEqual(
       expectedCast
     );
 
-    const wasmRows: unknown[] = [];
-    await CSV.stream.parse(chunkBytesAsync(bigBytes, 13001), { header: true, cast: false }, (row) => {
+    const wasmRows: Array<unknown> = [];
+    await CSV.stream.parse(chunkBytesAsync(bigBytes, 13_001), { header: true, cast: false }, (row) => {
       wasmRows.push(row);
     });
     expect(wasmRows).toEqual(expectedRaw);
@@ -350,7 +351,7 @@ describe("CSV.stream sync and async compliance", () => {
       emojiExpected
     );
 
-    expect([...CSV.stream.parse([] as string[])]).toEqual([]);
+    expect([...CSV.stream.parse([] as Array<string>)]).toEqual([]);
     expect([...CSV.stream.parse(["", "   ", "\n  "])]).toEqual([]);
     expect(
       await collectAsync(
@@ -402,7 +403,7 @@ describe("CSV.stream sync and async compliance", () => {
   test("limit stops custom casting inside the current chunk and preserves user errors", () => {
     const invalid = new Error("invalid value");
     const cast = [(value: string) => {
-      if (value === "bad") throw invalid;
+      if (value === "bad") {throw invalid;}
       return value;
     }];
     for (const chunk of ["ok\nbad\n", enc.encode("ok\nbad\n")]) {
@@ -419,7 +420,7 @@ describe("CSV.stream sync and async compliance", () => {
     let closed = 0;
     async function* source() {
       try {
-        yield "a\nb\nc\n" + "x\n".repeat(150000) + "bad\n";
+        yield "a\nb\nc\n" + "x\n".repeat(150_000) + "bad\n";
         throw new Error("unexpected second pull");
       } finally {
         closed++;
@@ -429,7 +430,7 @@ describe("CSV.stream sync and async compliance", () => {
       header: false,
       newline: "\n", delimiter: ",",
       cast: [(value: string) => {
-        if (value === "bad") throw new Error("parsed past buffered rows");
+        if (value === "bad") {throw new Error("parsed past buffered rows");}
         return value;
       }],
     });
@@ -444,8 +445,8 @@ describe("CSV.stream sync and async compliance", () => {
     const rows = CSV.stream.parse(chunkStringAsync("then\na\nb\nc\n", 64), {
       header: true, delimiter: ",", newline: "\n",
       cast: [(value: string) => (resolve: (s: string) => void, reject: (e: Error) => void) => {
-        if (value === "c") reject(new Error("rejected row"));
-        else resolve(value);
+        if (value === "c") {reject(new Error("rejected row"));}
+        else {resolve(value);}
       }],
     });
     expect((await rows.next()).value).toBe("a");
@@ -472,7 +473,7 @@ describe("CSV.stream sync and async compliance", () => {
   });
 
   test("projected byte streams discard fragmented fields through a closing quote or EOF", () => {
-    const text = 'id,skip,tag\r\n1,"' + 'café""\r\n'.repeat(5000) + '",ok\r\n2,' + "x".repeat(40000);
+    const text = 'id,skip,tag\r\n1,"' + 'café""\r\n'.repeat(5000) + '",ok\r\n2,' + "x".repeat(40_000);
     const source = chunkBytesSync(enc.encode(text), 2039);
     expect([...CSV.stream.parse(source, { columns: ["id", "tag"] })]).toEqual([
       { id: 1, tag: "ok" }, { id: 2, tag: undefined },
@@ -501,11 +502,11 @@ describe("CSV.stream sync and async compliance", () => {
       return {
         [Symbol.iterator]() { return this; },
         next() {
-          if (++pulls > 2) return { done: true as const, value: "" };
+          if (++pulls > 2) {return { done: true as const, value: "" };}
           let read = false;
           return {
             get done() {
-              if (read) throw new Error("read done twice");
+              if (read) {throw new Error("read done twice");}
               read = true;
               return false as const;
             },
@@ -517,7 +518,7 @@ describe("CSV.stream sync and async compliance", () => {
     const options = { header: false, newline: "\n", delimiter: "," };
     expect([...CSV.stream.parse(source(), options)]).toEqual([[1], [2]]);
     const sync = source();
-    const rows: unknown[] = [];
+    const rows: Array<unknown> = [];
     await CSV.stream.parse({ [Symbol.asyncIterator]: () => ({
       next: async () => sync.next(),
     }) }, options, row => rows.push(row));
@@ -532,7 +533,7 @@ describe("CSV.stream sync and async compliance", () => {
     const source = [bytes.subarray(0, prefix.length - 1), bytes.subarray(prefix.length - 1)];
     expect([...CSV.stream.parse(source, { ...options, skip: 900 })]).toEqual([["keep", "1"], ["keep", "2"]]);
     const outer = "left,right\r\n".repeat(1024);
-    const rows: unknown[] = [];
+    const rows: Array<unknown> = [];
     CSV.stream.parse([enc.encode(outer)], options, (record, index) => {
       if (index === 20) {
         expect(CSV.parse(bytes, { ...options, skip: 1000 })).toEqual([]);
@@ -558,7 +559,7 @@ describe("CSV.stream sync and async compliance", () => {
       [bytes.subarray(0, 1), bytes.subarray(1)],
     ]) {
       expect([...CSV.stream.parse(chunks, options)]).toEqual(values);
-      const rows: unknown[] = [];
+      const rows: Array<unknown> = [];
       CSV.stream.parse(chunks, options, (row, index) => { rows[index] = row; });
       expect(rows).toEqual(values);
     }
@@ -597,13 +598,13 @@ describe("CSV.stream sync and async compliance", () => {
     for (const cast of [false, true]) {
       const opts = { header: true, cast, delimiter: ",", newline: "\r\n" } as const;
       const expected = CSV.parse(text, opts);
-      const directRows: unknown[] = [];
+      const directRows: Array<unknown> = [];
       CSV.stream.parse(bytes, opts, (row, idx) => {
         directRows[idx] = row;
       });
       expect(directRows).toEqual(expected);
 
-      const streamedRows: unknown[] = [];
+      const streamedRows: Array<unknown> = [];
       CSV.stream.parse([bytes], opts, (row, idx) => {
         streamedRows[idx] = row;
       });
@@ -625,7 +626,7 @@ describe("CSV.stream sync and async compliance", () => {
     const text = lines.join("\r\n");
     const inner = enc.encode('91,"not a number",true\r\n'.repeat(600));
     const expected = CSV.parse(text, options);
-    const actual: unknown[] = [];
+    const actual: Array<unknown> = [];
     CSV.stream.parse([enc.encode(text)], options, (value, index) => {
       if (index === 111) {
         let innerCount = 0;

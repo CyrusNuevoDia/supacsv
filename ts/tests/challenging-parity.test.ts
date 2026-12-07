@@ -3,7 +3,8 @@ import { unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseRows, stream } from "../src/index";
-import { parse, type ParallelColumnarResult } from "../src/parallel/threads";
+import { parse } from '../src/parallel/threads';
+import type { ParallelColumnarResult } from '../src/parallel/threads';
 
 test("dense UTF-8 row parsing preserves embedded quotes, CRLF and byte-level BOM handling", () => {
   const description = '東京 👩🏽‍🔧 العربية 商品説明 ""青色""\r\n'.repeat(30);
@@ -11,7 +12,7 @@ test("dense UTF-8 row parsing preserves embedded quotes, CRLF and byte-level BOM
     const csv = '\uFEFFid,description\r\n' + `42,"${marker}${description}"\r\n`.repeat(300);
     const bytes = new TextEncoder().encode(csv);
     expect(parseRows(bytes)).toEqual([...stream.parse(bytes)]);
-    if (!marker) expect(parseRows(bytes)).toEqual(parseRows(csv));
+    if (!marker) {expect(parseRows(bytes)).toEqual(parseRows(csv));}
   }
 });
 
