@@ -4,6 +4,7 @@ import { streamCSV } from "./parse/stream";
 import {
   createColumnarEncodeSession,
   createEncodeSession,
+  createStreamEncodeSession,
   DEFAULT_SERIALIZE,
   extractColumnarLayout,
   isColumnarInput,
@@ -18,7 +19,6 @@ import type {
   CSVStreamInput,
   CSVSyncStreamEncodeInput,
   CSVSyncStreamInput,
-  ResolvedEncodeOptions,
 } from "./types";
 
 const STREAM_ENCODE_CHUNK_ROWS = 2000;
@@ -102,19 +102,6 @@ function isSyncIterable<T>(value: T): value is Extract<T, Iterable<CSVEncodeRow>
   );
 }
 
-function createBatchEncoder(options?: CSVOptions) {
-  let resolved: ResolvedEncodeOptions | undefined;
-  let keys: ReadonlyArray<string> | null = null;
-  return (batch: Array<CSVEncodeRow>) => {
-    const first = resolved === undefined;
-    resolved ??= resolveEncodeOptions(batch, options);
-    const session = createEncodeSession(batch, resolved, DEFAULT_SERIALIZE, keys, first ? undefined : keys === null);
-    if (first) {keys = session.objectKeys;}
-    const text = session.encodeRange(0, batch.length, first);
-    return first ? text : resolved.lineDelimiter + text;
-  };
-}
-
 function* stringifySyncGenerator(
   data: CSVSyncStreamEncodeInput,
   options?: CSVOptions
@@ -169,15 +156,15 @@ function* stringifySyncGenerator(
   }
 
   const batch: Array<CSVEncodeRow> = [];
-  const encode = createBatchEncoder(options);
+  const session = createStreamEncodeSession(options);
   for (const row of data) {
     batch.push(row);
     if (batch.length === STREAM_ENCODE_CHUNK_ROWS) {
-      yield encode(batch);
+      yield session.encodeBatch(batch);
       batch.length = 0;
     }
   }
-  if (batch.length) {yield encode(batch);}
+  if (batch.length) {yield session.encodeBatch(batch);}
 }
 
 async function* stringifyAsyncGenerator(
@@ -185,15 +172,15 @@ async function* stringifyAsyncGenerator(
   options?: CSVOptions
 ): AsyncIterableIterator<string> {
   const batch: Array<CSVEncodeRow> = [];
-  const encode = createBatchEncoder(options);
+  const session = createStreamEncodeSession(options);
   for await (const row of data) {
     batch.push(row);
     if (batch.length === STREAM_ENCODE_CHUNK_ROWS) {
-      yield encode(batch);
+      yield session.encodeBatch(batch);
       batch.length = 0;
     }
   }
-  if (batch.length) {yield encode(batch);}
+  if (batch.length) {yield session.encodeBatch(batch);}
 }
 
 export function stringify(
@@ -229,10 +216,85 @@ function createChunkEncoder() {
   };
 }
 
+function isAsciiOptions(options?: CSVOptions): boolean {
+  if (Array.isArray(options?.cast)) {return false;}
+  const d = options?.delimiter;
+  if (d) {
+    for (let i = 0; i < d.length; i++) {if (d.charCodeAt(i) > 127) {return false;}}
+  }
+  const nl = options?.newline;
+  if (nl) {
+    for (let i = 0; i < nl.length; i++) {if (nl.charCodeAt(i) > 127) {return false;}}
+  }
+  return true;
+}
+
 function* bytesSyncGenerator(
   data: CSVSyncStreamEncodeInput,
   options?: CSVOptions
 ): IterableIterator<Uint8Array> {
+  if (isAsciiOptions(options)) {
+    if (isColumnarInput(data)) {
+      const resolved = resolveEncodeOptions(data, options);
+      const layout = extractColumnarLayout(data, resolved.header);
+      const session = createColumnarEncodeSession(
+        layout.columns,
+        layout.keys,
+        layout.rowCount,
+        resolved,
+        DEFAULT_SERIALIZE
+      );
+      const total = session.totalRows;
+      if (total === 0) {
+        const hdr = session.encodeRangeBytes(0, 0, true);
+        if (hdr.byteLength > 0) {yield hdr;}
+        return;
+      }
+      for (let start = 0; start < total; start += STREAM_ENCODE_CHUNK_ROWS) {
+        const end = Math.min(start + STREAM_ENCODE_CHUNK_ROWS, total);
+        const chunk = session.encodeRangeBytes(start, end, start === 0, start > 0);
+        if (chunk.byteLength > 0) {
+          yield chunk;
+        }
+      }
+      return;
+    }
+    if (Array.isArray(data)) {
+      const resolved = resolveEncodeOptions(data, options);
+      const session = createEncodeSession(data, resolved, DEFAULT_SERIALIZE);
+      const total = session.totalRows;
+      if (total === 0) {
+        const hdr = session.encodeRangeBytes(0, 0, true);
+        if (hdr.byteLength > 0) {yield hdr;}
+        return;
+      }
+      for (let start = 0; start < total; start += STREAM_ENCODE_CHUNK_ROWS) {
+        const end = Math.min(start + STREAM_ENCODE_CHUNK_ROWS, total);
+        const chunk = session.encodeRangeBytes(start, end, start === 0, start > 0);
+        if (chunk.byteLength > 0) {
+          yield chunk;
+        }
+      }
+      return;
+    }
+    if (isSyncIterable(data)) {
+      const batch: Array<CSVEncodeRow> = [];
+      const session = createStreamEncodeSession(options);
+      for (const row of data) {
+        batch.push(row);
+        if (batch.length === STREAM_ENCODE_CHUNK_ROWS) {
+          yield session.encodeBatchBytes(batch);
+          batch.length = 0;
+        }
+      }
+      if (batch.length) {
+        const out = session.encodeBatchBytes(batch);
+        if (out.byteLength > 0) {yield out;}
+      }
+      return;
+    }
+  }
+
   const encode = createChunkEncoder();
   for (const chunk of stringifySyncGenerator(data, options)) {yield encode(chunk);}
   const tail = encode("", true);
@@ -243,6 +305,22 @@ async function* bytesAsyncGenerator(
   data: CSVAsyncStreamEncodeInput,
   options?: CSVOptions
 ): AsyncIterableIterator<Uint8Array> {
+  if (isAsciiOptions(options)) {
+    const batch: Array<CSVEncodeRow> = [];
+    const session = createStreamEncodeSession(options);
+    for await (const row of data) {
+      batch.push(row);
+      if (batch.length === STREAM_ENCODE_CHUNK_ROWS) {
+        yield session.encodeBatchBytes(batch);
+        batch.length = 0;
+      }
+    }
+    if (batch.length) {
+      const out = session.encodeBatchBytes(batch);
+      if (out.byteLength > 0) {yield out;}
+    }
+    return;
+  }
   const encode = createChunkEncoder();
   for await (const chunk of stringifyAsyncGenerator(data, options)) {yield encode(chunk);}
   const tail = encode("", true);
