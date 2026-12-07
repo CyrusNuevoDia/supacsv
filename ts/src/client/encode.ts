@@ -3,7 +3,6 @@ import { createEncodeSession, DEFAULT_SERIALIZE, isColumnarInput, resolveEncodeO
 import type { EncodeRangeSession } from '../stringify';
 import type { CSVOptions, ResolvedEncodeOptions } from "../types";
 import {
-  MAX_POOL_SIZE,
   usingBundledWorkers,
   activeStreams,
   poolIsIdle,
@@ -41,19 +40,24 @@ const ENCODE_WORKER_MAX_CHUNK_ROWS = 3000;
 const ENCODE_NUMERIC_SLICE_BYTES = 512 * 1024;
 const ENCODE_ADAPTIVE_TARGET_MS = 4.0;
 const ENCODE_FRAME_BUDGET_MS = 8.0;
+const ENCODE_JIT_MAX_COLS = 256;
+const ENCODE_JIT_TILE_COLS = 64;
+const MAX_STREAM_ENCODE_INFLIGHT = 8;
 let nextEncodeConfigId = 1;
 
 function getEncodePoolSize(batches: number): number {
   const hw = globalThis.navigator?.hardwareConcurrency ?? 4;
   // Reserve 1 core for the main thread (structured-clone dispatch) and compositor on low-core devices.
-  return Math.max(1, Math.min(MAX_POOL_SIZE, hw - 1, batches));
+  return Math.max(1, Math.min(hw - 1, batches));
 }
 
-type EncodePart = Blob | ArrayBuffer;
+type EncodePart = Blob | ArrayBuffer | string;
 
 interface EncodeOutput {
   blobResult: boolean;
+  stringResult?: boolean;
   write(part: EncodePart, index: number): void;
+  waitForCapacity?: () => Promise<void>;
 }
 
 // Always include the last row. An evenly spaced integer stride can otherwise miss it.
@@ -75,7 +79,9 @@ function reportChunks(onProgress: ClientCSVOptions["onProgress"], totalRows?: nu
   let bytes = 0;
   return (count: number, part: EncodePart) => {
     rows += count;
-    bytes += part instanceof Blob ? part.size : part.byteLength;
+    bytes += typeof part === "string"
+      ? mainThreadUtf8Encoder.encode(part).byteLength
+      : part instanceof Blob ? part.size : part.byteLength;
     onProgress(progress(rows, bytes, totalRows));
   };
 }
@@ -202,9 +208,9 @@ function runWorkerEncode(
           if (reply.type !== "encode-result") {return;}
           pendingRequests.delete(id);
           waiting.delete(id);
-          const part = "blob" in reply ? reply.blob : reply.buffer;
-          if (!(part instanceof Blob || part instanceof ArrayBuffer)) {
-            fail(new TypeError("Expected a Blob or ArrayBuffer from the CSV encode worker"));
+          const part = "text" in reply ? reply.text : "blob" in reply ? reply.blob : reply.buffer;
+          if (typeof part !== "string" && !(part instanceof Blob || part instanceof ArrayBuffer)) {
+            fail(new TypeError("Expected a string, Blob, or ArrayBuffer from the CSV encode worker"));
             return;
           }
           try {
@@ -221,6 +227,7 @@ function runWorkerEncode(
       message.id = id;
       message.prefixNewline = message.omitHeader = index > 0;
       message.blobResult = output.blobResult;
+      if (output.stringResult) {message.stringResult = true;}
       const workerIdx = index % workers.length;
       const worker = workers[workerIdx]!;
 
@@ -308,11 +315,13 @@ async function encodeSessionOnMainThread(
   await postEncodeRanges(len, ENCODE_MAX_CHUNK_ROWS, () => throwIfAborted(signal), (start, end) => {
     const chunk = session.encodeRange(start, end, start === 0);
     const text = (start > 0 ? prefix : "") + chunk + (end < len ? suffix : "");
-    const part = output.blobResult && len <= ENCODE_INLINE_ROWS
-      ? new Blob([text]) : mainThreadUtf8Encoder.encode(text).buffer;
+    const part = output.stringResult
+      ? text
+      : output.blobResult && len <= ENCODE_INLINE_ROWS
+        ? new Blob([text]) : mainThreadUtf8Encoder.encode(text).buffer;
     output.write(part, partIdx++);
     report?.(end - start, part);
-  }, ENCODE_SLICE_ROWS);
+  }, ENCODE_SLICE_ROWS, ENCODE_ADAPTIVE_TARGET_MS, output.waitForCapacity);
 }
 
 async function postEncodeRanges(
@@ -321,7 +330,8 @@ async function postEncodeRanges(
   checkActive: () => void,
   postRange: (start: number, end: number) => void,
   initialRows = ENCODE_INITIAL_CHUNK_ROWS,
-  targetMs = ENCODE_ADAPTIVE_TARGET_MS
+  targetMs = ENCODE_ADAPTIVE_TARGET_MS,
+  waitForCapacity?: () => Promise<void>
 ): Promise<void> {
   const minRows = Math.min(maxRows, ENCODE_MIN_CHUNK_ROWS);
   const clampRows = (count: number) => Math.max(minRows, Math.min(maxRows, count));
@@ -329,6 +339,11 @@ async function postEncodeRanges(
   let rowsPerMs = 0;
   let sliceStart = performance.now();
   for (let start = 0; start < len; ) {
+    if (waitForCapacity) {
+      await waitForCapacity();
+      checkActive();
+      sliceStart = performance.now();
+    }
     const end = Math.min(start + chunkRows, len);
     const before = performance.now();
     postRange(start, end);
@@ -456,7 +471,7 @@ function createProjectedEncodeBatch(
     }
     return { schema: genericSchema, payload: { type: "encode-columnar", columns, rowCount: end - start } };
   };
-  if (!width || width > 64) {return generic;}
+  if (!width || width > ENCODE_JIT_MAX_COLS) {return generic;}
 
   // A descriptor probe must never read a getter. Numeric columns use typed arrays
   // until an actual cell requires another type.
@@ -469,7 +484,6 @@ function createProjectedEncodeBatch(
     probes.every(i => typeof sampleDataProperty(allRows![i]!, key) === "number"));
   const flat = tags.length === width && sampledNumeric.filter(number => !number).length >= 2;
   const numeric = flat ? sampledNumeric : firstNumeric;
-  const reads = fields.map((key, c) => `const v${c} = row[${JSON.stringify(key)}];`).join("\n");
   const columns: Array<EncodeScratchColumn> = [];
   let stride = 0;
   const colMap = numeric.map(number => {
@@ -478,33 +492,78 @@ function createProjectedEncodeBatch(
     return columns.length - 1;
   });
   const cells = flat ? new Array<unknown>(maxRows * stride).fill("") : [];
-  const load = columns.map((_, i) => `let c${i} = columns[${i}];`).join("\n");
-  const writes = colMap.map((index, c) => {
-    const value = `v${c}`;
-    if (numeric[c]) {
-      return `if (typeof ${value} === "number") c${index}[i] = ${value}; else c${index} = columns[${index}] = promote(c${index}, i, ${value});`;
-    }
-    const dest = flat ? `cells[si + ${-1 - index}]` : `c${index}[i]`;
-    return `${dest} = typeof ${value} === "string" ? ${value} : primitive(${value});`;
-  }).join("\n");
   let write: (rows: ReadonlyArray<ClientCSVEncodeRow>, start: number, end: number) => void;
   try {
-    // Each writer owns its scratch columns. Only promotion changes a column reference.
-    const factory = new Function("columns", "cells", "primitive", "promote", `
-      ${load}
-      return function(rows, start, end) {
-        for (let r = start, i = 0, si = 0; r < end; r++, i++, si += ${stride}) {
-          const row = rows[r];
-          ${reads}
-          ${writes}
+    if (width <= ENCODE_JIT_TILE_COLS) {
+      const reads = fields.map((key, c) => `const v${c} = row[${JSON.stringify(key)}];`).join("\n");
+      const load = columns.map((_, i) => `let c${i} = columns[${i}];`).join("\n");
+      const writes = colMap.map((index, c) => {
+        const value = `v${c}`;
+        if (numeric[c]) {
+          return `if (typeof ${value} === "number") c${index}[i] = ${value}; else c${index} = columns[${index}] = promote(c${index}, i, ${value});`;
         }
-      };`) as (
-      cols: Array<EncodeScratchColumn>,
-      flatCells: Array<unknown>,
-      primitive: typeof encodeCellPrimitive,
-      promote: typeof promoteEncodeColumn
-    ) => (rows: ReadonlyArray<ClientCSVEncodeRow>, start: number, end: number) => void;
-    write = factory(columns, cells, encodeCellPrimitive, promoteEncodeColumn);
+        const dest = flat ? `cells[si + ${-1 - index}]` : `c${index}[i]`;
+        return `${dest} = typeof ${value} === "string" ? ${value} : primitive(${value});`;
+      }).join("\n");
+      // Each writer owns its scratch columns. Only promotion changes a column reference.
+      const factory = new Function("columns", "cells", "primitive", "promote", `
+        ${load}
+        return function(rows, start, end) {
+          for (let r = start, i = 0, si = 0; r < end; r++, i++, si += ${stride}) {
+            const row = rows[r];
+            ${reads}
+            ${writes}
+          }
+        };`) as (
+        cols: Array<EncodeScratchColumn>,
+        flatCells: Array<unknown>,
+        primitive: typeof encodeCellPrimitive,
+        promote: typeof promoteEncodeColumn
+      ) => (rows: ReadonlyArray<ClientCSVEncodeRow>, start: number, end: number) => void;
+      write = factory(columns, cells, encodeCellPrimitive, promoteEncodeColumn);
+    } else {
+      // Tile > 64 columns into 64-col per-row segment writers to stay within TurboFan budgets.
+      type SegRowFn = (row: ClientCSVEncodeRow, i: number, si: number) => void;
+      const segs: Array<SegRowFn> = [];
+      for (let segStart = 0; segStart < width; segStart += ENCODE_JIT_TILE_COLS) {
+        const segEnd = Math.min(width, segStart + ENCODE_JIT_TILE_COLS);
+        const usedCols: Array<number> = [];
+        const reads: Array<string> = [];
+        const writes: Array<string> = [];
+        for (let c = segStart; c < segEnd; c++) {
+          const index = colMap[c]!;
+          reads.push(`const v${c} = row[${JSON.stringify(fields[c]!)}];`);
+          if (numeric[c]) {
+            usedCols.push(index);
+            writes.push(`if (typeof v${c} === "number") c${index}[i] = v${c}; else c${index} = columns[${index}] = promote(c${index}, i, v${c});`);
+          } else {
+            if (!flat) {usedCols.push(index);}
+            const dest = flat ? `cells[si + ${-1 - index}]` : `c${index}[i]`;
+            writes.push(`${dest} = typeof v${c} === "string" ? v${c} : primitive(v${c});`);
+          }
+        }
+        const load = usedCols.map(idx => `let c${idx} = columns[${idx}];`).join("\n");
+        const segFactory = new Function("columns", "cells", "primitive", "promote", `
+          ${load}
+          return function(row, i, si) {
+            ${reads.join("\n")}
+            ${writes.join("\n")}
+          };`) as (
+          cols: Array<EncodeScratchColumn>,
+          flatCells: Array<unknown>,
+          primitive: typeof encodeCellPrimitive,
+          promote: typeof promoteEncodeColumn
+        ) => SegRowFn;
+        segs.push(segFactory(columns, cells, encodeCellPrimitive, promoteEncodeColumn));
+      }
+      const segCount = segs.length;
+      write = (rows, start, end) => {
+        for (let r = start, i = 0, si = 0; r < end; r++, i++, si += stride) {
+          const row = rows[r]!;
+          for (let s = 0; s < segCount; s++) {segs[s]!(row, i, si);}
+        }
+      };
+    }
   } catch {
     return generic;
   }
@@ -527,7 +586,7 @@ function createProjectedEncodeBatch(
 
 function postRowRanges(
   data: ReadonlyArray<ClientCSVEncodeRow>, header: ResolvedEncodeOptions["header"], project: boolean,
-  workers: number, post: PostEncodeSlice, check: () => void
+  workers: number, post: PostEncodeSlice, check: () => void, waitForCapacity?: () => Promise<void>
 ): Promise<void> {
   const len = data.length;
   const maxRows = Math.max(
@@ -538,12 +597,13 @@ function postRowRanges(
   const batch = createEncodeRowBatch(data, header, maxRows, project, true);
   return postEncodeRanges(len, maxRows, check, (start, end) => {
     post(batch(data, start, end), end === len);
-  }, maxRows, 16);
+  }, maxRows, 16, waitForCapacity);
 }
 
 function postColumnRanges(
   { columns, keys, rowCount }: ReturnType<typeof extractColumnarLayout>,
-  workers: number, packColumns: boolean, hasCasts: boolean, post: PostEncodeSlice, check: () => void
+  workers: number, packColumns: boolean, hasCasts: boolean, post: PostEncodeSlice, check: () => void,
+  waitForCapacity?: () => Promise<void>
 ): Promise<void> {
   const isNumeric = columns.every(col => col instanceof Float64Array);
   const bytesPerRow = Float64Array.BYTES_PER_ELEMENT * columns.length;
@@ -551,7 +611,7 @@ function postColumnRanges(
     ? Math.max(1, Math.min(Math.ceil(rowCount / workers), Math.floor(ENCODE_NUMERIC_SLICE_BYTES / bytesPerRow)))
     : Math.max(ENCODE_MIN_CHUNK_ROWS, Math.min(ENCODE_MAX_CHUNK_ROWS, Math.ceil(rowCount / (workers * 4))));
   let columnarTags: string | undefined;
-  if (packColumns && !hasCasts && columns.length > 0 && columns.length <= 64) {
+  if (packColumns && !hasCasts && columns.length > 0 && columns.length <= ENCODE_JIT_MAX_COLS) {
     columnarTags = sampleColumnTags(rowCount, columns.length, (c, r) => columns[c]![r], c => {
       const col = columns[c]!;
       if (col.length < rowCount) {return "x";}
@@ -570,7 +630,9 @@ function postColumnRanges(
         transfer
       );
     },
-    isNumeric ? maxRows : ENCODE_INITIAL_CHUNK_ROWS
+    isNumeric ? maxRows : ENCODE_INITIAL_CHUNK_ROWS,
+    ENCODE_ADAPTIVE_TARGET_MS,
+    waitForCapacity
   );
 }
 
@@ -579,32 +641,48 @@ async function forEachEncodeBatch(
   size: number,
   carryRow: boolean,
   check: () => void,
-  emit: (batch: Array<ClientCSVEncodeRow>, length: number, last: boolean) => void
+  emit: (batch: Array<ClientCSVEncodeRow>, length: number, last: boolean) => void,
+  waitForCapacity?: () => Promise<void>
 ): Promise<void> {
   const batch: Array<ClientCSVEncodeRow> = [];
   let sliceStart = performance.now();
   const length = carryRow ? size - 1 : size;
-  const add = (row: ClientCSVEncodeRow): boolean => {
-    check();
-    batch.push(row);
-    if (batch.length < size) {return false;}
+  const flush = async (): Promise<void> => {
+    if (waitForCapacity) {
+      await waitForCapacity();
+      check();
+      sliceStart = performance.now();
+    }
     // A leading low surrogate in the separator must stay with the preceding row.
     emit(batch, length, false);
     if (carryRow) {batch[0] = batch[length]!;}
     batch.length = size - length;
-    return performance.now() - sliceStart >= ENCODE_FRAME_BUDGET_MS;
-  };
-  const yieldTurn = async () => {
-    await yieldMacrotask();
-    check();
-    sliceStart = performance.now();
+    if (performance.now() - sliceStart >= ENCODE_FRAME_BUDGET_MS) {
+      await yieldMacrotask();
+      check();
+      sliceStart = performance.now();
+    }
   };
   if (typeof (input as AsyncIterable<ClientCSVEncodeRow>)[Symbol.asyncIterator] === "function") {
-    for await (const row of input) {if (add(row)) {await yieldTurn();}}
+    for await (const row of input) {
+      check();
+      batch.push(row);
+      if (batch.length >= size) {await flush();}
+    }
   } else {
-    for (const row of input as Iterable<ClientCSVEncodeRow>) {if (add(row)) {await yieldTurn();}}
+    for (const row of input as Iterable<ClientCSVEncodeRow>) {
+      check();
+      batch.push(row);
+      if (batch.length >= size) {await flush();}
+    }
   }
-  if (batch.length) {emit(batch, batch.length, true);}
+  if (batch.length) {
+    if (waitForCapacity) {
+      await waitForCapacity();
+      check();
+    }
+    emit(batch, batch.length, true);
+  }
 }
 
 async function encodeIterableOnMainThread(
@@ -617,20 +695,27 @@ async function encodeIterableOnMainThread(
   throwIfAborted(signal);
   const { prefix, suffix } = splitEncodeLineDelimiter(resolvedOpts.lineDelimiter);
   const parts: Array<ArrayBuffer> = [];
+  let partIdx = 0;
   let objectKeys: Array<string> | null | undefined;
   const report = reportChunks(onProgress);
 
   await forEachEncodeBatch(input, ENCODE_SLICE_ROWS, !!suffix, () => throwIfAborted(signal), (batch, length, last) => {
-    const isFirstBatch = parts.length === 0;
+    const isFirstBatch = partIdx === 0;
     if (isFirstBatch) {objectKeys = extractObjectKeys(batch[0], resolvedOpts.header);}
     const session = createEncodeSession(batch, resolvedOpts, DEFAULT_SERIALIZE, objectKeys);
     const chunk = session.encodeRange(0, length, isFirstBatch);
     const text = (isFirstBatch ? "" : prefix) + chunk + (last ? "" : suffix);
-    const buf = mainThreadUtf8Encoder.encode(text).buffer;
-    parts.push(buf);
-    report?.(length, buf);
-  });
-  output.write(new Blob(parts), 0);
+    if (output.stringResult) {
+      output.write(text, partIdx++);
+      report?.(length, text);
+    } else {
+      const buf = mainThreadUtf8Encoder.encode(text).buffer;
+      parts.push(buf);
+      partIdx++;
+      report?.(length, buf);
+    }
+  }, output.stringResult ? output.waitForCapacity : undefined);
+  if (!output.stringResult) {output.write(new Blob(parts), 0);}
 }
 
 async function encode(
@@ -673,7 +758,7 @@ async function encode(
   if (useWorker) {
     const idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     const workerUrl = resolveWorkerUrl(options?.workerUrl);
-    const batches = rowCount === undefined ? MAX_POOL_SIZE :
+    const batches = rowCount === undefined ? (globalThis.navigator?.hardwareConcurrency ?? 4) :
       Math.ceil(rowCount / (isArray ? ENCODE_WORKER_CHUNK_ROWS : ENCODE_INITIAL_CHUNK_ROWS));
     const targetWorkers = getEncodePoolSize(batches);
 
@@ -690,14 +775,14 @@ async function encode(
       const hasCasts = Array.isArray(resolvedOpts.cast);
       const project = mode === "auto" && !hasCasts && bundled;
       return runWorkerEncode(workers, { ...coreOptions, header: resolvedOpts.header }, output, rowCount, signal, onProgress, async (post, check) => {
-        if (columnarLayout) {return postColumnRanges(columnarLayout, workers.length, bundled, hasCasts, post, check);}
-        if (isArray) {return postRowRanges(data, resolvedOpts.header, project, workers.length, post, check);}
+        if (columnarLayout) {return postColumnRanges(columnarLayout, workers.length, bundled, hasCasts, post, check, output.waitForCapacity);}
+        if (isArray) {return postRowRanges(data, resolvedOpts.header, project, workers.length, post, check, output.waitForCapacity);}
         const { suffix } = splitEncodeLineDelimiter(resolvedOpts.lineDelimiter);
         let encodeBatch: EncodeRowBatch | undefined;
         await forEachEncodeBatch(data as Iterable<ClientCSVEncodeRow>, ENCODE_WORKER_CHUNK_ROWS, !!suffix, check, (batch, length, last) => {
           encodeBatch ??= createEncodeRowBatch(batch, resolvedOpts.header, ENCODE_WORKER_CHUNK_ROWS, project);
           post(encodeBatch(batch, 0, length), last);
-        });
+        }, output.waitForCapacity);
       });
     }
   }
@@ -708,7 +793,7 @@ async function encode(
   const session = columnarLayout
     ? createColumnarEncodeSession(columnarLayout.columns, columnarLayout.keys, columnarLayout.rowCount, resolvedOpts)
     : createEncodeSession(data as Array<ClientCSVEncodeRow>, resolvedOpts);
-  if (!columnarLayout || output.blobResult) {return encodeSessionOnMainThread(session, output, signal, onProgress);}
+  if (!columnarLayout || output.blobResult || output.stringResult) {return encodeSessionOnMainThread(session, output, signal, onProgress);}
 
   // The inline columnar stream delivers one completed chunk.
   const parts: Array<EncodePart> = [];
@@ -730,7 +815,7 @@ async function encodeBuffer(data: ClientCSVEncodeInput, options?: ClientCSVOptio
 function encodeUTF8Inline(text: string): Uint8Array {
   const len = text.length;
   if (len === 0) {return new Uint8Array(0);}
-  if (len <= 65_536) {
+  if (len <= 4096) {
     const out = new Uint8Array(len);
     for (let i = 0; i < len; i++) {
       const c = text.charCodeAt(i);
@@ -776,7 +861,17 @@ export async function stringify(
     }
     return inline.text;
   }
-  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await encodeBuffer(data, options));
+  const parts: Array<EncodePart> = [];
+  await encode(data, options, {
+    blobResult: false,
+    stringResult: true,
+    write(part, index) { parts[index] = part; },
+  });
+  if (parts.length === 0) {return "";}
+  if (parts.every((part): part is string => typeof part === "string")) {
+    return parts.join("");
+  }
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(await new Blob(parts).arrayBuffer());
 }
 
 export async function bytes(
@@ -857,28 +952,48 @@ export function streamEncodeBytes(
   return streamEncodeBytesSlow(data, options);
 }
 
-async function* streamEncodeBytesSlow(
+async function* streamEncodeParts(
   data: ClientCSVEncodeInput,
-  options?: ClientCSVOptions
-): AsyncIterableIterator<Uint8Array> {
+  options: ClientCSVOptions | undefined,
+  stringResult: boolean
+): AsyncIterableIterator<EncodePart> {
   const ready = new Map<number, EncodePart>();
   let nextIndex = 0;
+  let dispatched = 0;
   let done = false;
+  let closed = false;
   let failure: unknown;
   let hasFailure = false;
   let wake: (() => void) | null = null;
+  let capacityWake: (() => void) | null = null;
 
   const notify = () => {
     const fn = wake;
     wake = null;
     fn?.();
   };
+  const notifyCapacity = () => {
+    const fn = capacityWake;
+    capacityWake = null;
+    fn?.();
+  };
 
   const completion = encode(data, options, {
     blobResult: false,
+    stringResult,
     write(part, index) {
+      if (closed) {return;}
       ready.set(index, part);
       if (index === nextIndex) {notify();}
+    },
+    waitForCapacity() {
+      dispatched++;
+      if (closed || dispatched - nextIndex <= MAX_STREAM_ENCODE_INFLIGHT) {
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve) => {
+        capacityWake = resolve;
+      });
     },
   }).then(
     () => {
@@ -894,28 +1009,124 @@ async function* streamEncodeBytesSlow(
   );
   completion.catch(() => {});
 
-  for (;;) {
-    while (ready.has(nextIndex)) {
-      const part = ready.get(nextIndex)!;
-      const chunk = new Uint8Array(part instanceof Blob ? await part.arrayBuffer() : part);
-      ready.delete(nextIndex++);
-      if (chunk.byteLength > 0) {yield chunk;}
-    }
-    if (hasFailure) {throw failure;}
-    if (done) {
-      if (ready.size > 0) {
-        const remaining = [...ready.keys()].sort((a, b) => a - b);
-        for (const k of remaining) {
-          const part = ready.get(k)!;
-          const chunk = new Uint8Array(part instanceof Blob ? await part.arrayBuffer() : part);
-          ready.delete(k);
-          if (chunk.byteLength > 0) {yield chunk;}
-        }
+  try {
+    for (;;) {
+      while (ready.has(nextIndex)) {
+        const part = ready.get(nextIndex)!;
+        ready.delete(nextIndex++);
+        if (dispatched - nextIndex <= MAX_STREAM_ENCODE_INFLIGHT) {notifyCapacity();}
+        yield part;
       }
-      return;
+      if (hasFailure) {throw failure;}
+      if (done) {
+        if (ready.size > 0) {
+          const remaining = [...ready.keys()].sort((a, b) => a - b);
+          for (const k of remaining) {
+            const part = ready.get(k)!;
+            ready.delete(k);
+            yield part;
+          }
+        }
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
     }
-    await new Promise<void>((resolve) => {
-      wake = resolve;
-    });
+  } finally {
+    closed = true;
+    ready.clear();
+    notifyCapacity();
+  }
+}
+
+async function* streamEncodeBytesSlow(
+  data: ClientCSVEncodeInput,
+  options?: ClientCSVOptions
+): AsyncIterableIterator<Uint8Array> {
+  for await (const part of streamEncodeParts(data, options, false)) {
+    const chunk = typeof part === "string"
+      ? mainThreadUtf8Encoder.encode(part)
+      : new Uint8Array(part instanceof Blob ? await part.arrayBuffer() : part);
+    if (chunk.byteLength > 0) {yield chunk;}
+  }
+}
+
+export function streamEncodeStrings(
+  data: ClientCSVEncodeInput,
+  options?: ClientCSVOptions
+): AsyncIterableIterator<string> {
+  if (
+    Array.isArray(data) &&
+    data.length <= ENCODE_INLINE_ROWS &&
+    (options?.worker ?? "auto") !== true &&
+    !options?.signal?.aborted
+  ) {
+    let inline: { text: string; len: number } | null;
+    try {
+      inline = tryEncodeInlineArrayText(data, options);
+    } catch (error) {
+      let thrown = false;
+      const errIter: AsyncIterableIterator<string> = {
+        [Symbol.asyncIterator]() { return errIter; },
+        next() {
+          if (!thrown) {
+            thrown = true;
+            return Promise.reject(error);
+          }
+          return Promise.resolve({ value: undefined, done: true });
+        },
+        return() {
+          thrown = true;
+          return Promise.resolve({ value: undefined, done: true });
+        },
+      };
+      return errIter;
+    }
+    if (inline !== null) {
+      let emitted = false;
+      if (options?.onProgress && inline.len > 0) {
+        options.onProgress(progress(inline.len, mainThreadUtf8Encoder.encode(inline.text).byteLength, inline.len));
+      }
+      const text = inline.text;
+      const iter: AsyncIterableIterator<string> = {
+        [Symbol.asyncIterator]() { return iter; },
+        next() {
+          if (!emitted && text.length > 0) {
+            emitted = true;
+            return Promise.resolve({ value: text, done: false });
+          }
+          emitted = true;
+          return Promise.resolve({ value: undefined, done: true });
+        },
+        return() {
+          emitted = true;
+          return Promise.resolve({ value: undefined, done: true });
+        },
+      };
+      return iter;
+    }
+  }
+  return streamEncodeStringsSlow(data, options);
+}
+
+async function* streamEncodeStringsSlow(
+  data: ClientCSVEncodeInput,
+  options?: ClientCSVOptions
+): AsyncIterableIterator<string> {
+  let decoder: TextDecoder | undefined;
+  for await (const part of streamEncodeParts(data, options, true)) {
+    if (typeof part === "string") {
+      if (part.length > 0) {yield part;}
+      continue;
+    }
+    decoder ??= new TextDecoder("utf-8", { ignoreBOM: true });
+    const chunk = new Uint8Array(part instanceof Blob ? await part.arrayBuffer() : part);
+    const text = decoder.decode(chunk, { stream: true });
+    if (text.length > 0) {yield text;}
+  }
+  if (decoder) {
+    const tail = decoder.decode();
+    if (tail.length > 0) {yield tail;}
   }
 }

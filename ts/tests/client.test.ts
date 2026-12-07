@@ -1779,4 +1779,158 @@ describe("bundled worker fast-path parity regressions", () => {
       client.terminateWorker();
     }
   });
+
+  test("WorkerStringPool SPAN_DICT interning and direct-to-Uint8Array / PackedStrings worker encoding preserve parity", async () => {
+    const url = new URL("../dist/client.mjs", import.meta.url);
+    const client: ClientModule = await import(url.href);
+    try {
+      // 1. >=3.2 MB mixed low-cardinality (quoted + unquoted -> SPAN_DICT) + high-cardinality (early disable) + bool/num
+      const regions = ["us-east-1", "us-west-2", "eu-central-1", "ap-northeast-1"];
+      const statuses = ['"active"', '"pending"', '"archived"', '"suspended"'];
+      const lines = ["id,region,status,flag,score,token"];
+      for (let i = 0; i < 65_000; i++) {
+        lines.push(`${i},${regions[i & 3]},${statuses[i & 3]},${(i & 1) === 0},${(i % 100) * 0.25},tok-${i}-${(i * 2_654_435_761) >>> 0}`);
+      }
+      const csvStr = lines.join("\n") + "\n";
+      const csvBytes = new TextEncoder().encode(csvStr);
+      expect(csvBytes.byteLength).toBeGreaterThanOrEqual(3 * 1024 * 1024);
+      const expected = CSV.parse(csvBytes, { header: true, cast: true, delimiter: "," });
+      expect(await client.parse(new Blob([csvBytes]), { header: true, cast: true, delimiter: "," })).toEqual(expected);
+
+      // 2. Columnar worker encoding: numeric-dominant (direct-to-Uint8Array with int32 + repeated & high-entropy f64 + PackedStrings "S" + bool)
+      //    and fallback with quoted "Q" and non-ASCII cells.
+      const rowCount = 6000;
+      const colA = new Float64Array(rowCount);
+      const colB = new Float64Array(rowCount);
+      const colC = new Float64Array(rowCount);
+      const colFlag: Array<boolean> = new Array(rowCount);
+      const colCat: Array<string> = new Array(rowCount);
+      for (let i = 0; i < rowCount; i++) {
+        colA[i] = i - 3000;
+        colB[i] = (i % 50) * 0.125;
+        colC[i] = i * 0.1234567; // > 128 unique floats -> exercises F64_MISS_LIMIT
+        colFlag[i] = (i & 1) === 0;
+        colCat[i] = regions[i & 3]!;
+      }
+      const columnar = { a: colA, b: colB, c: colC, flag: colFlag, cat: colCat };
+      const expectedColStr = CSV.stringify(columnar, { header: true });
+      const expectedColBytes = CSV.bytes(columnar, { header: true });
+      expect(await client.stringify(columnar, { header: true, worker: true })).toBe(expectedColStr);
+      expect(await client.bytes(columnar, { header: true, worker: true })).toEqual(expectedColBytes);
+
+      // Quoted PackedStrings ("Q") + non-ASCII bailout to string path
+      const colQuoted = colCat.map((s, i) => (i === 4200 ? `say "hi" ${s}` : i === 5500 ? `café-${s}` : s));
+      const columnarMixed = { a: colA, b: colB, note: colQuoted };
+      expect(await client.stringify(columnarMixed, { header: true, worker: true })).toBe(
+        CSV.stringify(columnarMixed, { header: true })
+      );
+      expect(await client.bytes(columnarMixed, { header: true, worker: true })).toEqual(
+        CSV.bytes(columnarMixed, { header: true })
+      );
+
+      // 3. Object-row encode-flat numeric-dominant direct-to-Uint8Array + bailout parity
+      const objRows = Array.from({ length: 5000 }, (_, i) => ({
+        id: i,
+        x: (i % 40) * 0.5,
+        y: i * 0.3333333,
+        ok: (i & 1) === 0,
+        tag: i === 4500 ? 'quote"here' : regions[i & 3]!,
+      }));
+      expect(await client.stringify(objRows, { header: true, worker: true })).toBe(
+        CSV.stringify(objRows, { header: true })
+      );
+      expect(await client.bytes(objRows, { header: true, worker: true })).toEqual(
+        CSV.bytes(objRows, { header: true })
+      );
+    } finally {
+      client.terminateWorker();
+    }
+  });
+
+  test("Wave 5: zero-copy worker StringColumn/BooleanColumn chunks, direct stringify text, and 120-col tiled unpack", async () => {
+    const url = new URL("../dist/client.mjs", import.meta.url);
+    const client: ClientModule = await import(url.href);
+    try {
+      // 1. >=3.2 MB columnar parse with strings (ASCII, UTF-8, escaped quotes), booleans, floats, and cross-slice mixed promotion
+      const colLines = ["id,name,active,mixed,score"];
+      for (let i = 0; i < 82_000; i++) {
+        const name = (i & 7) === 0 ? `"café, ""${i}"""` : `airport-${i}`;
+        const mixed = i === 81_990 ? "late-str" : String(i * 0.5);
+        colLines.push(`${i},${name},${(i & 1) === 0},${mixed},${i * 1.25}`);
+      }
+      const colBytes = new TextEncoder().encode(colLines.join("\n") + "\n");
+      expect(colBytes.byteLength).toBeGreaterThanOrEqual(3 * 1024 * 1024);
+      const expectedCols = CSV.parse(colBytes, { header: true, cast: true, layout: "columns" });
+      const actualCols = await client.parse(new Blob([colBytes]), { header: true, cast: true, layout: "columns" }) as unknown as Record<string, unknown>;
+      expect(actualCols.id).toBeInstanceOf(Float64Array);
+      expect(actualCols.score).toBeInstanceOf(Float64Array);
+      expect(actualCols.name).toBeInstanceOf(client.StringColumn);
+      expect(actualCols.active).toBeInstanceOf(client.BooleanColumn);
+      expect(actualCols.mixed).toBeInstanceOf(client.StringColumn);
+      expect((actualCols.name as StringColumn).chunks.length).toBeGreaterThanOrEqual(2);
+      expect((actualCols.active as BooleanColumn).chunks.length).toBeGreaterThanOrEqual(2);
+      expect<unknown>({
+        id: actualCols.id,
+        name: (actualCols.name as StringColumn).toArray(),
+        active: (actualCols.active as BooleanColumn).toArray(),
+        mixed: (actualCols.mixed as StringColumn).toArray(),
+        score: actualCols.score,
+      }).toEqual(expectedCols);
+
+      // 2. Direct stringResult worker path in stringify() & stream.stringify() with multibyte i18n text
+      const i18nRows = Array.from({ length: 5000 }, (_, i) => ({
+        id: i,
+        city: i % 3 === 0 ? "東京🗼" : i % 3 === 1 ? "München" : 'São "Paulo"',
+        ok: (i & 1) === 0,
+      }));
+      const expectedI18n = CSV.stringify(i18nRows, { header: true });
+      expect(await client.stringify(i18nRows, { header: true, worker: true })).toBe(expectedI18n);
+      let streamedI18n = "";
+      for await (const chunk of client.stream.stringify(i18nRows, { header: true, worker: true })) {
+        streamedI18n += chunk;
+      }
+      expect(streamedI18n).toBe(expectedI18n);
+
+      // 3. Wide 120-column table (> 32 cols -> tiled JIT unpack + WASM SpanBatch streaming)
+      const colCount = 120;
+      const wideHeader = Array.from({ length: colCount }, (_, c) => `c${c}`).join(",");
+      const wideLines = [wideHeader];
+      const rowCount = 4500; // ~3.2 MB
+      for (let r = 0; r < rowCount; r++) {
+        const cells = new Array<string>(colCount);
+        for (let c = 0; c < colCount; c++) {
+          if (c % 5 === 0) {cells[c] = String(r + c);}
+          else if (c % 5 === 1) {cells[c] = String((r & 1) === 0);}
+          else if (c % 5 === 2) {cells[c] = `v${r}_${c}`;}
+          else if (c % 5 === 3) {cells[c] = `café${c}`;}
+          else {cells[c] = String((r * 0.25) + c);}
+        }
+        wideLines.push(cells.join(","));
+      }
+      const wideBytes = new TextEncoder().encode(wideLines.join("\n") + "\n");
+      expect(wideBytes.byteLength).toBeGreaterThanOrEqual(3 * 1024 * 1024);
+      const expectedWideObj = CSV.parse(wideBytes, { header: true, cast: true, delimiter: "," });
+      const actualWideObj = await client.parse(new Blob([wideBytes]), { header: true, cast: true, delimiter: "," });
+      expect(actualWideObj.length).toBe(expectedWideObj.length);
+      expect(actualWideObj[0]).toEqual(expectedWideObj[0]);
+      expect(actualWideObj[rowCount - 1]).toEqual(expectedWideObj[rowCount - 1]);
+
+      let cbCount = 0;
+      let cbLast: unknown;
+      await client.stream.parse(new Blob([wideBytes]), { header: true, cast: true, delimiter: "," }, (row) => {
+        cbCount++;
+        cbLast = row;
+      });
+      expect(cbCount).toBe(rowCount);
+      expect(cbLast).toEqual(expectedWideObj[rowCount - 1]);
+
+      const expectedWideArr = CSV.parse(wideBytes, { header: false, cast: false, delimiter: "," });
+      const actualWideArr = await client.parse(new Blob([wideBytes]), { header: false, cast: false, delimiter: "," });
+      expect(actualWideArr.length).toBe(expectedWideArr.length);
+      expect(actualWideArr[0]).toEqual(expectedWideArr[0]);
+      expect(actualWideArr[rowCount]).toEqual(expectedWideArr[rowCount]);
+    } finally {
+      client.terminateWorker();
+    }
+  });
 });

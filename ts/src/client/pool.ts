@@ -3,7 +3,6 @@ import type { ClientCSVOptions } from "./types";
 import type { WorkerToClientMessage } from "./worker";
 
 export const DEFAULT_IDLE_TIMEOUT_MS = 10_000;
-export const MAX_POOL_SIZE = 8;
 
 export const mainThreadUtf8Encoder = /* @__PURE__ */ new TextEncoder();
 
@@ -172,19 +171,30 @@ export function workersAvailable(mode: ClientCSVOptions["worker"], cast: CSVCast
   return available && !custom;
 }
 
+let yieldChannel: MessageChannel | undefined;
+let yieldQueue: Array<() => void> = [];
+
 export function yieldMacrotask(): Promise<void> {
-  return new Promise(resolve => {
-    if (typeof MessageChannel === "undefined") {
-      setTimeout(resolve, 0);
-      return;
-    }
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      port2.close();
-      resolve();
+  if (typeof MessageChannel === "undefined") {
+    return new Promise(resolve => { setTimeout(resolve, 0); });
+  }
+  if (!yieldChannel) {
+    yieldChannel = new MessageChannel();
+    yieldChannel.port1.onmessage = () => {
+      const q = yieldQueue;
+      yieldQueue = [];
+      for (let i = 0; i < q.length; i++) {q[i]!();}
     };
-    port2.postMessage(null);
+    const p1: unknown = yieldChannel.port1;
+    const p2: unknown = yieldChannel.port2;
+    (p1 as { unref?: () => void }).unref?.();
+    (p2 as { unref?: () => void }).unref?.();
+  }
+  return new Promise(resolve => {
+    yieldQueue.push(resolve);
+    if (yieldQueue.length === 1) {
+      yieldChannel!.port2.postMessage(null);
+    }
   });
 }
 
