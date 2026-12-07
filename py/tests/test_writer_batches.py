@@ -306,3 +306,30 @@ def test_stringio_allocation_failure_keeps_whole_records_once() -> None:
         check=True,
         cwd=Path(__file__).resolve().parents[1],
     )
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t", ";"])
+def test_bulk_utf8_writerows_matches_stdlib(delimiter: str) -> None:
+    """Exercise parallel UTF-8 bulk writerows across Latin-1, UCS-2, UCS-4, quotes."""
+    base_rows: list[list[Any]] = []
+    samples = [
+        ("Aéroport", 'Montréal, "QC"', "東京", "🚀✈️", 42, 3.14, True, None),
+        ("Zürich", "plain", "Ελλάδα", "café;bar", -7, -0.0, False, ""),
+        ("ASCII", "only", "row", "here", 0, 1.5, True, "ok"),
+    ]
+    for i in range(10_000):
+        s = samples[i % len(samples)]
+        base_rows.append([str(i), *s])
+    # Insert a lone surrogate and an embedded newline near the end to exercise
+    # graceful bailout from UTF-8 bulk into the per-row fallback.
+    base_rows.insert(9_500, ["surrogate", "\ud800", "ok", "", 1, 2.0, False, None, ""])
+    base_rows.insert(
+        9_600, ["newline", "line1\nline2", "ok", "", 1, 2.0, False, None, ""]
+    )
+
+    actual = io.StringIO()
+    expected = io.StringIO()
+    csv.writer(actual, delimiter=delimiter).writerows(base_rows)
+    stdlib_csv.writer(expected, delimiter=delimiter).writerows(base_rows)
+    assert actual.getvalue() == expected.getvalue()
+    assert actual.tell() == expected.tell()

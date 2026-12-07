@@ -595,116 +595,21 @@ def _validate_stream_encode_input(rows: Any, batch_size: int) -> None:
         raise TypeError("Incompatible format!")
 
 
-def _encode_sync_chunks(
-    rows: Any,
-    *,
-    header: HeaderOption | None,
-    delimiter: str,
-    newline: str,
-    batch_size: int,
-    as_bytes: bool,
-) -> Iterator[Any]:
-    _validate_stream_encode_input(rows, batch_size)
-
-    if isinstance(rows, Mapping):
-        out, _ = _core.encode_batch_py(
-            rows,
-            delimiter=delimiter,
-            newline=newline,
-            header=header,
-            cast=None,
-            emit_header=None,
-            prepend_newline=False,
-            explicit_keys=None,
-            as_bytes=as_bytes,
-            layout=None,
-        )
-        if out:
-            yield out
-        return
-
-    if isinstance(rows, (list, tuple)):
-        total = len(rows)
-        if total == 0:
-            return
-        keys: list[str] | None = None
-        for start in range(0, total, batch_size):
-            batch = rows[start : start + batch_size]
-            first = start == 0
-            chunk, batch_keys = _core.encode_batch_py(
-                batch,
-                delimiter=delimiter,
-                newline=newline,
-                header=header,
-                cast=None,
-                emit_header=None if first else False,
-                prepend_newline=not first,
-                explicit_keys=keys,
-                as_bytes=as_bytes,
-                layout=None,
-            )
-            if first:
-                keys = batch_keys
-            if chunk:
-                yield chunk
-        return
-
-    batch_buf: list[Any] = []
-    keys = None
-    first = True
-    for row in rows:
-        batch_buf.append(row)
-        if len(batch_buf) == batch_size:
-            chunk, batch_keys = _core.encode_batch_py(
-                batch_buf,
-                delimiter=delimiter,
-                newline=newline,
-                header=header,
-                cast=None,
-                emit_header=None if first else False,
-                prepend_newline=not first,
-                explicit_keys=keys,
-                as_bytes=as_bytes,
-                layout=None,
-            )
-            if first:
-                keys = batch_keys
-                first = False
-            if chunk:
-                yield chunk
-            batch_buf.clear()
-
-    if batch_buf:
-        chunk, _ = _core.encode_batch_py(
-            batch_buf,
-            delimiter=delimiter,
-            newline=newline,
-            header=header,
-            cast=None,
-            emit_header=None if first else False,
-            prepend_newline=not first,
-            explicit_keys=keys,
-            as_bytes=as_bytes,
-            layout=None,
-        )
-        if chunk:
-            yield chunk
-
-
 def dumps(
     rows: Iterable[Any],
     *,
     header: HeaderOption | None = None,
     delimiter: str = ",",
     newline: str = "\r\n",
-    batch_size: int = 1024,
+    batch_size: int = 8192,
 ) -> Iterator[str]:
     """Stream-encode ``rows`` into RFC 4180 CSV/TSV ``str`` chunks."""
-    return _encode_sync_chunks(
+    _validate_stream_encode_input(rows, batch_size)
+    return _core.StreamEncoder(
         rows,
-        header=header,
         delimiter=delimiter,
         newline=newline,
+        header=header,
         batch_size=batch_size,
         as_bytes=False,
     )
@@ -717,24 +622,21 @@ def dump(
     header: HeaderOption | None = None,
     delimiter: str = ",",
     newline: str = "\r\n",
-    batch_size: int = 1024,
+    batch_size: int = 8192,
 ) -> None:
     """Stream-encode ``rows`` directly to a path or writable file-like object."""
     _validate_stream_encode_input(rows, batch_size)
 
     if isinstance(fp_or_path, (str, os.PathLike)):
         path = os.fsdecode(os.fspath(fp_or_path))
-        chunks = _encode_sync_chunks(
+        _core.dump_stream_path_py(
             rows,
-            header=header,
+            path,
             delimiter=delimiter,
             newline=newline,
+            header=header,
             batch_size=batch_size,
-            as_bytes=True,
         )
-        with open(path, "wb") as fh:
-            for chunk in chunks:
-                fh.write(chunk)
         return
 
     write_fn = getattr(fp_or_path, "write", None)
@@ -742,11 +644,11 @@ def dump(
         raise TypeError("Incompatible format!")
 
     as_bytes = _is_binary_fp(fp_or_path)
-    for chunk in _encode_sync_chunks(
+    for chunk in _core.StreamEncoder(
         rows,
-        header=header,
         delimiter=delimiter,
         newline=newline,
+        header=header,
         batch_size=batch_size,
         as_bytes=as_bytes,
     ):

@@ -126,7 +126,7 @@ pub fn write_i64(out: &mut Vec<u8>, v: i64, buf: &mut itoa::Buffer) {
 #[inline]
 pub fn write_f64(_py: Python<'_>, out: &mut Vec<u8>, v: f64) -> PyResult<()> {
     let mut buf = [0u8; 32];
-    out.extend_from_slice(crate::core::ryu::format_f64_py(v, &mut buf));
+    out.extend_from_slice(crate::core::float_fmt::format_f64_py(v, &mut buf));
     Ok(())
 }
 

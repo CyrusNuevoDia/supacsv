@@ -7,7 +7,6 @@ import io
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
 from typing import Any, BinaryIO, Literal, TextIO
 from typing import cast as _typing_cast
 
@@ -917,8 +916,15 @@ def dump(
 ) -> None:
     """Serialize rows or columnar data to a path or writable file-like object."""
     if isinstance(fp_or_path, (str, os.PathLike)):
-        payload = _core.bytes_py(data, delimiter, newline, header, None, layout)
-        Path(os.fsdecode(os.fspath(fp_or_path))).write_bytes(payload)
+        _core.dump_path_py(
+            data,
+            os.fsdecode(os.fspath(fp_or_path)),
+            delimiter,
+            newline,
+            header,
+            None,
+            layout,
+        )
         return
 
     write_fn = getattr(fp_or_path, "write", None)

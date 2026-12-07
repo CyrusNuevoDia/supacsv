@@ -2,8 +2,247 @@ use super::MinimalWriter;
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::sync::critical_section::with_critical_section;
-use pyo3::types::{PyList, PyTuple};
+use pyo3::types::{PyList, PyString, PyTuple};
 use std::mem::MaybeUninit;
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy)]
+enum DirectStr<'a> {
+    Ascii(&'a [u8]),
+    Latin1(&'a [u8]),
+    Ucs2(&'a [u16]),
+    Ucs4(&'a [u32]),
+}
+
+#[inline(always)]
+unsafe fn read_unicode_direct<'a>(obj: *mut ffi::PyObject) -> Option<DirectStr<'a>> {
+    unsafe {
+        let ascii = obj.cast::<ffi::PyASCIIObject>();
+        let state = (&raw const (*ascii).state).cast::<u8>().read();
+        // Bit 5 (0x20) = compact, bit 6 (0x40) = ascii, bits 2..5 = kind (1, 2, 4).
+        if state & 0x60 == 0x60 {
+            let len = (*ascii).length as usize;
+            let data = ascii.add(1).cast::<u8>();
+            return Some(DirectStr::Ascii(std::slice::from_raw_parts(data, len)));
+        }
+        if state & 0x20 == 0 {
+            return None;
+        }
+        let len = (*ascii).length as usize;
+        let data = obj.cast::<ffi::PyCompactUnicodeObject>().add(1);
+        match (state >> 2) & 0x7 {
+            1 => Some(DirectStr::Latin1(std::slice::from_raw_parts(
+                data.cast(),
+                len,
+            ))),
+            2 => Some(DirectStr::Ucs2(std::slice::from_raw_parts(
+                data.cast(),
+                len,
+            ))),
+            4 => Some(DirectStr::Ucs4(std::slice::from_raw_parts(
+                data.cast(),
+                len,
+            ))),
+            _ => None,
+        }
+    }
+}
+
+/// Self-test PEP 393 compact Unicode layout once per process.
+pub(super) fn unicode_direct_supported(py: Python<'_>) -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        for sample in ["hello", "caf\u{00e9}", "\u{20ac}10", "\u{1f600}!"] {
+            let s = PyString::new(py, sample);
+            let ptr = s.as_ptr();
+            let ok = unsafe {
+                let expected_data = ffi::PyUnicode_DATA(ptr);
+                let expected_len = ffi::PyUnicode_GET_LENGTH(ptr) as usize;
+                let expected_kind = ffi::PyUnicode_KIND(ptr);
+                match read_unicode_direct(ptr) {
+                    Some(DirectStr::Ascii(b) | DirectStr::Latin1(b)) => {
+                        expected_kind == ffi::PyUnicode_1BYTE_KIND
+                            && b.len() == expected_len
+                            && b.as_ptr() == expected_data.cast()
+                    }
+                    Some(DirectStr::Ucs2(b)) => {
+                        expected_kind == ffi::PyUnicode_2BYTE_KIND
+                            && b.len() == expected_len
+                            && b.as_ptr() == expected_data.cast()
+                    }
+                    Some(DirectStr::Ucs4(b)) => {
+                        expected_kind == ffi::PyUnicode_4BYTE_KIND
+                            && b.len() == expected_len
+                            && b.as_ptr() == expected_data.cast()
+                    }
+                    None => false,
+                }
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+/// Write a Latin-1 slice as UTF-8 with RFC 4180 minimal quoting.
+/// Caller guarantees `dst` has at least `2 * field.len() + 2` writable bytes.
+#[inline]
+unsafe fn write_latin1_utf8(dst: *mut u8, field: &[u8], delimiter: u8) -> Option<usize> {
+    let mut needs_quote = false;
+    for &b in field {
+        if b == b'\r' || b == b'\n' {
+            return None;
+        }
+        if b == delimiter || b == b'"' {
+            needs_quote = true;
+        }
+    }
+    let mut used = 0usize;
+    unsafe {
+        if needs_quote {
+            dst.write(b'"');
+            used = 1;
+            for &b in field {
+                if b < 0x80 {
+                    dst.add(used).write(b);
+                    used += 1;
+                    if b == b'"' {
+                        dst.add(used).write(b'"');
+                        used += 1;
+                    }
+                } else {
+                    dst.add(used).write(0xC0 | (b >> 6));
+                    dst.add(used + 1).write(0x80 | (b & 0x3F));
+                    used += 2;
+                }
+            }
+            dst.add(used).write(b'"');
+            used += 1;
+        } else {
+            for &b in field {
+                if b < 0x80 {
+                    dst.add(used).write(b);
+                    used += 1;
+                } else {
+                    dst.add(used).write(0xC0 | (b >> 6));
+                    dst.add(used + 1).write(0x80 | (b & 0x3F));
+                    used += 2;
+                }
+            }
+        }
+    }
+    Some(used)
+}
+
+/// Write a UCS-2 slice as UTF-8 with RFC 4180 minimal quoting.
+/// Returns `None` on `\r`, `\n`, or lone surrogates (`0xD800..=0xDFFF`).
+/// Caller guarantees `dst` has at least `3 * field.len() + 2` writable bytes.
+#[inline]
+unsafe fn write_ucs2_utf8(dst: *mut u8, field: &[u16], delimiter: u8) -> Option<usize> {
+    let delim = u16::from(delimiter);
+    let mut needs_quote = false;
+    for &c in field {
+        if c == u16::from(b'\r') || c == u16::from(b'\n') || (0xD800..=0xDFFF).contains(&c) {
+            return None;
+        }
+        if c == delim || c == u16::from(b'"') {
+            needs_quote = true;
+        }
+    }
+    let mut used = 0usize;
+    unsafe {
+        if needs_quote {
+            dst.write(b'"');
+            used = 1;
+        }
+        for &c in field {
+            if c < 0x80 {
+                let b = c as u8;
+                dst.add(used).write(b);
+                used += 1;
+                if needs_quote && b == b'"' {
+                    dst.add(used).write(b'"');
+                    used += 1;
+                }
+            } else if c < 0x800 {
+                dst.add(used).write((0xC0 | (c >> 6)) as u8);
+                dst.add(used + 1).write((0x80 | (c & 0x3F)) as u8);
+                used += 2;
+            } else {
+                dst.add(used).write((0xE0 | (c >> 12)) as u8);
+                dst.add(used + 1).write((0x80 | ((c >> 6) & 0x3F)) as u8);
+                dst.add(used + 2).write((0x80 | (c & 0x3F)) as u8);
+                used += 3;
+            }
+        }
+        if needs_quote {
+            dst.add(used).write(b'"');
+            used += 1;
+        }
+    }
+    Some(used)
+}
+
+/// Write a UCS-4 slice as UTF-8 with RFC 4180 minimal quoting.
+/// Returns `None` on `\r`, `\n`, surrogates, or out-of-range code points.
+/// Caller guarantees `dst` has at least `4 * field.len() + 2` writable bytes.
+#[inline]
+unsafe fn write_ucs4_utf8(dst: *mut u8, field: &[u32], delimiter: u8) -> Option<usize> {
+    let delim = u32::from(delimiter);
+    let mut needs_quote = false;
+    for &c in field {
+        if c == u32::from(b'\r')
+            || c == u32::from(b'\n')
+            || (0xD800..=0xDFFF).contains(&c)
+            || c > 0x10_FFFF
+        {
+            return None;
+        }
+        if c == delim || c == u32::from(b'"') {
+            needs_quote = true;
+        }
+    }
+    let mut used = 0usize;
+    unsafe {
+        if needs_quote {
+            dst.write(b'"');
+            used = 1;
+        }
+        for &c in field {
+            if c < 0x80 {
+                let b = c as u8;
+                dst.add(used).write(b);
+                used += 1;
+                if needs_quote && b == b'"' {
+                    dst.add(used).write(b'"');
+                    used += 1;
+                }
+            } else if c < 0x800 {
+                dst.add(used).write((0xC0 | (c >> 6)) as u8);
+                dst.add(used + 1).write((0x80 | (c & 0x3F)) as u8);
+                used += 2;
+            } else if c < 0x1_0000 {
+                dst.add(used).write((0xE0 | (c >> 12)) as u8);
+                dst.add(used + 1).write((0x80 | ((c >> 6) & 0x3F)) as u8);
+                dst.add(used + 2).write((0x80 | (c & 0x3F)) as u8);
+                used += 3;
+            } else {
+                dst.add(used).write((0xF0 | (c >> 18)) as u8);
+                dst.add(used + 1).write((0x80 | ((c >> 12) & 0x3F)) as u8);
+                dst.add(used + 2).write((0x80 | ((c >> 6) & 0x3F)) as u8);
+                dst.add(used + 3).write((0x80 | (c & 0x3F)) as u8);
+                used += 4;
+            }
+        }
+        if needs_quote {
+            dst.add(used).write(b'"');
+            used += 1;
+        }
+    }
+    Some(used)
+}
 
 // An exact, ready Unicode object owns this slice for its lifetime. Classic
 // little-endian CPython 3.10–3.14 lays out the compact and ASCII bits at 5
@@ -107,13 +346,42 @@ pub(super) fn append_batch_row(row: &Bound<'_, PyAny>, delimiter: u8, chunk: &mu
     }
 }
 
+pub(super) struct BatchScratch {
+    ibuf: itoa::Buffer,
+    fbuf: [u8; 32],
+    none_ptr: *mut ffi::PyObject,
+    true_ptr: *mut ffi::PyObject,
+    false_ptr: *mut ffi::PyObject,
+}
+
+impl BatchScratch {
+    #[inline]
+    pub(super) fn new() -> Self {
+        Self {
+            ibuf: itoa::Buffer::new(),
+            fbuf: [0u8; 32],
+            none_ptr: unsafe { ffi::Py_None() },
+            true_ptr: unsafe { ffi::Py_True() },
+            false_ptr: unsafe { ffi::Py_False() },
+        }
+    }
+}
+
 pub(super) unsafe fn append_batch(
     chunk: &mut Vec<u8>,
     delimiter: u8,
     items: impl ExactSizeIterator<Item = *mut ffi::PyObject>,
 ) -> bool {
+    let mut scratch = BatchScratch::new();
+    let mut is_ascii = true;
     unsafe {
-        let Some(length) = batch_record(chunk.spare_capacity_mut(), delimiter, items) else {
+        let Some(length) = batch_record_with_scratch::<false>(
+            chunk.spare_capacity_mut(),
+            delimiter,
+            items,
+            &mut scratch,
+            &mut is_ascii,
+        ) else {
             return false;
         };
         chunk.set_len(chunk.len() + length);
@@ -124,19 +392,103 @@ pub(super) unsafe fn append_batch(
 // Return only fully initialized records. On a miss the caller discards the
 // incomplete bytes and resumes through CPython before a callback can run.
 #[inline(always)]
-pub(super) unsafe fn batch_record(
+pub(super) unsafe fn batch_record_with_scratch<const UTF8: bool>(
     storage: &mut [MaybeUninit<u8>],
     delimiter: u8,
     items: impl ExactSizeIterator<Item = *mut ffi::PyObject>,
+    scratch: &mut BatchScratch,
+    is_ascii: &mut bool,
 ) -> Option<usize> {
     let mut used = 0;
     let n = items.len();
     for item in items {
         unsafe {
-            if item.is_null() || (*item).ob_type != &raw mut ffi::PyUnicode_Type {
+            if item.is_null() {
                 return None;
             }
-            let field = compact_flag_bytes(item.cast())?;
+            let ty = (*item).ob_type;
+            let field: &[u8] = if ty == &raw mut ffi::PyUnicode_Type {
+                if let Some(bytes) = compact_flag_bytes(item.cast()) {
+                    bytes
+                } else if UTF8 {
+                    let direct = read_unicode_direct(item)?;
+                    let space = storage.len() - used;
+                    let dst = storage.as_mut_ptr().cast::<u8>().add(used);
+                    let size = match direct {
+                        DirectStr::Ascii(bytes) => {
+                            if space < 4 || bytes.len() > (space - 4) / 2 {
+                                return None;
+                            }
+                            if n == 1 && bytes.is_empty() {
+                                dst.cast::<[u8; 2]>().write(*b"\"\"");
+                                2
+                            } else if copy_plain(dst, bytes, delimiter) {
+                                bytes.len()
+                            } else {
+                                if memchr::memchr2(b'\r', b'\n', bytes).is_some() {
+                                    return None;
+                                }
+                                copy_quoted(dst, bytes)
+                            }
+                        }
+                        DirectStr::Latin1(bytes) => {
+                            *is_ascii = false;
+                            if space < 4 || bytes.len() > (space - 4) / 2 {
+                                return None;
+                            }
+                            if n == 1 && bytes.is_empty() {
+                                dst.cast::<[u8; 2]>().write(*b"\"\"");
+                                2
+                            } else {
+                                write_latin1_utf8(dst, bytes, delimiter)?
+                            }
+                        }
+                        DirectStr::Ucs2(units) => {
+                            *is_ascii = false;
+                            if space < 4 || units.len() > (space - 4) / 3 {
+                                return None;
+                            }
+                            if n == 1 && units.is_empty() {
+                                dst.cast::<[u8; 2]>().write(*b"\"\"");
+                                2
+                            } else {
+                                write_ucs2_utf8(dst, units, delimiter)?
+                            }
+                        }
+                        DirectStr::Ucs4(units) => {
+                            *is_ascii = false;
+                            if space < 4 || units.len() > (space - 4) / 4 {
+                                return None;
+                            }
+                            if n == 1 && units.is_empty() {
+                                dst.cast::<[u8; 2]>().write(*b"\"\"");
+                                2
+                            } else {
+                                write_ucs4_utf8(dst, units, delimiter)?
+                            }
+                        }
+                    };
+                    dst.add(size).write(delimiter);
+                    used += size + 1;
+                    continue;
+                } else {
+                    return None;
+                }
+            } else if ty == &raw mut ffi::PyLong_Type {
+                let v = crate::py_encode::parallel::read_long_direct(item)?;
+                scratch.ibuf.format(v).as_bytes()
+            } else if ty == &raw mut ffi::PyFloat_Type {
+                let v = ffi::PyFloat_AS_DOUBLE(item);
+                crate::core::float_fmt::format_f64_cpython(v, &mut scratch.fbuf)
+            } else if item == scratch.none_ptr {
+                b""
+            } else if item == scratch.true_ptr {
+                b"True"
+            } else if item == scratch.false_ptr {
+                b"False"
+            } else {
+                return None;
+            };
             let space = storage.len() - used;
             if space < 4 || field.len() > (space - 4) / 2 {
                 return None;
@@ -145,6 +497,11 @@ pub(super) unsafe fn batch_record(
             let size = if n == 1 && field.is_empty() {
                 dst.cast::<[u8; 2]>().write(*b"\"\"");
                 2
+            } else if ty != &raw mut ffi::PyUnicode_Type
+                && (delimiter == b',' || delimiter == b'\t')
+            {
+                std::ptr::copy_nonoverlapping(field.as_ptr(), dst, field.len());
+                field.len()
             } else if copy_plain(dst, field, delimiter) {
                 field.len()
             } else {
@@ -361,7 +718,121 @@ pub(super) unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
     false
 }
 
-#[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+#[inline(always)]
+pub(super) unsafe fn copy_plain(dst: *mut u8, field: &[u8], delim: u8) -> bool {
+    use std::arch::x86_64::{
+        __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8,
+        _mm_storeu_si128,
+    };
+
+    #[inline(always)]
+    fn swar_has_special_u64(word: u64, delim: u8) -> bool {
+        let has_byte = |b: u8| {
+            let x = word ^ u64::from_ne_bytes([b; 8]);
+            x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080 != 0
+        };
+        has_byte(delim) || has_byte(b'"') || has_byte(b'\r') || has_byte(b'\n')
+    }
+
+    #[inline(always)]
+    fn swar_has_special_u32(word: u32, delim: u8) -> bool {
+        let has_byte = |b: u8| {
+            let x = word ^ u32::from_ne_bytes([b; 4]);
+            x.wrapping_sub(0x0101_0101) & !x & 0x8080_8080 != 0
+        };
+        has_byte(delim) || has_byte(b'"') || has_byte(b'\r') || has_byte(b'\n')
+    }
+
+    unsafe {
+        let len = field.len();
+        if len < 4 {
+            let special = |b| b == delim || matches!(b, b'"' | b'\r' | b'\n');
+            match *field {
+                [] => return true,
+                [a] if !special(a) => {
+                    dst.write(a);
+                    return true;
+                }
+                [a, b] if !special(a) && !special(b) => {
+                    dst.cast::<[u8; 2]>().write([a, b]);
+                    return true;
+                }
+                [a, b, c] if !special(a) && !special(b) && !special(c) => {
+                    dst.cast::<[u8; 3]>().write([a, b, c]);
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+        if len < 8 {
+            let a = field.as_ptr().cast::<u32>().read_unaligned();
+            let b = field.as_ptr().add(len - 4).cast::<u32>().read_unaligned();
+            if !swar_has_special_u32(a, delim) && !swar_has_special_u32(b, delim) {
+                dst.cast::<u32>().write_unaligned(a);
+                dst.add(len - 4).cast::<u32>().write_unaligned(b);
+                return true;
+            }
+            return false;
+        }
+        if len < 16 {
+            let a = field.as_ptr().cast::<u64>().read_unaligned();
+            let b = field.as_ptr().add(len - 8).cast::<u64>().read_unaligned();
+            if !swar_has_special_u64(a, delim) && !swar_has_special_u64(b, delim) {
+                dst.cast::<u64>().write_unaligned(a);
+                dst.add(len - 8).cast::<u64>().write_unaligned(b);
+                return true;
+            }
+            return false;
+        }
+        let vd = _mm_set1_epi8(delim as i8);
+        let vq = _mm_set1_epi8(b'"' as i8);
+        let vr = _mm_set1_epi8(b'\r' as i8);
+        let vn = _mm_set1_epi8(b'\n' as i8);
+        let test = |v: __m128i| {
+            _mm_or_si128(
+                _mm_or_si128(_mm_cmpeq_epi8(v, vd), _mm_cmpeq_epi8(v, vq)),
+                _mm_or_si128(_mm_cmpeq_epi8(v, vr), _mm_cmpeq_epi8(v, vn)),
+            )
+        };
+        if len <= 32 {
+            let a = _mm_loadu_si128(field.as_ptr().cast::<__m128i>());
+            let b = _mm_loadu_si128(field.as_ptr().add(len - 16).cast::<__m128i>());
+            if _mm_movemask_epi8(_mm_or_si128(test(a), test(b))) == 0 {
+                _mm_storeu_si128(dst.cast::<__m128i>(), a);
+                _mm_storeu_si128(dst.add(len - 16).cast::<__m128i>(), b);
+                return true;
+            }
+            return false;
+        }
+        let mut pos = 0usize;
+        let mut mask = test(_mm_loadu_si128(field.as_ptr().cast::<__m128i>()));
+        pos += 16;
+        while pos + 16 < len {
+            mask = _mm_or_si128(
+                mask,
+                test(_mm_loadu_si128(field.as_ptr().add(pos).cast::<__m128i>())),
+            );
+            pos += 16;
+        }
+        mask = _mm_or_si128(
+            mask,
+            test(_mm_loadu_si128(
+                field.as_ptr().add(len - 16).cast::<__m128i>(),
+            )),
+        );
+        if _mm_movemask_epi8(mask) == 0 {
+            std::ptr::copy_nonoverlapping(field.as_ptr(), dst, len);
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(not(any(
+    all(target_arch = "aarch64", target_feature = "neon"),
+    all(target_arch = "x86_64", target_feature = "sse2")
+)))]
 #[inline]
 pub(super) unsafe fn copy_plain(dst: *mut u8, field: &[u8], delimiter: u8) -> bool {
     if field

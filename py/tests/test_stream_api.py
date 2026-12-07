@@ -241,3 +241,48 @@ def test_stream_parallel_numeric_dense_parity_and_early_close(tmp_path: Path) ->
     with supacsv.stream.load(path) as rows:
         first_five = [next(rows) for _ in range(5)]
     assert first_five == expected_dicts[:5]
+
+
+def test_stream_columnar_parallel_parity() -> None:
+    """Exercise parallel columnar streaming across >MIN_PARALLEL_ROWS batches."""
+    import array
+
+    n = 2500
+    ascii_cols = {
+        "id": array.array("q", range(n)),
+        "score": array.array("d", (i * 0.25 for i in range(n))),
+        "label": [f'item "{i}"' if i % 50 == 0 else f"item_{i}" for i in range(n)],
+        "flag": [i % 2 == 0 for i in range(n)],
+    }
+    expected_ascii = supacsv.dumps(ascii_cols)
+    chunks = list(supacsv.stream.dumps(ascii_cols, batch_size=1024))
+    assert len(chunks) >= 3
+    assert "".join(chunks) == expected_ascii
+    assert "".join(supacsv.stream.dumps(ascii_cols)) == expected_ascii
+
+    assert "".join(supacsv.stream.dumps(ascii_cols, header=False)) == supacsv.dumps(
+        ascii_cols, header=False
+    )
+    assert "".join(
+        supacsv.stream.dumps(ascii_cols, delimiter="\t", newline="\n")
+    ) == supacsv.dumps(ascii_cols, delimiter="\t", newline="\n")
+
+    bio = io.BytesIO()
+    supacsv.stream.dump(ascii_cols, bio)
+    assert bio.getvalue() == expected_ascii.encode("utf-8")
+
+    # Non-ASCII columnar exercises 2-pass PyUnicode & UTF-8 fallback.
+    cities = ("caf\u00e9", "\u20ac10", "hi \U0001f600")
+    unicode_cols = {
+        "id": array.array("q", range(n)),
+        "city": [cities[i % 3] for i in range(n)],
+    }
+    expected_uni = supacsv.dumps(unicode_cols)
+    uni_chunks = list(supacsv.stream.dumps(unicode_cols, batch_size=1024))
+    assert len(uni_chunks) >= 3
+    assert "".join(uni_chunks) == expected_uni
+    assert "".join(supacsv.stream.dumps(unicode_cols)) == expected_uni
+
+    bio_uni = io.BytesIO()
+    supacsv.stream.dump(unicode_cols, bio_uni)
+    assert bio_uni.getvalue() == expected_uni.encode("utf-8")

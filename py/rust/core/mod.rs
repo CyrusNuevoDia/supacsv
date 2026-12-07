@@ -3,7 +3,8 @@ use std::sync::OnceLock;
 pub mod cast;
 pub mod detect;
 pub mod encode;
-pub mod ryu;
+pub mod float_fmt;
+pub mod pool;
 pub mod scanner;
 pub mod skip;
 

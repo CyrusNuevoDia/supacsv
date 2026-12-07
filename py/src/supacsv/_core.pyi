@@ -91,6 +91,20 @@ class AsyncStreamFeed:
     @property
     def limit_reached(self) -> bool: ...
 
+class StreamEncoder:
+    def __init__(
+        self,
+        rows: Any,
+        *,
+        delimiter: str | None = None,
+        newline: str | None = None,
+        header: bool | Sequence[str] | None = None,
+        batch_size: int = 1024,
+        as_bytes: bool = False,
+    ) -> None: ...
+    def __iter__(self) -> StreamEncoder: ...
+    def __next__(self) -> Any: ...
+
 def parse_bytes(
     source: _builtins.bytes | bytearray | memoryview,
     delimiter: str | None = None,
@@ -165,6 +179,24 @@ def encode_batch_py(
     as_bytes: bool = False,
     layout: str | None = None,
 ) -> tuple[Any, list[str] | None]: ...
+def dump_path_py(
+    data: Any,
+    path: str,
+    delimiter: str | None = None,
+    newline: str | None = None,
+    header: bool | Sequence[str] | None = None,
+    cast: bool | Sequence[str | Callable[[Any], Any]] | None = None,
+    layout: str | None = None,
+) -> None: ...
+def dump_stream_path_py(
+    rows: Any,
+    path: str,
+    *,
+    delimiter: str | None = None,
+    newline: str | None = None,
+    header: bool | Sequence[str] | None = None,
+    batch_size: int = 1024,
+) -> None: ...
 def create_stream_reader(
     source: Any,
     *,

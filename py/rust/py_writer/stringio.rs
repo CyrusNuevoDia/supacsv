@@ -225,7 +225,7 @@ impl<'a> Target<'a> {
             return None;
         }
         let v = py.version_info();
-        if v.minor != 14 || v.patch > 10 || v.suffix.is_some() {
+        if !(v.minor == 14 || v.minor == 15) || v.patch > 10 || v.suffix.is_some() {
             return None;
         }
         unsafe {

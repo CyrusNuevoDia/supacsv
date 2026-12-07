@@ -6,7 +6,6 @@ mod stringio;
 use ascii::{append_field, compact_ascii_bytes};
 
 use std::cell::RefCell;
-use std::ffi::CStr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
@@ -219,25 +218,15 @@ fn with_float_spelling<R>(
 }
 
 fn format_float<R>(
-    py: Python<'_>,
+    _py: Python<'_>,
     value: f64,
     slot: Option<&mut CachedFloatSpelling>,
     emit: &mut impl FnMut(&[u8]) -> R,
 ) -> PyResult<R> {
-    // Use CPython's float repr, including exponent spelling and -0.0.
-    let chars = unsafe {
-        ffi::PyOS_double_to_string(
-            value,
-            b'r' as std::ffi::c_char,
-            0,
-            ffi::Py_DTSF_ADD_DOT_0,
-            std::ptr::null_mut(),
-        )
-    };
-    if chars.is_null() {
-        return Err(PyErr::fetch(py));
-    }
-    let bytes = unsafe { CStr::from_ptr(chars).to_bytes() };
+    // Pure-Rust Schubfach matching PyOS_double_to_string('r', Py_DTSF_ADD_DOT_0)
+    // including -0.0, nan, inf, -inf — zero heap allocation per float.
+    let mut buf = [0u8; 32];
+    let bytes = crate::core::float_fmt::format_f64_cpython(value, &mut buf);
     if let Some(slot) = slot
         && bytes.len() <= slot.bytes.len()
     {
@@ -245,9 +234,7 @@ fn format_float<R>(
         slot.length = bytes.len();
         slot.bytes[..slot.length].copy_from_slice(bytes);
     }
-    let result = emit(bytes);
-    unsafe { ffi::PyMem_Free(chars.cast()) };
-    Ok(result)
+    Ok(emit(bytes))
 }
 
 // Subclasses and oversized integers must resume through CPython. Callers
@@ -815,7 +802,8 @@ impl MinimalWriter {
             && let Some(mut target) = stringio::Target::new(rows.py(), self)
         {
             let py = rows.py();
-            let consumed = bulk::prefix(&rows, None, self.delimiter, &mut target)?;
+            let consumed =
+                bulk::prefix_utf8(&rows, None, self.delimiter, &mut target, &self.write)?;
             if consumed == rows.len()? {
                 return Ok(());
             }
