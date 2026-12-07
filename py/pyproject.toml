@@ -32,9 +32,9 @@ dependencies = []
 compat = ["frozendict>=2.4; python_version < '3.15'"]
 
 [project.urls]
-Homepage = "https://github.com/knrz/CSV.js"
-Repository = "https://github.com/knrz/CSV.js"
-Issues = "https://github.com/knrz/CSV.js/issues"
+Homepage = "https://github.com/CyrusNuevoDia/supacsv"
+Repository = "https://github.com/CyrusNuevoDia/supacsv"
+Issues = "https://github.com/CyrusNuevoDia/supacsv/issues"
 
 [dependency-groups]
 dev = [
