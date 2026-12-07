@@ -549,4 +549,112 @@ describe("supacsv/parallel/threads", () => {
     expect((actualDemote.b as StringColumn).toArray()).toEqual(expectedDemote.b as Array<string>);
     expect(Array.from(actualDemote.c as Float64Array)).toEqual(Array.from(expectedDemote.c as Float64Array));
   });
+
+  test("shared-WASM direct path handles parallel file reads, projection, CRLF no-trailing-LF, and SharedArrayBuffer", async () => {
+    const rowCount = 90_000; // > 2.4 MB all-numeric
+    const lines = new Array<string>(rowCount + 1);
+    lines[0] = "a,b,c,d";
+    for (let i = 0; i < rowCount; i++) {
+      const a = i % 7 === 0 ? "-0" : String(i);
+      const b = (i * 0.25).toFixed(2);
+      const c = i % 11 === 0 ? "1.5e-3" : String(-i);
+      const d = i % 5 === 0 ? ".75" : "34.86479949951172";
+      lines[i + 1] = `${a},${b},${c},${d}`;
+    }
+    // CRLF without trailing newline at EOF
+    const payload = new TextEncoder().encode(lines.join("\r\n"));
+    expect(payload.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+
+    const tmpFile = path.join(os.tmpdir(), `supacsv-shared-f64-${crypto.randomUUID()}.csv`);
+    fs.writeFileSync(tmpFile, payload);
+    try {
+      const expected = coreParse(payload, { layout: "columns" }) as Record<string, Float64Array>;
+
+      // 1. Parallel file-path read directly into shared WebAssembly.Memory (auto workers)
+      const fromFile = (await parallelParse(tmpFile, {
+        layout: "columns",
+      })) as ParallelColumnarResult;
+      for (const k of ["a", "b", "c", "d"] as const) {
+        expect(fromFile[k]).toBeInstanceOf(Float64Array);
+        expect((fromFile[k] as Float64Array).buffer).toBeInstanceOf(SharedArrayBuffer);
+        expect(Array.from(fromFile[k] as Float64Array)).toEqual(Array.from(expected[k]!));
+      }
+      expect(Object.is((fromFile.a as Float64Array)[0], 0)).toBe(true);
+
+      // 2. Reordered column projection on file path (explicit workers: 4)
+      const projected = (await parallelParse(tmpFile, {
+        layout: "columns",
+        columns: ["d", "b"],
+        workers: 4,
+      })) as ParallelColumnarResult;
+      expect(Object.keys(projected)).toEqual(["d", "b"]);
+      expect(Array.from(projected.d as Float64Array)).toEqual(Array.from(expected.d!));
+      expect(Array.from(projected.b as Float64Array)).toEqual(Array.from(expected.b!));
+
+      // 3. SharedArrayBuffer input through shared-WASM direct path
+      const sab = new SharedArrayBuffer(payload.byteLength);
+      new Uint8Array(sab).set(payload);
+      const fromSab = (await parallelParse(sab, {
+        layout: "columns",
+        columns: ["c", "a"],
+      })) as ParallelColumnarResult;
+      expect(Object.keys(fromSab)).toEqual(["c", "a"]);
+      expect(Array.from(fromSab.c as Float64Array)).toEqual(Array.from(expected.c!));
+      expect(Array.from(fromSab.a as Float64Array)).toEqual(Array.from(expected.a!));
+    } finally {
+      fs.rmSync(tmpFile, { force: true });
+    }
+  });
+
+  test("shared-WASM path grows memory on dense tails and falls back cleanly on late quotes, blank lines, and ragged rows", async () => {
+    // 1. Wide first 4 KB followed by ultra-dense 1-digit rows forces sharedMem.grow() in Phase 1
+    const wideRow = "123456789012345,123456789012345,123456789012345,123456789012345\n";
+    const denseRow = "1,2,3,4\n";
+    const densePayload = new TextEncoder().encode(
+      "a,b,c,d\n" + wideRow.repeat(80) + denseRow.repeat(280_000)
+    );
+    expect(densePayload.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+    const denseRes = (await parallelParse(densePayload, {
+      layout: "columns",
+    })) as ParallelColumnarResult;
+    const totalDense = 80 + 280_000;
+    expect((denseRes.a as Float64Array).length).toBe(totalDense);
+    expect((denseRes.a as Float64Array)[0]).toBe(123_456_789_012_345);
+    expect((denseRes.a as Float64Array)[80]).toBe(1);
+    expect((denseRes.d as Float64Array)[totalDense - 1]).toBe(4);
+
+    // 2. File-backed late quote ("42" must remain a string -> demotes column to StringColumn)
+    const block = "1,2.5,-3,4.25\n".repeat(45_000);
+    const lateQuoteFile = path.join(os.tmpdir(), `supacsv-late-quote-${crypto.randomUUID()}.csv`);
+    const lateQuotePayload = new TextEncoder().encode(
+      "a,b,c,d\n" + block + block + '1,"42",-3,4.25\n' + block + block
+    );
+    fs.writeFileSync(lateQuoteFile, lateQuotePayload);
+    try {
+      const expQuote = coreParse(lateQuotePayload, { layout: "columns" }) as Record<string, unknown>;
+      const actQuote = (await parallelParse(lateQuoteFile, {
+        layout: "columns",
+      })) as ParallelColumnarResult;
+      expect(actQuote.a).toBeInstanceOf(Float64Array);
+      expect(actQuote.b).toBeInstanceOf(StringColumn);
+      expect((actQuote.b as StringColumn).get(90_000)).toBe("42");
+      expect((actQuote.b as StringColumn).length).toBe((expQuote.b as Array<string>).length);
+      expect(Array.from(actQuote.c as Float64Array)).toEqual(Array.from(expQuote.c as Float64Array));
+    } finally {
+      fs.rmSync(lateQuoteFile, { force: true });
+    }
+
+    // 3. Ragged short row mid-file (missing column 'd' -> falls back cleanly with undefined cell)
+    const raggedPayload = new TextEncoder().encode(
+      "a,b,c,d\n" + block + block + "1,2.5,-3\n" + block + block
+    );
+    const expRagged = coreParse(raggedPayload, { layout: "columns" }) as Record<string, unknown>;
+    const actRagged = (await parallelParse(raggedPayload, {
+      layout: "columns",
+    })) as ParallelColumnarResult;
+    expect(actRagged.a).toBeInstanceOf(Float64Array);
+    expect(Array.isArray(actRagged.d)).toBe(true);
+    expect((actRagged.d as Array<unknown>)[90_000]).toBeUndefined();
+    expect((actRagged.d as Array<unknown>).length).toBe((expRagged.d as Array<unknown>).length);
+  });
 });

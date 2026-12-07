@@ -1,7 +1,12 @@
 import { parseFloatValidatedBytes, POW10_F64 } from "../parse/cast";
 import { growWASMScannerMemory, WASM_INPUT_OFFSET } from '../parse/wasm-simd';
 import type { WASMSIMDScanner } from '../parse/wasm-simd';
-import { createWASMPackerBytes, WASM_PACK_PAGES, WASM_POW10_OFFSET } from "./wasm-packer-bytes";
+import {
+  createWASMPackerBytes,
+  createWASMSharedPackerBytes,
+  WASM_PACK_PAGES,
+  WASM_POW10_OFFSET,
+} from "./wasm-packer-bytes";
 
 interface WASMColumnarPacker {
   packChunk: (
@@ -23,7 +28,22 @@ interface WASMColumnarPacker {
   ) => number;
 }
 
+export interface WASMSharedColumnarPacker {
+  countLinesShared: (start: number, end: number) => number;
+  packAllF64Shared: (
+    pStart: number,
+    pEnd: number,
+    delimCode: number,
+    colCount: number,
+    maxRows: number,
+    outColBase: number,
+    colStride: number,
+    hasProjection: number
+  ) => number;
+}
+
 let compiledModule: WebAssembly.Module | null | undefined;
+let compiledSharedModule: WebAssembly.Module | null | undefined;
 let cachedPacker: WASMColumnarPacker | undefined;
 
 export function getCompiledPackerModule(module?: WebAssembly.Module): WebAssembly.Module | null {
@@ -34,6 +54,43 @@ export function getCompiledPackerModule(module?: WebAssembly.Module): WebAssembl
     compiledModule = null;
   }
   return compiledModule;
+}
+
+export function getCompiledSharedPackerModule(
+  module?: WebAssembly.Module
+): WebAssembly.Module | null {
+  if (compiledSharedModule !== undefined) {return compiledSharedModule;}
+  try {
+    compiledSharedModule = module ?? new WebAssembly.Module(createWASMSharedPackerBytes());
+  } catch {
+    compiledSharedModule = null;
+  }
+  return compiledSharedModule;
+}
+
+export function instantiateSharedPacker(
+  memory: WebAssembly.Memory,
+  module?: WebAssembly.Module
+): WASMSharedColumnarPacker | null {
+  const mod = module ?? getCompiledSharedPackerModule();
+  if (mod === null) {return null;}
+  try {
+    const memU8 = new Uint8Array(memory.buffer);
+    const { exports } = new WebAssembly.Instance(mod, {
+      env: {
+        memory,
+        parseF64Slow(fStart: number, fEnd: number): number {
+          return parseFloatValidatedBytes(memU8, fStart, fEnd) ?? Number.NaN;
+        },
+      },
+    });
+    return {
+      countLinesShared: exports.countLinesShared as WASMSharedColumnarPacker["countLinesShared"],
+      packAllF64Shared: exports.packAllF64Shared as WASMSharedColumnarPacker["packAllF64Shared"],
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Bind the packer to the realm's scanner so it can read the tape in place. */

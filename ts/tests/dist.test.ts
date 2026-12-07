@@ -215,6 +215,8 @@ describe("browser consumer bundles", () => {
       expect(bundle).not.toMatch(/node:worker_threads|parallel-threads-worker\.mjs/);
       expect(wasmExports).not.toContain("packChunk");
       expect(wasmExports).not.toContain("packAllF64");
+      expect(wasmExports).not.toContain("packAllF64Shared");
+      expect(wasmExports).not.toContain("countLinesShared");
       if (usesClient) {
         expect(bundle.includes('"encode-result"')).toBe(engine === "encode");
         if (engine === "encode") {expect(bundle).not.toMatch(/["'](?:parse-result|stream-batch|slice-unsafe)["']/);}

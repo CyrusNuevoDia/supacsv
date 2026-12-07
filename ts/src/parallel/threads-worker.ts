@@ -8,9 +8,10 @@ import {
 } from "../stringify";
 import { getWASMSIMDScanner } from "../parse/wasm-simd";
 import type { CSVOptions } from "../types";
-import { countLinesFast, createFileSlice, parseBytesPackedColumnar } from './string-column';
+import { createFileSlice, parseBytesPackedColumnar } from './string-column';
 import type { PackedGroups, PackedInputReader, PackedSliceResult } from './string-column';
-import { getCompiledPackerModule } from "./wasm-packer";
+import { runSharedF64Lane } from "./shared-f64";
+import { getCompiledPackerModule, getCompiledSharedPackerModule } from "./wasm-packer";
 
 const UTF8_ENCODER = new TextEncoder();
 const HAS_NODE_BUFFER = typeof Buffer !== "undefined";
@@ -38,12 +39,21 @@ export interface ParseSliceRequest {
   totalRows?: number;
 }
 
-export interface CountLinesRequest {
+export interface ParseSharedF64Request {
   id: number;
-  kind: "count-lines";
-  sab: SharedArrayBuffer;
-  start: number;
-  end: number;
+  kind: "parse-shared-f64";
+  sharedMem: WebAssembly.Memory;
+  laneIdx: number;
+  delimCode: number;
+  colCount: number;
+  cast: boolean;
+  sourceIndices: Int32Array | null;
+  hasProjection: boolean;
+  estimatedRows: number;
+  filePath?: string;
+  fileStart?: number;
+  inputSab?: SharedArrayBuffer;
+  inputSabStart?: number;
 }
 
 export interface EncodeSliceRequest {
@@ -69,7 +79,7 @@ export interface MergeF64Request {
 
 export type ThreadWorkerRequest =
   | ParseSliceRequest
-  | CountLinesRequest
+  | ParseSharedF64Request
   | EncodeSliceRequest
   | MergeF64Request;
 
@@ -84,12 +94,6 @@ export interface ParseDirectResponse {
   id: number;
   kind: "parse-direct-ok";
   rowCount: number;
-}
-
-export interface CountLinesResponse {
-  id: number;
-  kind: "count-lines-ok";
-  count: number;
 }
 
 export interface EncodeSliceResponse {
@@ -118,7 +122,6 @@ export interface WorkerErrorResponse {
 export type ThreadWorkerResponse =
   | ParseSliceResponse
   | ParseDirectResponse
-  | CountLinesResponse
   | EncodeSliceResponse
   | MergeF64Response
   | WorkerErrorResponse;
@@ -170,24 +173,51 @@ function transferColumns(
 
 if (parentPort) {
   const initData = workerData as
-    | { scannerModule?: WebAssembly.Module; packerModule?: WebAssembly.Module }
+    | {
+        scannerModule?: WebAssembly.Module;
+        packerModule?: WebAssembly.Module;
+        sharedPackerModule?: WebAssembly.Module;
+      }
     | null
     | undefined;
   if (initData?.scannerModule) {getWASMSIMDScanner(initData.scannerModule);}
   if (initData?.packerModule) {getCompiledPackerModule(initData.packerModule);}
+  if (initData?.sharedPackerModule) {getCompiledSharedPackerModule(initData.sharedPackerModule);}
   parentPort.on("message", (msg: ThreadWorkerRequest) => {
     try {
-      if (msg.kind === "count-lines") {
-        const view = HAS_NODE_BUFFER
-          ? Buffer.from(msg.sab, msg.start, msg.end - msg.start)
-          : new Uint8Array(msg.sab, msg.start, msg.end - msg.start);
-        const count = countLinesFast(view, 0, view.length);
-        const response: CountLinesResponse = {
+      if (msg.kind === "parse-shared-f64") {
+        const laneRes = runSharedF64Lane({
+          sharedMem: msg.sharedMem,
+          laneIdx: msg.laneIdx,
+          delimCode: msg.delimCode,
+          colCount: msg.colCount,
+          cast: msg.cast,
+          sourceIndices: msg.sourceIndices,
+          hasProjection: msg.hasProjection,
+          estimatedRows: msg.estimatedRows,
+          filePath: msg.filePath,
+          fileStart: msg.fileStart,
+          inputSab: msg.inputSab,
+          inputSabStart: msg.inputSabStart,
+        });
+        if (laneRes.kind === "direct-ok") {
+          const response: ParseDirectResponse = {
+            id: msg.id,
+            kind: "parse-direct-ok",
+            rowCount: laneRes.rowCount,
+          };
+          parentPort!.postMessage(response);
+          return;
+        }
+        const transfer: Array<ArrayBuffer> = [];
+        transferColumns(laneRes.slice, null, transfer);
+        const response: ParseSliceResponse = {
           id: msg.id,
-          kind: "count-lines-ok",
-          count,
+          kind: "parse-ok",
+          rowCount: laneRes.slice.rowCount,
+          columns: laneRes.slice.columns,
         };
-        parentPort!.postMessage(response);
+        parentPort!.postMessage(response, transfer);
         return;
       }
 

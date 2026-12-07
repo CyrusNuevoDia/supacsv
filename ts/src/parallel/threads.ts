@@ -5,23 +5,38 @@ import { Worker } from "node:worker_threads";
 import { bytes as coreBytes } from "../bytes";
 import { createColumnProjection } from "../parse/analytics";
 import { parseBytesJS } from "../parse/bytes";
-import { DEFAULT_DESERIALIZE } from "../parse/cast";
+import { DEFAULT_DESERIALIZE, POW10_F64 } from "../parse/cast";
 import { detectCellDelimiterBytes, detectLineDelimiterBytes } from "../parse/detect";
 import { parse as coreParse } from "../parse/index";
 import { getCompiledScannerModule, WASM_CHUNK_SIZE } from "../parse/wasm-simd";
 import { extractColumnarLayout, isColumnarInput, resolveEncodeOptions } from '../stringify';
 import type { CSVEncodeInput, CSVOptions } from "../types";
 import { BooleanColumn } from "./boolean-column";
-import { countLinesFast, createFileSlice, parseBytesPackedColumnar, unpackWorkerGroups, StringColumn } from './string-column';
+import { createFileSlice, parseBytesPackedColumnar, unpackWorkerGroups, StringColumn } from './string-column';
 import type { PackedColumnResult, PackedSliceResult } from './string-column';
+import {
+  runSharedF64Lane,
+  SHARED_CTRL_ABORT,
+  SHARED_CTRL_COL_COUNT,
+  SHARED_CTRL_LEN,
+  SHARED_CTRL_NUM_LANES,
+  SHARED_CTRL_OUT_COL_COUNT,
+  SHARED_CTRL_OUTPUT_BASE,
+  SHARED_CTRL_PHASE1_DONE,
+  SHARED_CTRL_PHASE1_GO,
+  SHARED_CTRL_ROW_STARTS_BASE,
+  SHARED_CTRL_SLICE_ENDS_BASE,
+  SHARED_CTRL_SLICE_STARTS_BASE,
+  SHARED_CTRL_TOTAL_ROWS,
+} from "./shared-f64";
+import type { SharedF64LaneResult } from "./shared-f64";
 import type {
-  CountLinesRequest,
-  CountLinesResponse,
   EncodeSliceRequest,
   EncodeSliceResponse,
   MergeF64Request,
   MergeF64Response,
   ParseDirectResponse,
+  ParseSharedF64Request,
   ParseSliceRequest,
   ParseSliceResponse,
   ThreadWorkerResponse,
@@ -35,7 +50,15 @@ import type {
   ParallelParseOptions,
   StringColumnChunk,
 } from "./types";
-import { getCompiledPackerModule } from "./wasm-packer";
+import { getCompiledPackerModule, getCompiledSharedPackerModule } from "./wasm-packer";
+import {
+  WASM_PACK_MAX_COLS,
+  WASM_SHARED_COL_MAP_OFFSET,
+  WASM_SHARED_CTRL_OFFSET,
+  WASM_SHARED_INPUT_OFFSET,
+  WASM_SHARED_MAX_PAGES,
+  WASM_SHARED_POW10_OFFSET,
+} from "./wasm-packer-bytes";
 
 export { BooleanColumn, StringColumn };
 export type {
@@ -57,7 +80,6 @@ const INITIAL_PROBE_BYTES = 4096;
 const BOUNDARY_PROBE_BYTES = 64 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 10_000;
 const ENCODE_PARALLEL_MIN_ROWS = 20_000;
-const IS_BUN = (globalThis as Record<string, unknown>).Bun !== undefined;
 
 interface PoolWorker {
   worker: Worker;
@@ -77,9 +99,6 @@ let pool: Array<PoolWorker> = [];
 let nextReqId = 1;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedWorkerURL: URL | null = null;
-let reusableInputSab: SharedArrayBuffer | null = null;
-let inputSabBusy = false;
-let directParseCalls = 0;
 
 function resolveWorkerURL(): URL {
   if (cachedWorkerURL !== null) {return cachedWorkerURL;}
@@ -140,6 +159,7 @@ function scheduleIdleTeardown(timeoutMs: number): void {
 interface WorkerModules {
   scannerModule: WebAssembly.Module | null;
   packerModule: WebAssembly.Module | null;
+  sharedPackerModule: WebAssembly.Module | null;
 }
 
 function createPoolWorker(workerURL: URL, workerData?: WorkerModules): PoolWorker {
@@ -190,7 +210,7 @@ function getPool(count: number, workerData?: WorkerModules): Array<PoolWorker> {
 
 function dispatchWorker<T extends ThreadWorkerResponse>(
   pw: PoolWorker,
-  msg: ParseSliceRequest | CountLinesRequest | EncodeSliceRequest | MergeF64Request,
+  msg: ParseSliceRequest | ParseSharedF64Request | EncodeSliceRequest | MergeF64Request,
   transfer: Array<ArrayBuffer> = []
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -206,8 +226,6 @@ function dispatchWorker<T extends ThreadWorkerResponse>(
 /** Terminates all pooled `worker_threads` immediately. */
 export async function terminateWorkers(): Promise<void> {
   clearIdleTimer();
-  reusableInputSab = null;
-  directParseCalls = 0;
   const current = pool;
   pool = [];
   await Promise.all(
@@ -912,15 +930,10 @@ export async function parse(
     const smallAuto = autoWorkers && bodySize < 24 * 1024 * 1024;
     const numericColumns = cast && (sourceIndices === null || sourceIndices.length >= 2) &&
       isFirstDataRowAllNumeric(headBytes, headerInfo.dataStart, headerInfo.delimCode, headerInfo.colCount);
-    // The caller handles one slice of modest inputs (both mixed and numeric). More than
-    // four additional worker heaps cost ~120+ MB RSS on a typical 16–20 MB file.
-    const useCaller = smallAuto;
+    const useCaller = smallAuto || (autoWorkers && numericColumns);
     const sliceFloor = autoWorkers ? 256 * 1024 : MIN_SLICE_BYTES;
-    let laneLimit = maxWorkers;
-    if (useCaller) {laneLimit = numericColumns ? (IS_BUN ? 5 : 4) : 5;}
-    else if (autoWorkers && IS_BUN) {laneLimit = 9;}
     const effectiveWorkers = bodySize < minParallelBytes ? 1 : Math.min(
-      maxWorkers, laneLimit, Math.max(1, Math.floor(bodySize / sliceFloor))
+      maxWorkers, Math.max(1, Math.floor(bodySize / sliceFloor))
     );
 
     // Inline fast path for small inputs or workers === 1
@@ -1044,9 +1057,11 @@ export async function parse(
     const workerSliceCount = callerTakesSlice ? slices.length - 1 : slices.length;
     const poolCount = Math.min(effectiveWorkers, workerSliceCount);
     const scannerModule = getCompiledScannerModule();
+    const sharedPackerModule = getCompiledSharedPackerModule();
     const workers = getPool(poolCount, {
       scannerModule,
       packerModule: scannerModule && getCompiledPackerModule(),
+      sharedPackerModule,
     });
     const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     const acquiredSabWorkers: Array<PoolWorker> = [];
@@ -1121,207 +1136,237 @@ export async function parse(
 
     try {
       let grouped: Array<Array<PackedSliceResult>>;
+      const maybeQuoteFree =
+        filePath !== null
+          ? headBytes.indexOf(34, headerInfo.dataStart) === -1
+          : quoteFree;
+      let sharedColMap: Int32Array | null = null;
+      let sharedProjectionOk = true;
+      if (sourceIndices !== null) {
+        sharedColMap = new Int32Array(headerInfo.colCount).fill(-1);
+        for (let i = 0; i < sourceIndices.length; i++) {
+          const si = sourceIndices[i]!;
+          if (si < 0 || si >= headerInfo.colCount || sharedColMap[si] !== -1) {
+            sharedProjectionOk = false;
+            break;
+          }
+          sharedColMap[si] = i;
+        }
+      }
+
       if (
         oneToOne &&
-        callerTakesSlice &&
         numericColumns &&
-        quoteFree &&
-        filePath === null &&
-        sharedBytes !== null
+        maybeQuoteFree &&
+        sharedProjectionOk &&
+        sharedPackerModule !== null &&
+        typeof SharedArrayBuffer !== "undefined" &&
+        slices.length >= 2 &&
+        slices.length <= MAX_DEFAULT_WORKERS &&
+        headerInfo.colCount >= 2 &&
+        headerInfo.colCount <= WASM_PACK_MAX_COLS
       ) {
         const outColCount = sourceIndices !== null ? sourceIndices.length : headerInfo.colCount;
         const baseStart = slices[0]![0];
-        const [callerStart, callerEnd] = slices[workerSliceCount]!;
-        const totalSpanLen = callerEnd - baseStart;
-        let workerSab: SharedArrayBuffer;
-        let sabBaseOffset: number;
-        let callerBytes: Uint8Array;
-        let acquiredInputSab = false;
-        if (inputSAB !== null) {
-          workerSab = inputSAB;
-          sabBaseOffset = 0;
-          callerBytes = sharedBytes.subarray(callerStart, callerEnd);
-        } else {
-          // Snapshot the entire body synchronously before the first await so caller mutations
-          // to the input Uint8Array cannot corrupt either worker slices or the caller's slice.
-          // Retain the shared scratch buffer only after repeated parses so one-shot calls stay lean.
-          directParseCalls++;
-          if (directParseCalls > 1 && !inputSabBusy) {
-            inputSabBusy = true;
-            acquiredInputSab = true;
-            if (!reusableInputSab || reusableInputSab.byteLength < totalSpanLen) {
-              reusableInputSab = new SharedArrayBuffer(totalSpanLen);
-            }
-            workerSab = reusableInputSab;
-          } else {
-            workerSab = new SharedArrayBuffer(totalSpanLen);
+        const totalSpanLen = slices.at(-1)![1] - baseStart;
+        const inputBase = WASM_SHARED_INPUT_OFFSET;
+        // Leave >= 16 zero bytes after inputEnd (EOF sentinel) and align outputBase to 64 B.
+        const outputBase = (inputBase + totalSpanLen + 16 + 63) & ~63;
+        const estRows = Math.ceil((totalSpanLen / avgRowBytes) * 1.25) + 4096;
+        const initBytes = outputBase + outColCount * estRows * 8;
+        const initPages = Math.ceil(initBytes / 65_536);
+        const maxPossibleRows = Math.ceil(totalSpanLen / (2 * headerInfo.colCount)) + 4096;
+        const maxBytes = outputBase + outColCount * maxPossibleRows * 8;
+        const maxPages = Math.min(
+          WASM_SHARED_MAX_PAGES,
+          Math.max(initPages, Math.ceil(maxBytes / 65_536))
+        );
+
+        let sharedMem: WebAssembly.Memory | null = null;
+        if (initPages <= WASM_SHARED_MAX_PAGES) {
+          try {
+            sharedMem = new WebAssembly.Memory({
+              initial: initPages,
+              maximum: maxPages,
+              shared: true,
+            });
+          } catch {
+            sharedMem = null;
           }
-          Buffer.from(sharedBytes.buffer, sharedBytes.byteOffset + baseStart, totalSpanLen).copy(
-            Buffer.from(workerSab, 0, totalSpanLen)
-          );
-          sabBaseOffset = baseStart;
-          callerBytes = new Uint8Array(workerSab, callerStart - baseStart, callerEnd - callerStart);
         }
 
-        try {
-          const countPromises = workers.map((pw, idx) => {
-            const [s, e] = slices[idx]!;
-            return dispatchWorker<CountLinesResponse>(pw, {
-              id: nextReqId++,
-              kind: "count-lines",
-              sab: workerSab,
-              start: s - sabBaseOffset,
-              end: e - sabBaseOffset,
-            });
-          });
-          const callerCount = countLinesFast(callerBytes, 0, callerBytes.length);
-          const remoteCounts = await Promise.all(countPromises);
-          throwIfAborted(options?.signal);
-
-          let totalRows = callerCount;
-          let countsValid = callerCount >= 0;
-          const rowStarts = new Array<number>(slices.length);
-          let acc = 0;
-          for (let i = 0; i < workerSliceCount; i++) {
-            const c = remoteCounts[i]!.count;
-            if (c < 0) {
-              countsValid = false;
-              break;
-            }
-            rowStarts[i] = acc;
-            acc += c;
+        if (sharedMem !== null) {
+          new Float64Array(sharedMem.buffer, WASM_SHARED_POW10_OFFSET, POW10_F64.length).set(
+            POW10_F64
+          );
+          const ctrl = new Int32Array(
+            sharedMem.buffer,
+            WASM_SHARED_CTRL_OFFSET,
+            SHARED_CTRL_LEN
+          );
+          ctrl[SHARED_CTRL_PHASE1_DONE] = 0;
+          ctrl[SHARED_CTRL_PHASE1_GO] = 0;
+          ctrl[SHARED_CTRL_TOTAL_ROWS] = 0;
+          ctrl[SHARED_CTRL_OUTPUT_BASE] = outputBase;
+          ctrl[SHARED_CTRL_NUM_LANES] = slices.length;
+          ctrl[SHARED_CTRL_COL_COUNT] = headerInfo.colCount;
+          ctrl[SHARED_CTRL_OUT_COL_COUNT] = outColCount;
+          ctrl[SHARED_CTRL_ABORT] = 0;
+          for (let i = 0; i < slices.length; i++) {
+            ctrl[SHARED_CTRL_SLICE_STARTS_BASE + i] = inputBase + (slices[i]![0] - baseStart);
+            ctrl[SHARED_CTRL_SLICE_ENDS_BASE + i] = inputBase + (slices[i]![1] - baseStart);
           }
-          rowStarts[workerSliceCount] = acc;
-          totalRows = acc + callerCount;
-
-          if (countsValid && totalRows > 0) {
-            const outputSAB = new SharedArrayBuffer(outColCount * totalRows * 8);
-            const parsePromises = workers.map((pw, idx) => {
-              const [s, e] = slices[idx]!;
-              const expectedRows = remoteCounts[idx]!.count;
-              return dispatchWorker<ParseSliceResponse | ParseDirectResponse>(pw, {
-                id: nextReqId++,
-                kind: "parse-slice",
-                sab: workerSab,
-                start: s - sabBaseOffset,
-                end: e - sabBaseOffset,
-                delimCode: headerInfo.delimCode,
-                colCount: headerInfo.colCount,
-                cast,
-                sourceIndices,
-                estimatedRows: expectedRows,
-                outputSab: outputSAB,
-                rowStart: rowStarts[idx]!,
-                expectedRows,
-                totalRows,
-              });
-            });
-
-            const callerDirectOut = new Array<Float64Array>(outColCount);
-            for (let c = 0; c < outColCount; c++) {
-              callerDirectOut[c] = new Float64Array(
-                outputSAB,
-                (c * totalRows + rowStarts[workerSliceCount]) * 8,
-                callerCount
-              );
-            }
-            const local = parseBytesPackedColumnar(
-              callerBytes,
-              headerInfo.delimCode,
-              headerInfo.colCount,
-              cast,
-              sourceIndices,
-              callerCount,
-              undefined,
-              callerDirectOut
-            );
-            const remoteRes = await Promise.all(parsePromises);
-            throwIfAborted(options?.signal);
-
-            const localDirectOk =
-              local.rowCount === callerCount &&
-              local.columns.length === outColCount &&
-              local.columns.every(
-                (col) => col.kind === "f64" && !col.missingRows && col.f64!.buffer === outputSAB
-              );
-            const allDirectOk =
-              localDirectOk && remoteRes.every((r) => r.kind === "parse-direct-ok");
-
-            if (allDirectOk) {
-              const outCols = new Array<Float64Array>(outColCount);
-              for (let c = 0; c < outColCount; c++) {
-                outCols[c] = new Float64Array(outputSAB, c * totalRows * 8, totalRows);
-              }
-              if (outNames === null) {return outCols;}
-              const result: ParallelColumnarResult = {};
-              for (let c = 0; c < outColCount; c++) {
-                const key = outNames[c]!;
-                if (key === "__proto__") {
-                  Object.defineProperty(result, "__proto__", {
-                    value: outCols[c],
-                    enumerable: true,
-                    writable: true,
-                    configurable: true,
-                  });
-                } else {
-                  result[key] = outCols[c]!;
-                }
-              }
-              return result;
-            }
-
-            // Fallback if any slice demoted a column or had mismatched row counts.
-            const fallbackSlices: Array<PackedSliceResult> = [];
-            for (let i = 0; i < workerSliceCount; i++) {
-              const r = remoteRes[i]!;
-              if (r.kind === "parse-direct-ok") {
-                const rc = r.rowCount;
-                const cols = new Array<PackedColumnResult>(outColCount);
-                for (let c = 0; c < outColCount; c++) {
-                  cols[c] = {
-                    kind: "f64" as const,
-                    f64: new Float64Array(outputSAB, (c * totalRows + rowStarts[i]!) * 8, rc),
-                  };
-                }
-                fallbackSlices.push({ rowCount: rc, columns: cols });
-              } else {
-                fallbackSlices.push(...unpackWorkerGroups(r));
-              }
-            }
-            fallbackSlices.push(local);
-            return mergePackedSlices(fallbackSlices, outNames);
+          if (sharedColMap !== null) {
+            new Int32Array(
+              sharedMem.buffer,
+              WASM_SHARED_COL_MAP_OFFSET,
+              sharedColMap.length
+            ).set(sharedColMap);
           }
 
-          // Blank line encountered in quote-free numeric input: parse from the already-snapshotted
-          // workerSab so caller mutations to sharedBytes during count-lines cannot affect results.
-          const fallbackPromises = workers.map((pw, idx) => {
-            const [s, e] = slices[idx]!;
-            return dispatchWorker<ParseSliceResponse>(pw, {
+          if (filePath === null && inputSAB === null) {
+            // Snapshot ordinary input synchronously before the first await so caller mutations
+            // cannot corrupt worker or caller lanes.
+            Buffer.from(
+              sharedBytes!.buffer,
+              sharedBytes!.byteOffset + baseStart,
+              totalSpanLen
+            ).copy(Buffer.from(sharedMem.buffer, inputBase, totalSpanLen));
+          }
+
+          const hasProjection = sharedColMap !== null;
+          const parsePromises = workers.map((pw, idx) => {
+            const req: ParseSharedF64Request = {
               id: nextReqId++,
-              kind: "parse-slice",
-              sab: workerSab,
-              start: s - sabBaseOffset,
-              end: e - sabBaseOffset,
+              kind: "parse-shared-f64",
+              sharedMem,
+              laneIdx: idx,
               delimCode: headerInfo.delimCode,
               colCount: headerInfo.colCount,
               cast,
               sourceIndices,
+              hasProjection,
               estimatedRows: estimatedSliceRows(idx),
-            }).then(unpackWorkerGroups);
+            };
+            if (filePath !== null) {
+              req.filePath = filePath;
+              req.fileStart = slices[idx]![0];
+            } else if (inputSAB !== null) {
+              req.inputSab = inputSAB;
+              req.inputSabStart = slices[idx]![0];
+            }
+            return dispatchWorker<ParseSliceResponse | ParseDirectResponse>(pw, req);
           });
-          const localFallback = parseBytesPackedColumnar(
-            callerBytes,
-            headerInfo.delimCode,
-            headerInfo.colCount,
-            cast,
-            sourceIndices,
-            estimatedSliceRows(workerSliceCount)
-          );
-          const remoteFallback = await Promise.all(fallbackPromises);
+
+          let localLane: SharedF64LaneResult | undefined;
+          let remoteRes: Array<ParseSliceResponse | ParseDirectResponse>;
+          try {
+            if (callerTakesSlice) {
+              localLane = runSharedF64Lane({
+                sharedMem,
+                laneIdx: workerSliceCount,
+                delimCode: headerInfo.delimCode,
+                colCount: headerInfo.colCount,
+                cast,
+                sourceIndices,
+                hasProjection,
+                estimatedRows: estimatedSliceRows(workerSliceCount),
+                filePath: filePath ?? undefined,
+                openFd,
+                fileStart: filePath !== null ? slices[workerSliceCount]![0] : undefined,
+                inputSab: inputSAB ?? undefined,
+                inputSabStart: inputSAB !== null ? slices[workerSliceCount]![0] : undefined,
+              });
+              if (openFd !== null) {
+                fs.closeSync(openFd);
+                openFd = null;
+              }
+            }
+            remoteRes = await Promise.all(parsePromises);
+          } catch (error) {
+            await Promise.allSettled(parsePromises);
+            throw error;
+          }
           throwIfAborted(options?.signal);
-          return mergePackedSlices([...remoteFallback.flat(), localFallback], outNames);
-        } finally {
-          if (acquiredInputSab) {inputSabBusy = false;}
+
+          const totalRows = Atomics.load(ctrl, SHARED_CTRL_TOTAL_ROWS);
+          const localDirectOk = !callerTakesSlice || localLane!.kind === "direct-ok";
+          const allDirectOk =
+            totalRows > 0 &&
+            localDirectOk &&
+            remoteRes.every((r) => r.kind === "parse-direct-ok");
+
+          if (allDirectOk) {
+            const outCols = new Array<Float64Array>(outColCount);
+            for (let c = 0; c < outColCount; c++) {
+              outCols[c] = new Float64Array(
+                sharedMem.buffer,
+                outputBase + c * totalRows * 8,
+                totalRows
+              );
+            }
+            if (outNames === null) {return outCols;}
+            const result: ParallelColumnarResult = {};
+            for (let c = 0; c < outColCount; c++) {
+              const key = outNames[c]!;
+              if (key === "__proto__") {
+                Object.defineProperty(result, "__proto__", {
+                  value: outCols[c],
+                  enumerable: true,
+                  writable: true,
+                  configurable: true,
+                });
+              } else {
+                result[key] = outCols[c]!;
+              }
+            }
+            return result;
+          }
+
+          // Fallback if any slice demoted a column, had blank lines/quotes, or ragged rows.
+          const fallbackSlices: Array<PackedSliceResult> = [];
+          for (let i = 0; i < workerSliceCount; i++) {
+            const r = remoteRes[i]!;
+            if (r.kind === "parse-direct-ok") {
+              const rc = r.rowCount;
+              const rowStart = ctrl[SHARED_CTRL_ROW_STARTS_BASE + i]!;
+              const cols = new Array<PackedColumnResult>(outColCount);
+              for (let c = 0; c < outColCount; c++) {
+                cols[c] = {
+                  kind: "f64" as const,
+                  f64: new Float64Array(
+                    sharedMem.buffer,
+                    outputBase + (c * totalRows + rowStart) * 8,
+                    rc
+                  ),
+                };
+              }
+              fallbackSlices.push({ rowCount: rc, columns: cols });
+            } else {
+              fallbackSlices.push(...unpackWorkerGroups(r));
+            }
+          }
+          if (callerTakesSlice) {
+            if (localLane!.kind === "direct-ok") {
+              const rc = localLane!.rowCount;
+              const rowStart = ctrl[SHARED_CTRL_ROW_STARTS_BASE + workerSliceCount]!;
+              const cols = new Array<PackedColumnResult>(outColCount);
+              for (let c = 0; c < outColCount; c++) {
+                cols[c] = {
+                  kind: "f64" as const,
+                  f64: new Float64Array(
+                    sharedMem.buffer,
+                    outputBase + (c * totalRows + rowStart) * 8,
+                    rc
+                  ),
+                };
+              }
+              fallbackSlices.push({ rowCount: rc, columns: cols });
+            } else {
+              fallbackSlices.push(localLane!.slice);
+            }
+          }
+          return mergePackedSlices(fallbackSlices, outNames);
         }
       }
       if (oneToOne) {
