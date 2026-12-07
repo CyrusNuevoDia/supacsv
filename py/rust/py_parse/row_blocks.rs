@@ -12,7 +12,7 @@ use pyo3::{ffi, prelude::*};
 const BLOCK_SIZE: usize = 256 * 1024;
 
 #[derive(Copy, Clone)]
-enum Kind {
+pub(super) enum Kind {
     Source,
     Escaped,
     Int,
@@ -24,44 +24,44 @@ enum Kind {
 }
 
 #[derive(Copy, Clone)]
-struct Schema {
-    header: bool,
-    width: Option<usize>,
-    cast: bool,
+pub(super) struct Schema {
+    pub(super) header: bool,
+    pub(super) width: Option<usize>,
+    pub(super) cast: bool,
 }
 
-struct Block<'a, const LINES: bool> {
-    source: &'a [u8],
-    schema: Schema,
-    final_block: bool,
-    open_quote: bool,
-    complete_bytes: usize,
-    row_ends: Vec<u32>,
+pub(super) struct Block<'a, const LINES: bool> {
+    pub(super) source: &'a [u8],
+    pub(super) schema: Schema,
+    pub(super) final_block: bool,
+    pub(super) open_quote: bool,
+    pub(super) complete_bytes: usize,
+    pub(super) row_ends: Vec<u32>,
     // Keeping kinds separate packs an integer, float or two u32 offsets into one word.
-    kinds: Vec<Kind>,
-    values: Vec<u64>,
-    escaped: Vec<u8>,
-    physical_lines: Vec<u32>,
-    embedded: u32,
-    complete_rows: usize,
+    pub(super) kinds: Vec<Kind>,
+    pub(super) values: Vec<u64>,
+    pub(super) escaped: Vec<u8>,
+    pub(super) physical_lines: Vec<u32>,
+    pub(super) embedded: u32,
+    pub(super) complete_rows: usize,
 }
 
-const FLOAT_SLOTS: usize = 8192;
+pub(super) const FLOAT_SLOTS: usize = 8192;
 
 #[derive(Default)]
-struct BoxedNumbers {
-    small_ints: Vec<Py<PyAny>>,
-    floats: Vec<Option<Py<PyAny>>>,
+pub(super) struct BoxedNumbers {
+    pub(super) small_ints: Vec<Py<PyAny>>,
+    pub(super) floats: Vec<Option<Py<PyAny>>>,
 }
 
 #[derive(Default)]
-struct RepeatedFloats {
-    columns: Vec<usize>,
-    tags: Vec<u64>,
+pub(super) struct RepeatedFloats {
+    pub(super) columns: Vec<usize>,
+    pub(super) tags: Vec<u64>,
 }
 
 impl RepeatedFloats {
-    fn sample<const LINES: bool>(block: &Block<'_, LINES>, input_len: usize) -> Self {
+    pub(super) fn sample<const LINES: bool>(block: &Block<'_, LINES>, input_len: usize) -> Self {
         let mut pool = Self::default();
         if input_len < 2 * 1024 * 1024 || !block.schema.cast || block.row_ends.len() < 128 {
             return pool;
@@ -104,7 +104,7 @@ impl RepeatedFloats {
         pool
     }
 
-    fn mark_repeats<const LINES: bool>(&mut self, block: &mut Block<'_, LINES>) {
+    pub(super) fn mark_repeats<const LINES: bool>(&mut self, block: &mut Block<'_, LINES>) {
         if self.columns.is_empty() {
             return;
         }
@@ -136,17 +136,38 @@ impl RepeatedFloats {
 }
 
 impl<'a, const LINES: bool> Block<'a, LINES> {
-    fn scan(source: &'a [u8], cfg: ScanConfig<'_>, schema: Schema, final_block: bool) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn scan_reusing(
+        source: &'a [u8],
+        cfg: ScanConfig<'_>,
+        schema: Schema,
+        final_block: bool,
+        mut row_ends: Vec<u32>,
+        mut kinds: Vec<Kind>,
+        mut values: Vec<u64>,
+        mut escaped: Vec<u8>,
+    ) -> Self {
+        row_ends.clear();
+        kinds.clear();
+        values.clear();
+        escaped.clear();
+        let est = source.len() / 12;
+        if kinds.capacity() < est {
+            kinds.reserve(est - kinds.capacity());
+        }
+        if values.capacity() < est {
+            values.reserve(est - values.capacity());
+        }
         let mut block = Self {
             source,
             schema,
             final_block,
             open_quote: false,
             complete_bytes: 0,
-            row_ends: Vec::new(),
-            kinds: Vec::with_capacity(source.len() / 12),
-            values: Vec::with_capacity(source.len() / 12),
-            escaped: Vec::new(),
+            row_ends,
+            kinds,
+            values,
+            escaped,
             physical_lines: Vec::new(),
             embedded: 0,
             complete_rows: 0,
@@ -160,6 +181,19 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
             block.physical_lines.truncate(block.complete_rows);
         }
         block
+    }
+
+    fn scan(source: &'a [u8], cfg: ScanConfig<'_>, schema: Schema, final_block: bool) -> Self {
+        Self::scan_reusing(
+            source,
+            cfg,
+            schema,
+            final_block,
+            Vec::new(),
+            Vec::with_capacity(source.len() / 12),
+            Vec::with_capacity(source.len() / 12),
+            Vec::new(),
+        )
     }
 
     #[inline]

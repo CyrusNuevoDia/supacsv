@@ -166,3 +166,43 @@ def test_stream_dumps_and_dump_parity(tmp_path: Path) -> None:
     sio = io.StringIO()
     supacsv.stream.dump(row_gen(), sio)
     assert sio.getvalue() == expected_csv
+
+
+def test_stream_large_multiblock_parity(tmp_path: Path) -> None:
+    """Exercise background block streaming across >512 KB chunk boundaries."""
+    lines = ["# preamble 1", "# preamble 2", "id,label,score,note"]
+    for i in range(25_000):
+        label = f"cat_{i % 12}"
+        score = f"{(i % 100) * 0.25:.2f}"
+        if i % 500 == 0:
+            lines.append(f'{i},{label},{score},"multi\r\nline ""quoted"" {i}"')
+        elif i % 700 == 0:
+            lines.append(f"{i},{label}")  # short row
+        elif i % 900 == 0:
+            lines.append(f"{i},{label},{score},ok,extra_col")  # wide row
+        else:
+            lines.append(f"{i},{label},{score},plain_{i}")
+    raw = b"\xef\xbb\xbf" + ("\r\n".join(lines) + "\r\n").encode("utf-8")
+    assert len(raw) > 512 * 1024
+
+    path = tmp_path / "multiblock.csv"
+    path.write_bytes(raw)
+
+    expected_dicts = supacsv.load(path, skip=2)
+    with supacsv.stream.load(path, skip=2) as rows:
+        assert list(rows) == expected_dicts
+
+    with supacsv.stream.loads(raw, skip=2) as rows:
+        assert list(rows) == expected_dicts
+
+    expected_tuples = supacsv.load(path, header=False, skip=2)
+    with supacsv.stream.load(path, header=False, skip=2) as rows:
+        assert list(rows) == expected_tuples
+
+    # Limit and early close stop the background producer cleanly.
+    with supacsv.stream.load(path, skip=2, limit=150) as rows:
+        assert list(rows) == expected_dicts[:150]
+
+    with supacsv.stream.load(path, skip=2) as rows:
+        first_five = [next(rows) for _ in range(5)]
+    assert first_five == expected_dicts[:5]

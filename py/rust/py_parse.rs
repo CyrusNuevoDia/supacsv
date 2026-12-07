@@ -20,6 +20,7 @@ const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 mod columnar_chunks;
 mod field_strings;
 pub(crate) mod row_blocks;
+pub(crate) mod stream_blocks;
 mod worker_strings;
 
 use field_strings::{StringColumnCache, field_bucket, sample_has_repeated_fields};
@@ -406,11 +407,43 @@ pub(crate) fn extract_buffer_bytes(obj: &Bound<'_, PyAny>) -> PyResult<VecOrBorr
     ))
 }
 
+type PyFrozenDictNewFn = unsafe extern "C" fn(*mut ffi::PyObject) -> *mut ffi::PyObject;
+
+#[cfg(unix)]
+fn resolve_py_frozendict_new() -> Option<PyFrozenDictNewFn> {
+    use std::ffi::{c_char, c_void};
+    use std::sync::OnceLock;
+
+    static FN_PTR: OnceLock<Option<PyFrozenDictNewFn>> = OnceLock::new();
+    *FN_PTR.get_or_init(|| {
+        unsafe extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+        #[cfg(target_os = "macos")]
+        let handle = (-2isize) as *mut c_void; // RTLD_DEFAULT on macOS
+        #[cfg(not(target_os = "macos"))]
+        let handle = ptr::null_mut(); // RTLD_DEFAULT on Linux/glibc
+
+        let sym = unsafe { dlsym(handle, c"PyFrozenDict_New".as_ptr()) };
+        if sym.is_null() {
+            None
+        } else {
+            Some(unsafe { std::mem::transmute::<*mut c_void, PyFrozenDictNewFn>(sym) })
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn resolve_py_frozendict_new() -> Option<PyFrozenDictNewFn> {
+    None
+}
+
 /// Resolves the `frozendict` constructor once per parse call:
-/// - Python 3.15+: native PEP 814 `builtins.frozendict`
+/// - Python 3.15+: native PEP 814 `builtins.frozendict` (using `PyFrozenDict_New` C API when available)
 /// - Python < 3.15: optional `frozendict.frozendict` if installed, else `None` (falls back to `dict`)
 pub(crate) struct FrozenDictFactory {
     cls: Py<PyAny>,
+    c_new: Option<PyFrozenDictNewFn>,
 }
 
 impl FrozenDictFactory {
@@ -421,11 +454,13 @@ impl FrozenDictFactory {
         let v = py.version_info();
         if (v.major, v.minor) >= (3, 15) {
             let cls = py.import("builtins")?.getattr("frozendict")?.unbind();
-            return Ok(Some(Self { cls }));
+            let c_new = resolve_py_frozendict_new();
+            return Ok(Some(Self { cls, c_new }));
         }
         match py.import("frozendict") {
             Ok(m) => Ok(Some(Self {
                 cls: m.getattr("frozendict")?.unbind(),
+                c_new: None,
             })),
             Err(err) if err.is_instance_of::<pyo3::exceptions::PyImportError>(py) => Ok(None),
             Err(err) => Err(err),
@@ -436,19 +471,42 @@ impl FrozenDictFactory {
     pub(crate) fn clone_ref(&self, py: Python<'_>) -> Self {
         Self {
             cls: self.cls.clone_ref(py),
+            c_new: self.c_new,
         }
     }
 
     /// Consumes an owned `*mut ffi::PyObject` dict pointer and returns an owned `frozendict`
     /// pointer. Always decrefs `dict_ptr`, including on error.
-    #[inline]
+    #[inline(always)]
     pub(crate) unsafe fn freeze_dict(
         &self,
         py: Python<'_>,
         dict_ptr: *mut ffi::PyObject,
     ) -> PyResult<*mut ffi::PyObject> {
-        let frozen = unsafe { ffi::PyObject_CallOneArg(self.cls.as_ptr(), dict_ptr) };
+        let frozen = if let Some(c_new) = self.c_new {
+            unsafe { c_new(dict_ptr) }
+        } else {
+            unsafe { ffi::PyObject_CallOneArg(self.cls.as_ptr(), dict_ptr) }
+        };
         unsafe { ffi::Py_DECREF(dict_ptr) };
+        if frozen.is_null() {
+            return Err(PyErr::fetch(py));
+        }
+        Ok(frozen)
+    }
+
+    /// Creates an owned `frozendict` from a borrowed `dict` pointer without consuming it.
+    #[inline(always)]
+    pub(crate) unsafe fn freeze_borrowed(
+        &self,
+        py: Python<'_>,
+        dict_ptr: *mut ffi::PyObject,
+    ) -> PyResult<*mut ffi::PyObject> {
+        let frozen = if let Some(c_new) = self.c_new {
+            unsafe { c_new(dict_ptr) }
+        } else {
+            unsafe { ffi::PyObject_CallOneArg(self.cls.as_ptr(), dict_ptr) }
+        };
         if frozen.is_null() {
             return Err(PyErr::fetch(py));
         }

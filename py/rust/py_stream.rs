@@ -1,3 +1,4 @@
+use std::cell::UnsafeCell;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::PathBuf;
@@ -12,6 +13,9 @@ use pyo3::sync::MutexExt;
 use pyo3::types::{PyByteArray, PyBytes, PyDict, PyList, PyMapping, PyMemoryView, PyString};
 
 use crate::core::scanner::{Control, RowSink, StreamSplitter};
+use crate::py_parse::stream_blocks::{
+    BlockStreamConsumer, BlockStreamSource, NextRowStatus, ProducerConfig,
+};
 use crate::py_parse::{
     ColumnProjection, CompiledCast, FrozenDictFactory, HeaderMode, VecOrBorrowed,
     apply_compiled_cast, cast_cell_with, compile_parse_casts, drain_to_py_tuple_ptr,
@@ -39,13 +43,20 @@ fn current_thread_tag() -> usize {
 }
 
 struct LockedState<T> {
-    inner: Mutex<T>,
+    lock: Mutex<()>,
+    value: UnsafeCell<T>,
     owner: AtomicUsize,
+    busy: AtomicBool,
 }
 
+unsafe impl<T: Send> Send for LockedState<T> {}
+unsafe impl<T: Send> Sync for LockedState<T> {}
+
 struct StateGuard<'a, T> {
-    guard: MutexGuard<'a, T>,
+    _guard: MutexGuard<'a, ()>,
+    value: &'a mut T,
     owner: &'a AtomicUsize,
+    busy: &'a AtomicBool,
 }
 
 impl<T> std::ops::Deref for StateGuard<'_, T> {
@@ -53,29 +64,57 @@ impl<T> std::ops::Deref for StateGuard<'_, T> {
 
     #[inline]
     fn deref(&self) -> &T {
-        &self.guard
+        self.value
     }
 }
 
 impl<T> std::ops::DerefMut for StateGuard<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
-        &mut self.guard
+        self.value
     }
 }
 
 impl<T> Drop for StateGuard<'_, T> {
     fn drop(&mut self) {
         self.owner.store(0, Ordering::Release);
+        self.busy.store(false, Ordering::Release);
     }
 }
 
 impl<T: Send> LockedState<T> {
     fn new(value: T) -> Self {
         Self {
-            inner: Mutex::new(value),
+            lock: Mutex::new(()),
+            value: UnsafeCell::new(value),
             owner: AtomicUsize::new(0),
+            busy: AtomicBool::new(false),
         }
+    }
+
+    #[inline(always)]
+    fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::Relaxed)
+    }
+
+    /// Safety: caller must hold the GIL on a non-free-threaded build, verify `!is_busy()`,
+    /// and never release the GIL or invoke Python callbacks while the reference is live.
+    #[inline(always)]
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn get_mut_unchecked(&self) -> &mut T {
+        unsafe { &mut *self.value.get() }
+    }
+
+    fn try_lock(&self) -> Option<StateGuard<'_, T>> {
+        let guard = self.lock.try_lock().ok()?;
+        self.busy.store(true, Ordering::Release);
+        let value = unsafe { &mut *self.value.get() };
+        Some(StateGuard {
+            _guard: guard,
+            value,
+            owner: &self.owner,
+            busy: &self.busy,
+        })
     }
 
     fn lock(&self, py: Python<'_>, label: &str) -> PyResult<StateGuard<'_, T>> {
@@ -83,11 +122,11 @@ impl<T: Send> LockedState<T> {
         if me != 0 && self.owner.load(Ordering::Acquire) == me {
             return Err(PyValueError::new_err(format!("{label} already executing")));
         }
-        let guard = match self.inner.try_lock() {
+        let guard = match self.lock.try_lock() {
             Ok(g) => g,
             Err(TryLockError::WouldBlock) => {
                 // Release the GIL while waiting so blocking File I/O in another thread cannot deadlock.
-                self.inner
+                self.lock
                     .lock_py_attached(py)
                     .map_err(|_| PyRuntimeError::new_err(format!("{label} state poisoned")))?
             }
@@ -95,10 +134,14 @@ impl<T: Send> LockedState<T> {
                 return Err(PyRuntimeError::new_err(format!("{label} state poisoned")));
             }
         };
+        self.busy.store(true, Ordering::Release);
         self.owner.store(me, Ordering::Release);
+        let value = unsafe { &mut *self.value.get() };
         Ok(StateGuard {
-            guard,
+            _guard: guard,
+            value,
             owner: &self.owner,
+            busy: &self.busy,
         })
     }
 }
@@ -610,6 +653,10 @@ unsafe impl Send for SyncSource {}
 unsafe impl Sync for SyncSource {}
 
 struct StreamReaderInner {
+    fast: Option<BlockStreamConsumer>,
+    // Keeps pinned PyBytes/PyString alive while `fast`'s background thread reads from it.
+    // `close()` and `Drop` always join `fast` before clearing `fast_owner`.
+    fast_owner: Option<Py<PyAny>>,
     source: SyncSource,
     splitter: StreamSplitter,
     state: StreamParseState,
@@ -619,9 +666,20 @@ struct StreamReaderInner {
     finished: bool,
 }
 
+impl Drop for StreamReaderInner {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl StreamReaderInner {
     fn close(&mut self) {
         self.finished = true;
+        if let Some(ref mut fast) = self.fast {
+            fast.close();
+        }
+        self.fast = None;
+        self.fast_owner = None;
         self.source = SyncSource::Done;
         self.batch = None;
         self.batch_len = 0;
@@ -634,6 +692,12 @@ impl StreamReaderInner {
     }
 
     fn visit(&self, visit: &PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(ref fast) = self.fast {
+            fast.visit(visit)?;
+        }
+        if let Some(ref owner) = self.fast_owner {
+            visit.call(owner)?;
+        }
         match &self.source {
             SyncSource::InMemory { _owner, .. } => visit.call(_owner)?,
             SyncSource::PyRead { reader, .. } => visit.call(reader)?,
@@ -644,6 +708,82 @@ impl StreamReaderInner {
             visit.call(batch)?;
         }
         self.state.visit(visit)
+    }
+
+    /// Non-blocking fast path: never releases the GIL and never invokes user Python code.
+    /// Returns `Ok(Some(row_opt))` when handled, or `Ok(None)` to fall back to the locked path.
+    #[inline]
+    fn try_next_fast_nonblocking(&mut self, py: Python<'_>) -> PyResult<Option<Option<Py<PyAny>>>> {
+        if self.fast.is_none() {
+            return Ok(None);
+        }
+        if self.finished || self.state.limit_reached() {
+            self.close();
+            return Ok(Some(None));
+        }
+        loop {
+            let status = {
+                let fast = self.fast.as_mut().unwrap();
+                fast.next_row_buffered(
+                    py,
+                    self.state.has_header,
+                    self.state.need_header,
+                    self.state.frozen,
+                    self.state.frozen_dict.as_ref(),
+                    &self.state.header_keys,
+                    self.state.dict_template.as_ref(),
+                )?
+            };
+            match status {
+                NextRowStatus::Row(row) => {
+                    self.state.emitted += 1;
+                    return Ok(Some(Some(row)));
+                }
+                NextRowStatus::Header(hdrs) => {
+                    self.state.init_headers(py, hdrs)?;
+                    continue;
+                }
+                NextRowStatus::NeedBlock => {
+                    let pull = self.fast.as_mut().unwrap().try_pull_block();
+                    match pull {
+                        Ok(true) => continue,
+                        Ok(false) => {
+                            self.close();
+                            return Ok(Some(None));
+                        }
+                        Err(Some(err)) => {
+                            self.close();
+                            return Err(err);
+                        }
+                        Err(None) => return Ok(None),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Blocking fast path (runs under `LockedState::lock`, may release GIL while waiting for I/O).
+    fn next_fast_blocking(
+        &mut self,
+        py: Python<'_>,
+        closed: &AtomicBool,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        loop {
+            if self.finished || closed.load(Ordering::Acquire) || self.state.limit_reached() {
+                self.close();
+                return Ok(None);
+            }
+            if let Some(res) = self.try_next_fast_nonblocking(py)? {
+                return Ok(res);
+            }
+            let Some(ref mut fast) = self.fast else {
+                return Ok(None);
+            };
+            if !fast.wait_pull_block(py)? {
+                self.close();
+                return Ok(None);
+            }
+        }
     }
 
     fn pull_next_batch(&mut self, py: Python<'_>, closed: &AtomicBool) -> PyResult<bool> {
@@ -785,6 +925,16 @@ impl StreamReader {
     }
 
     fn __next__(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        if !is_free_threaded() && !self.closed.load(Ordering::Relaxed) && !self.state.is_busy() {
+            // Safety: GIL is held (`py: Python<'_>`), `!is_busy()` guarantees no thread holds
+            // the lock or is inside `py.detach`, and `try_next_fast_nonblocking` never detaches
+            // or invokes user Python callbacks.
+            let inner = unsafe { self.state.get_mut_unchecked() };
+            if let Some(res) = inner.try_next_fast_nonblocking(py)? {
+                return Ok(res);
+            }
+        }
+
         if self.closed.load(Ordering::Acquire) {
             return Ok(None);
         }
@@ -792,6 +942,9 @@ impl StreamReader {
         if self.closed.load(Ordering::Acquire) {
             inner.close();
             return Ok(None);
+        }
+        if inner.fast.is_some() {
+            return inner.next_fast_blocking(py, &self.closed);
         }
         if inner.cursor >= inner.batch_len && !inner.pull_next_batch(py, &self.closed)? {
             return Ok(None);
@@ -829,7 +982,7 @@ impl StreamReader {
 
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        if let Ok(mut inner) = self.state.inner.try_lock() {
+        if let Some(mut inner) = self.state.try_lock() {
             inner.close();
         }
     }
@@ -849,7 +1002,7 @@ impl StreamReader {
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if let Ok(inner) = self.state.inner.try_lock() {
+        if let Some(inner) = self.state.try_lock() {
             inner.visit(&visit)?;
         }
         Ok(())
@@ -857,7 +1010,7 @@ impl StreamReader {
 
     fn __clear__(&self) {
         self.closed.store(true, Ordering::Release);
-        if let Ok(mut inner) = self.state.inner.try_lock() {
+        if let Some(mut inner) = self.state.try_lock() {
             inner.clear();
         }
     }
@@ -922,14 +1075,14 @@ impl AsyncStreamFeed {
     }
 
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        if let Ok(inner) = self.inner.inner.try_lock() {
+        if let Some(inner) = self.inner.try_lock() {
             inner.state.visit(&visit)?;
         }
         Ok(())
     }
 
     fn __clear__(&self) {
-        if let Ok(mut inner) = self.inner.inner.try_lock() {
+        if let Some(mut inner) = self.inner.try_lock() {
             inner.finished = true;
             inner.state.clear();
         }
@@ -1012,6 +1165,21 @@ fn detect_sync_mode(py: Python<'_>, source: &Bound<'_, PyAny>) -> PyResult<&'sta
     Err(PyTypeError::new_err("Incompatible format!"))
 }
 
+fn is_standard_stream_config(delimiter: Option<&str>, newline: Option<&str>) -> bool {
+    let delim_ok = match delimiter.filter(|s| !s.is_empty()) {
+        None => true,
+        Some(d) => {
+            let b = d.as_bytes();
+            b.len() == 1 && !matches!(b[0], b'"' | b'\r' | b'\n')
+        }
+    };
+    let nl_ok = match newline.filter(|s| !s.is_empty()) {
+        None => true,
+        Some(n) => matches!(n.as_bytes(), b"\n" | b"\r\n" | b"\r"),
+    };
+    delim_ok && nl_ok
+}
+
 #[pyfunction]
 #[pyo3(signature = (source, *, mode="auto", delimiter=None, newline=None, header=None, cast=None, columns=None, skip=0, limit=None, preserve_empty=false, strip_bom=true, frozen=false))]
 #[allow(clippy::too_many_arguments)]
@@ -1043,69 +1211,168 @@ pub fn create_stream_reader(
     }
     let splitter = splitter.with_stdlib_compat(preserve_empty, strip_bom);
 
-    let sync_source = match resolved_mode {
-        "str" => {
-            let s = source.cast::<PyString>()?;
-            let cow = py_str_as_bytes(s)?;
-            match cow {
-                std::borrow::Cow::Borrowed(slice) => SyncSource::InMemory {
-                    _owner: source.clone().unbind(),
-                    ptr: slice.as_ptr(),
-                    len: slice.len(),
-                    offset: 0,
-                },
-                std::borrow::Cow::Owned(vec) => SyncSource::OwnedBytes {
-                    data: vec,
-                    offset: 0,
-                },
+    let finished = state.limit_reached();
+    let can_use_fast = !finished
+        && !preserve_empty
+        && state.compiled_casts.is_none()
+        && state.requested_columns.is_none()
+        && state.limit.is_none_or(|l| l > 64)
+        && is_standard_stream_config(delimiter, newline);
+
+    let make_producer_cfg = |state: &StreamParseState| ProducerConfig {
+        delimiter: delimiter
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_bytes().to_vec()),
+        newline: newline
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_bytes().to_vec()),
+        skip: usize::try_from(skip.max(0)).unwrap_or(0),
+        strip_bom,
+        need_header: state.need_header,
+        header_width: (!state.need_header && state.has_header).then_some(state.header_keys.len()),
+        cast_auto: state.cast_auto,
+    };
+
+    let mut fast: Option<BlockStreamConsumer> = None;
+    let mut fast_owner: Option<Py<PyAny>> = None;
+    let sync_source = if finished {
+        SyncSource::Done
+    } else {
+        match resolved_mode {
+            "str" => {
+                let s = source.cast::<PyString>()?;
+                let cow = py_str_as_bytes(s)?;
+                match cow {
+                    std::borrow::Cow::Borrowed(slice) => {
+                        if can_use_fast && slice.len() >= 64 * 1024 {
+                            fast = Some(BlockStreamConsumer::spawn(
+                                py,
+                                BlockStreamSource::Borrowed {
+                                    ptr: slice.as_ptr().addr(),
+                                    len: slice.len(),
+                                    offset: 0,
+                                },
+                                make_producer_cfg(&state),
+                            )?);
+                            fast_owner = Some(source.clone().unbind());
+                            SyncSource::Done
+                        } else {
+                            SyncSource::InMemory {
+                                _owner: source.clone().unbind(),
+                                ptr: slice.as_ptr(),
+                                len: slice.len(),
+                                offset: 0,
+                            }
+                        }
+                    }
+                    std::borrow::Cow::Owned(vec) => {
+                        if can_use_fast && vec.len() >= 64 * 1024 {
+                            fast = Some(BlockStreamConsumer::spawn(
+                                py,
+                                BlockStreamSource::Owned {
+                                    data: vec,
+                                    offset: 0,
+                                },
+                                make_producer_cfg(&state),
+                            )?);
+                            SyncSource::Done
+                        } else {
+                            SyncSource::OwnedBytes {
+                                data: vec,
+                                offset: 0,
+                            }
+                        }
+                    }
+                }
             }
-        }
-        "bytes" => match extract_buffer_bytes(source)? {
-            VecOrBorrowed::PyBytes { ptr, len } => SyncSource::InMemory {
-                _owner: source.clone().unbind(),
-                ptr,
-                len,
-                offset: 0,
+            "bytes" => match extract_buffer_bytes(source)? {
+                VecOrBorrowed::PyBytes { ptr, len } => {
+                    if can_use_fast && len >= 64 * 1024 {
+                        fast = Some(BlockStreamConsumer::spawn(
+                            py,
+                            BlockStreamSource::Borrowed {
+                                ptr: ptr.addr(),
+                                len,
+                                offset: 0,
+                            },
+                            make_producer_cfg(&state),
+                        )?);
+                        fast_owner = Some(source.clone().unbind());
+                        SyncSource::Done
+                    } else {
+                        SyncSource::InMemory {
+                            _owner: source.clone().unbind(),
+                            ptr,
+                            len,
+                            offset: 0,
+                        }
+                    }
+                }
+                VecOrBorrowed::Owned(data) => {
+                    if can_use_fast && data.len() >= 64 * 1024 {
+                        fast = Some(BlockStreamConsumer::spawn(
+                            py,
+                            BlockStreamSource::Owned { data, offset: 0 },
+                            make_producer_cfg(&state),
+                        )?);
+                        SyncSource::Done
+                    } else {
+                        SyncSource::OwnedBytes { data, offset: 0 }
+                    }
+                }
+                buf @ VecOrBorrowed::Buffer { .. } => {
+                    let data = buf.as_slice().to_vec();
+                    if can_use_fast && data.len() >= 64 * 1024 {
+                        fast = Some(BlockStreamConsumer::spawn(
+                            py,
+                            BlockStreamSource::Owned { data, offset: 0 },
+                            make_producer_cfg(&state),
+                        )?);
+                        SyncSource::Done
+                    } else {
+                        SyncSource::OwnedBytes { data, offset: 0 }
+                    }
+                }
             },
-            VecOrBorrowed::Owned(data) => SyncSource::OwnedBytes { data, offset: 0 },
-            buf @ VecOrBorrowed::Buffer { .. } => SyncSource::OwnedBytes {
-                data: buf.as_slice().to_vec(),
-                offset: 0,
-            },
-        },
-        "path" => {
-            let path: PathBuf = source.extract()?;
-            let file = File::open(&path).map_err(PyErr::from)?;
-            SyncSource::File(BufReader::with_capacity(STREAM_CHUNK_SIZE, file))
-        }
-        "read" => SyncSource::PyRead {
-            reader: source.clone().unbind(),
-            accepts_size: true,
-        },
-        "iter" => {
-            let iter_ptr = unsafe { ffi::PyObject_GetIter(source.as_ptr()) };
-            if iter_ptr.is_null() {
-                return Err(PyErr::fetch(py));
+            "path" => {
+                let path: PathBuf = source.extract()?;
+                let file = File::open(&path).map_err(PyErr::from)?;
+                if can_use_fast {
+                    fast = Some(BlockStreamConsumer::spawn(
+                        py,
+                        BlockStreamSource::File(file),
+                        make_producer_cfg(&state),
+                    )?);
+                    SyncSource::Done
+                } else {
+                    SyncSource::File(BufReader::with_capacity(STREAM_CHUNK_SIZE, file))
+                }
             }
-            let iter_obj = unsafe { py_from_owned_ptr(py, iter_ptr) };
-            SyncSource::PyIter(iter_obj)
-        }
-        _ => {
-            return Err(PyValueError::new_err(format!(
-                "Invalid stream mode: {resolved_mode}"
-            )));
+            "read" => SyncSource::PyRead {
+                reader: source.clone().unbind(),
+                accepts_size: true,
+            },
+            "iter" => {
+                let iter_ptr = unsafe { ffi::PyObject_GetIter(source.as_ptr()) };
+                if iter_ptr.is_null() {
+                    return Err(PyErr::fetch(py));
+                }
+                let iter_obj = unsafe { py_from_owned_ptr(py, iter_ptr) };
+                SyncSource::PyIter(iter_obj)
+            }
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "Invalid stream mode: {resolved_mode}"
+                )));
+            }
         }
     };
 
-    let finished = state.limit_reached();
-    let source = if finished {
-        SyncSource::Done
-    } else {
-        sync_source
-    };
     Ok(StreamReader {
         state: LockedState::new(StreamReaderInner {
-            source,
+            fast,
+            fast_owner,
+            source: sync_source,
             splitter,
             state,
             batch: None,
