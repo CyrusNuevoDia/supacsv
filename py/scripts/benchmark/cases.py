@@ -14,64 +14,48 @@ DATASETS_DIR = REPO_ROOT / "datasets"
 OUT_CSV = REPO_ROOT / "py" / "benchmarks" / "cpython.csv"
 ASSETS_DIR = REPO_ROOT / "assets"
 
-SUITE: list[tuple[str, str, list[str]]] = [
-    ("reader", "airports.csv", ["supacsv", "stdlib csv", "polars", "pandas"]),
-    (
-        "reader",
-        "i18n-catalog-utf8.csv",
-        ["supacsv", "stdlib csv", "polars", "pandas"],
-    ),
-    (
-        "dict_reader",
-        "crm-multiline-crlf.csv",
-        ["supacsv", "stdlib csv", "polars", "pandas"],
-    ),
-    (
-        "dict_reader",
-        "telemetry-wide-120cols.csv",
-        ["supacsv", "stdlib csv", "polars", "pandas"],
-    ),
-    (
-        "stream_reader",
-        "customers-1000000.csv",
-        ["supacsv", "stdlib csv", "polars", "pandas"],
-    ),
-    (
-        "stream_dict",
-        "customers-1000000.csv",
-        ["supacsv", "stdlib csv", "polars", "pandas"],
-    ),
-    (
-        "write_rows",
-        "airports.csv",
-        ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
-    ),
-    (
-        "write_rows",
-        "i18n-catalog-utf8.csv",
-        ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
-    ),
-    (
-        "write_dicts",
-        "crm-multiline-crlf.csv",
-        ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
-    ),
-    (
-        "write_rows",
-        "iot-numeric-dense.csv",
-        ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
-    ),
-    (
-        "write_rows",
-        "customers-1000000.csv",
-        ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
-    ),
-    (
-        "write_dicts",
-        "customers-1000000.csv",
-        ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"],
-    ),
+CORE_DATASETS: list[str] = [
+    "titanic.csv",
+    "airports.csv",
+    "i18n-catalog-utf8.csv",
+    "crm-multiline-crlf.csv",
+    "telemetry-wide-120cols.csv",
+    "iot-numeric-dense.csv",
 ]
+
+READ_LIBS: list[str] = ["supacsv", "stdlib csv", "polars", "pandas"]
+WRITE_LIBS: list[str] = ["supacsv", "stdlib csv", "polars", "pyarrow", "pandas"]
+
+SUITE: list[tuple[str, str, list[str]]] = [
+    # parse (dict_reader on all 6 core datasets + reader on 3)
+    *[("dict_reader", ds, READ_LIBS) for ds in CORE_DATASETS],
+    ("reader", "airports.csv", READ_LIBS),
+    ("reader", "i18n-catalog-utf8.csv", READ_LIBS),
+    ("reader", "iot-numeric-dense.csv", READ_LIBS),
+    # stream.parse (stream_dict on 6 core + customers-1M; stream_reader on 1M)
+    *[
+        ("stream_dict", ds, READ_LIBS)
+        for ds in (*CORE_DATASETS, "customers-1000000.csv")
+    ],
+    ("stream_reader", "customers-1000000.csv", READ_LIBS),
+    # dumps (write_dicts on all 6 core datasets + customers-1M; write_rows on 4)
+    *[
+        ("write_dicts", ds, WRITE_LIBS)
+        for ds in (*CORE_DATASETS, "customers-1000000.csv")
+    ],
+    ("write_rows", "airports.csv", WRITE_LIBS),
+    ("write_rows", "i18n-catalog-utf8.csv", WRITE_LIBS),
+    ("write_rows", "iot-numeric-dense.csv", WRITE_LIBS),
+    ("write_rows", "customers-1000000.csv", WRITE_LIBS),
+    # stream.dumps (stream_write_dicts on 6 core + 1M; stream_write_rows on 1M)
+    *[
+        ("stream_write_dicts", ds, WRITE_LIBS)
+        for ds in (*CORE_DATASETS, "customers-1000000.csv")
+    ],
+    ("stream_write_rows", "customers-1000000.csv", WRITE_LIBS),
+]
+
+STREAM_ENCODE_BATCH = 8192
 
 LIB_ALIASES: dict[str, str] = {
     "supacsv": "supacsv",
@@ -120,6 +104,7 @@ def warmup_tiny(lib: str) -> None:
 
         supacsv.loads(tiny)
         supacsv.dumps([{"a": 1, "b": 2}])
+        list(supacsv.stream.dumps([{"a": 1, "b": 2}]))
     elif lib == "stdlib csv":
         list(stdlib_csv.reader(io.StringIO(tiny)))
     elif lib == "polars":
@@ -154,7 +139,7 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
     write_payload: Any = None
     fieldnames: list[str] = []
-    if mode == "write_rows":
+    if mode in ("write_rows", "stream_write_rows"):
         if lib in ("supacsv", "stdlib csv"):
             with path.open("r", encoding=enc, newline="") as f:
                 r = stdlib_csv.reader(f)
@@ -181,12 +166,18 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
             import pandas as pd
 
             write_payload = pd.read_csv(path)
-    elif mode == "write_dicts":
+    elif mode in ("write_dicts", "stream_write_dicts"):
         if lib in ("supacsv", "stdlib csv"):
             with path.open("r", encoding=enc, newline="") as f:
                 dr = stdlib_csv.DictReader(f)
                 fieldnames = list(dr.fieldnames or [])
-                write_payload = list(dr)
+                if dataset == "iot-numeric-dense.csv":
+                    write_payload = [
+                        {k: _parse_numeric_cell(v) for k, v in row.items()}
+                        for row in dr
+                    ]
+                else:
+                    write_payload = list(dr)
         elif lib == "polars":
             import polars as pl
 
@@ -416,6 +407,144 @@ def prepare_case(mode: str, dataset: str, lib: str) -> tuple[int, Callable[[], i
 
             def run_once() -> int:
                 return len(write_payload.to_csv(index=False))
+
+            return size_bytes, run_once
+
+    elif mode == "stream_write_rows":
+        if lib == "supacsv":
+            import supacsv
+
+            def run_once() -> int:
+                return sum(
+                    len(chunk)
+                    for chunk in supacsv.stream.dumps(write_payload, header=False)
+                )
+
+            return size_bytes, run_once
+        if lib == "stdlib csv":
+
+            def run_once() -> int:
+                total = 0
+                for i in range(0, len(write_payload), STREAM_ENCODE_BATCH):
+                    buf = io.StringIO()
+                    stdlib_csv.writer(buf).writerows(
+                        write_payload[i : i + STREAM_ENCODE_BATCH]
+                    )
+                    total += len(buf.getvalue())
+                return total
+
+            return size_bytes, run_once
+        if lib == "polars":
+
+            def run_once() -> int:
+                total = 0
+                for i, chunk in enumerate(
+                    write_payload.iter_slices(n_rows=STREAM_ENCODE_BATCH)
+                ):
+                    total += len(chunk.write_csv(include_header=(i == 0)))
+                return total
+
+            return size_bytes, run_once
+        if lib == "pyarrow":
+            import pyarrow as pa
+            import pyarrow.csv as pa_csv
+
+            def run_once() -> int:
+                total = 0
+                n = write_payload.num_rows
+                opts_hdr = pa_csv.WriteOptions(include_header=True)
+                opts_no_hdr = pa_csv.WriteOptions(include_header=False)
+                for i in range(0, n, STREAM_ENCODE_BATCH):
+                    sink = pa.BufferOutputStream()
+                    pa_csv.write_csv(
+                        write_payload.slice(i, STREAM_ENCODE_BATCH),
+                        sink,
+                        write_options=opts_hdr if i == 0 else opts_no_hdr,
+                    )
+                    total += sink.getvalue().size
+                return total
+
+            return size_bytes, run_once
+        if lib == "pandas":
+
+            def run_once() -> int:
+                total = 0
+                n = len(write_payload)
+                for i in range(0, n, STREAM_ENCODE_BATCH):
+                    total += len(
+                        write_payload.iloc[i : i + STREAM_ENCODE_BATCH].to_csv(
+                            index=False, header=(i == 0)
+                        )
+                    )
+                return total
+
+            return size_bytes, run_once
+
+    elif mode == "stream_write_dicts":
+        if lib == "supacsv":
+            import supacsv
+
+            def run_once() -> int:
+                return sum(len(chunk) for chunk in supacsv.stream.dumps(write_payload))
+
+            return size_bytes, run_once
+        if lib == "stdlib csv":
+
+            def run_once() -> int:
+                total = 0
+                for i in range(0, len(write_payload), STREAM_ENCODE_BATCH):
+                    buf = io.StringIO()
+                    w = stdlib_csv.DictWriter(buf, fieldnames=fieldnames)
+                    if i == 0:
+                        w.writeheader()
+                    w.writerows(write_payload[i : i + STREAM_ENCODE_BATCH])
+                    total += len(buf.getvalue())
+                return total
+
+            return size_bytes, run_once
+        if lib == "polars":
+
+            def run_once() -> int:
+                total = 0
+                for i, chunk in enumerate(
+                    write_payload.iter_slices(n_rows=STREAM_ENCODE_BATCH)
+                ):
+                    total += len(chunk.write_csv(include_header=(i == 0)))
+                return total
+
+            return size_bytes, run_once
+        if lib == "pyarrow":
+            import pyarrow as pa
+            import pyarrow.csv as pa_csv
+
+            def run_once() -> int:
+                total = 0
+                n = write_payload.num_rows
+                opts_hdr = pa_csv.WriteOptions(include_header=True)
+                opts_no_hdr = pa_csv.WriteOptions(include_header=False)
+                for i in range(0, n, STREAM_ENCODE_BATCH):
+                    sink = pa.BufferOutputStream()
+                    pa_csv.write_csv(
+                        write_payload.slice(i, STREAM_ENCODE_BATCH),
+                        sink,
+                        write_options=opts_hdr if i == 0 else opts_no_hdr,
+                    )
+                    total += sink.getvalue().size
+                return total
+
+            return size_bytes, run_once
+        if lib == "pandas":
+
+            def run_once() -> int:
+                total = 0
+                n = len(write_payload)
+                for i in range(0, n, STREAM_ENCODE_BATCH):
+                    total += len(
+                        write_payload.iloc[i : i + STREAM_ENCODE_BATCH].to_csv(
+                            index=False, header=(i == 0)
+                        )
+                    )
+                return total
 
             return size_bytes, run_once
 

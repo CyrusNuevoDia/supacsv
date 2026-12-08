@@ -1,6 +1,6 @@
 import path from "node:path";
 import { defineCommand, runMain } from "citty";
-import { parse as parseCSV } from "../../src/index";
+import { parse as parseCSV } from "../../src/sync";
 
 interface Point {
   key: string;
@@ -493,7 +493,10 @@ async function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): Prom
     {
       title: "customers-10M.csv (streamed, scaled)",
       subtitle: "1.65 GB · 10M rows (100× scaled) · d3-dsv & neat-csv OOM",
-      points: pickPoints("stream", "customers-10000000.csv", true, false),
+      points:
+        pickPoints("stream.parse", "customers-10000000.csv", true, false).length > 0
+          ? pickPoints("stream.parse", "customers-10000000.csv", true, false)
+          : pickPoints("stream", "customers-10000000.csv", true, false),
     },
   ];
 
@@ -507,41 +510,49 @@ async function generateFromRuntimeCsv(rt: "bun" | "node", rtTitle: string): Prom
   await Bun.write(parseOut, parseSvg);
   console.log(`wrote ${parseOut}`);
 
+  const pickEncodePoints = (dataset: string): Array<Point> => {
+    const bytesPts = pickPoints("bytes", dataset, true);
+    if (bytesPts.length > 0) {return bytesPts;}
+    const streamBytesPts = pickPoints("stream.bytes", dataset, true);
+    if (streamBytesPts.length > 0) {return streamBytesPts;}
+    return pickPoints("encode", dataset, true);
+  };
+
   const encodePanels: Array<PanelSpec> = [
     {
       title: "titanic.csv (small, quoted)",
-      subtitle: "59 KB · 891 rows · encode objects",
-      points: pickPoints("encode", "titanic.csv", true),
+      subtitle: "59 KB · 891 rows · bytes (UTF-8)",
+      points: pickEncodePoints("titanic.csv"),
     },
     {
       title: "airports.csv (real messy)",
-      subtitle: "12.2 MB · 86,483 rows · encode objects",
-      points: pickPoints("encode", "airports.csv", true),
+      subtitle: "12.2 MB · 86,483 rows · bytes (UTF-8)",
+      points: pickEncodePoints("airports.csv"),
     },
     {
       title: "i18n-catalog-utf8.csv (UTF-8 + quotes)",
-      subtitle: "15.9 MB · 50,000 rows · encode objects",
-      points: pickPoints("encode", "i18n-catalog-utf8.csv", true),
+      subtitle: "15.9 MB · 50,000 rows · bytes (UTF-8)",
+      points: pickEncodePoints("i18n-catalog-utf8.csv"),
     },
     {
       title: "crm-multiline-crlf.csv (BOM + CRLF)",
-      subtitle: "14.9 MB · 25,000 rows · encode objects",
-      points: pickPoints("encode", "crm-multiline-crlf.csv", true),
+      subtitle: "14.9 MB · 25,000 rows · bytes (UTF-8)",
+      points: pickEncodePoints("crm-multiline-crlf.csv"),
     },
     {
       title: "telemetry-wide-120cols.csv (120 cols)",
-      subtitle: "17.8 MB · 20,000 rows · encode objects",
-      points: pickPoints("encode", "telemetry-wide-120cols.csv", true),
+      subtitle: "17.8 MB · 20,000 rows · bytes (UTF-8)",
+      points: pickEncodePoints("telemetry-wide-120cols.csv"),
     },
     {
       title: "iot-numeric-dense.csv (numeric dense)",
-      subtitle: "18.5 MB · 200,000 rows · encode objects",
-      points: pickPoints("encode", "iot-numeric-dense.csv", true),
+      subtitle: "18.5 MB · 200,000 rows · bytes (UTF-8)",
+      points: pickEncodePoints("iot-numeric-dense.csv"),
     },
   ];
 
   const encodeSvg = renderGridSvg(
-    `CSV encoding: speed vs. peak RSS Δ (${rtTitle})`,
+    `CSV encoding (bytes): speed vs. peak RSS Δ (${rtTitle})`,
     "Apple M3 Max (arm64) · Throughput from mitata p50 · Peak RSS Δ from isolated subprocesses",
     encodePanels,
     2
@@ -614,9 +625,20 @@ async function generateFromChromeCsv(): Promise<void> {
   ];
 
   const encodePanels: Array<PanelSpec> = encodeMeta.map((m) => {
-    const matched = rows.filter(
-      (r) => r.operation === "encode" && r.dataset === m.file && r.header === true
-    );
+    const pickChromeEncode = () => {
+      const byBytes = rows.filter(
+        (r) => r.operation === "bytes" && r.dataset === m.file && r.header === true
+      );
+      if (byBytes.length > 0) {return byBytes;}
+      const byStreamBytes = rows.filter(
+        (r) => r.operation === "stream.bytes" && r.dataset === m.file && r.header === true
+      );
+      if (byStreamBytes.length > 0) {return byStreamBytes;}
+      return rows.filter(
+        (r) => r.operation === "encode" && r.dataset === m.file && r.header === true
+      );
+    };
+    const matched = pickChromeEncode();
     const points: Array<Point> = matched.map((r) => {
       const parser = String(r.parser);
       const isOurs = parser.startsWith("supacsv");
@@ -641,13 +663,149 @@ async function generateFromChromeCsv(): Promise<void> {
   });
 
   const encodeSvg = renderGridSvg(
-    `Browser encoding: speed vs. UI frame stall (${runtimeName})`,
-    "Apple M3 Max (arm64) · encode objects to Blob · Red points drop 60fps frames (> 16.7 ms max rAF)",
+    `Browser encoding (bytes): speed vs. UI frame stall (${runtimeName})`,
+    "Apple M3 Max (arm64) · encode objects to UTF-8 Uint8Array · Red points drop 60fps frames (> 16.7 ms max rAF)",
     encodePanels,
     2,
     "↗ Top-right = faster & 60fps smooth"
   );
   const encodeOut = path.join(ASSETS_DIR, "encode-speed-vs-ram-chrome.svg");
+  await Bun.write(encodeOut, encodeSvg);
+  console.log(`wrote ${encodeOut}`);
+}
+
+async function generateFromWorkerdCsv(): Promise<void> {
+  const workerdCsvPath = path.join(BENCH_DIR, "workerd.csv");
+  if (!(await Bun.file(workerdCsvPath).exists())) {return;}
+  const rows = await loadBenchmarkCsv("workerd.csv");
+  const runtimeName = String(rows[0]?.runtime ?? "workerd");
+
+  const pickPoints = (op: string, dataset: string, header: boolean, cast?: boolean): Array<Point> => {
+    const matched = rows.filter((r) => {
+      const speedVal = r.mib_per_sec ?? r.mb_per_sec;
+      const rssVal = r.peak_rss_delta_mib ?? r.peak_rss_delta_mb;
+      return (
+        r.operation === op &&
+        r.dataset === dataset &&
+        r.header === header &&
+        (cast === undefined || r.cast === cast) &&
+        speedVal !== "" &&
+        speedVal !== undefined &&
+        rssVal !== "" &&
+        rssVal !== undefined
+      );
+    });
+    const seen = new Set<string>();
+    const pts: Array<Point> = [];
+    for (const r of matched) {
+      const label = String(r.parser);
+      if (seen.has(label)) {continue;}
+      seen.add(label);
+      const isOurs = label === "supacsv";
+      const speedVal = r.mib_per_sec ?? r.mb_per_sec;
+      const rssVal = r.peak_rss_delta_mib ?? r.peak_rss_delta_mb;
+      pts.push({
+        key: label,
+        label,
+        speed: Number(speedVal),
+        rss: Number(rssVal),
+        kind: isOurs ? "csvjs" : "other",
+      });
+    }
+    return pts;
+  };
+
+  const parsePanels: Array<PanelSpec> = [
+    {
+      title: "titanic.csv (small, quoted)",
+      subtitle: "59 KB · 891 rows · objects (cast: false)",
+      points: pickPoints("parse", "titanic.csv", true, false),
+    },
+    {
+      title: "airports.csv (real messy)",
+      subtitle: "12.2 MB · 86,483 rows · objects (cast: true)",
+      points: pickPoints("parse", "airports.csv", true, true),
+    },
+    {
+      title: "i18n-catalog-utf8.csv (UTF-8 + quotes)",
+      subtitle: '15.9 MB · 50,000 rows · 73% non-ASCII + 100k ""',
+      points: pickPoints("parse", "i18n-catalog-utf8.csv", true, false),
+    },
+    {
+      title: "crm-multiline-crlf.csv (BOM + CRLF)",
+      subtitle: '14.9 MB · 25,000 rows · 50k multiline + 550k ""',
+      points: pickPoints("parse", "crm-multiline-crlf.csv", true, false),
+    },
+    {
+      title: "telemetry-wide-120cols.csv (120 cols)",
+      subtitle: "17.8 MB · 20,000 rows · objects (cast: true)",
+      points: pickPoints("parse", "telemetry-wide-120cols.csv", true, true),
+    },
+    {
+      title: "iot-numeric-dense.csv (numeric dense)",
+      subtitle: "18.5 MB · 200,000 rows · objects (cast: true)",
+      points: pickPoints("parse", "iot-numeric-dense.csv", true, true),
+    },
+  ];
+
+  const parseSvg = renderGridSvg(
+    `CSV parsing: speed vs. peak RSS Δ (Cloudflare ${runtimeName})`,
+    "Apple M3 Max (arm64) · Static WASM SIMD128 in V8 isolate · Peak RSS Δ from isolated workerd processes",
+    parsePanels,
+    2
+  );
+  const parseOut = path.join(ASSETS_DIR, "speed-vs-ram-workerd.svg");
+  await Bun.write(parseOut, parseSvg);
+  console.log(`wrote ${parseOut}`);
+
+  const pickWorkerdEncode = (dataset: string): Array<Point> => {
+    const bytesPts = pickPoints("bytes", dataset, true);
+    if (bytesPts.length > 0) {return bytesPts;}
+    const streamBytesPts = pickPoints("stream.bytes", dataset, true);
+    if (streamBytesPts.length > 0) {return streamBytesPts;}
+    return pickPoints("encode", dataset, true);
+  };
+
+  const encodePanels: Array<PanelSpec> = [
+    {
+      title: "titanic.csv (small, quoted)",
+      subtitle: "59 KB · 891 rows · bytes (UTF-8)",
+      points: pickWorkerdEncode("titanic.csv"),
+    },
+    {
+      title: "airports.csv (real messy)",
+      subtitle: "12.2 MB · 86,483 rows · bytes (UTF-8)",
+      points: pickWorkerdEncode("airports.csv"),
+    },
+    {
+      title: "i18n-catalog-utf8.csv (UTF-8 + quotes)",
+      subtitle: "15.9 MB · 50,000 rows · bytes (UTF-8)",
+      points: pickWorkerdEncode("i18n-catalog-utf8.csv"),
+    },
+    {
+      title: "crm-multiline-crlf.csv (BOM + CRLF)",
+      subtitle: "14.9 MB · 25,000 rows · bytes (UTF-8)",
+      points: pickWorkerdEncode("crm-multiline-crlf.csv"),
+    },
+    {
+      title: "telemetry-wide-120cols.csv (120 cols)",
+      subtitle: "17.8 MB · 20,000 rows · bytes (UTF-8)",
+      points: pickWorkerdEncode("telemetry-wide-120cols.csv"),
+    },
+    {
+      title: "iot-numeric-dense.csv (numeric dense)",
+      subtitle: "18.5 MB · 200,000 rows · bytes (UTF-8)",
+      points: pickWorkerdEncode("iot-numeric-dense.csv"),
+    },
+  ];
+
+  const encodeSvg = renderGridSvg(
+    `CSV encoding (bytes): speed vs. peak RSS Δ (Cloudflare ${runtimeName})`,
+    "Apple M3 Max (arm64) · Static WASM in V8 isolate · Peak RSS Δ from isolated workerd processes",
+    encodePanels,
+    2
+  );
+  const encodeOut = path.join(ASSETS_DIR, "encode-speed-vs-ram-workerd.svg");
   await Bun.write(encodeOut, encodeSvg);
   console.log(`wrote ${encodeOut}`);
 }
@@ -660,18 +818,19 @@ const main = defineCommand({
   args: {
     runtime: {
       type: "positional",
-      description: "Optional runtime filter (bun | node | chrome); omit to generate all",
+      description: "Optional runtime filter (bun | node | chrome | workerd); omit to generate all",
       required: false,
     },
   },
   async run({ args }) {
     const only = args.runtime;
-    if (only && only !== "bun" && only !== "node" && only !== "chrome") {
-      throw new Error(`Invalid runtime "${only}". Expected one of: bun, node, chrome`);
+    if (only && only !== "bun" && only !== "node" && only !== "chrome" && only !== "workerd") {
+      throw new Error(`Invalid runtime "${only}". Expected one of: bun, node, chrome, workerd`);
     }
     if (!only || only === "bun") {await generateFromRuntimeCsv("bun", "Bun 1.4.5");}
     if (!only || only === "node") {await generateFromRuntimeCsv("node", "Node v26.14.0");}
     if (!only || only === "chrome") {await generateFromChromeCsv();}
+    if (!only || only === "workerd") {await generateFromWorkerdCsv();}
   },
 });
 

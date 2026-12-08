@@ -31,7 +31,7 @@ benchmark *args="":
   bun run ../datasets/prepare.ts
   bun run build >/dev/null
 
-  # Parse optional args: [bun|node|chrome|all] [filter] [--lib a,b,c|all|*] [--fresh|--no-cache]
+  # Parse optional args: [bun|node|chrome|workerd|all] [filter] [--lib a,b,c|all|*] [--fresh|--no-cache]
   RUNTIME="all"
   LIB_FILTER="supacsv"
   FLT=""
@@ -42,7 +42,7 @@ benchmark *args="":
   i=0
   if [[ ${#ARGS[@]} -gt 0 ]]; then
     case "${ARGS[0]}" in
-      bun|node|chrome|all)
+      bun|node|chrome|workerd|all)
         RUNTIME="${ARGS[0]}"
         i=1
         ;;
@@ -106,18 +106,22 @@ benchmark *args="":
     fi
 
     local inmem_files=(titanic.csv titanic.tsv airports.csv i18n-catalog-utf8.csv crm-multiline-crlf.csv telemetry-wide-120cols.csv iot-numeric-dense.csv)
-    local encode_files=(titanic.csv titanic.tsv airports.csv i18n-catalog-utf8.csv crm-multiline-crlf.csv telemetry-wide-120cols.csv iot-numeric-dense.csv)
+    local bytes_files=(titanic.csv titanic.tsv airports.csv i18n-catalog-utf8.csv crm-multiline-crlf.csv telemetry-wide-120cols.csv iot-numeric-dense.csv)
+    local stream_bytes_files=(titanic.csv titanic.tsv airports.csv i18n-catalog-utf8.csv crm-multiline-crlf.csv telemetry-wide-120cols.csv iot-numeric-dense.csv)
+    local stream_files=(titanic.csv airports.csv i18n-catalog-utf8.csv crm-multiline-crlf.csv telemetry-wide-120cols.csv iot-numeric-dense.csv customers-1000000.csv)
     local columnar_files=(iot-numeric-dense.csv)
     local all_libs=(supacsv papa d3 stdcsv csvparser neatcsv csvsync fastcsv polars)
     local cast_libs=(supacsv papa d3 csvsync polars)
-    local encode_libs=(supacsv papa d3 stdcsv csvsync fastcsv polars)
-    local columnar_libs=(supacsv/parallel polars)
+    local bytes_libs=(supacsv papa d3 stdcsv csvsync fastcsv polars)
+    local stream_bytes_libs=(supacsv papa d3 stdcsv csvsync fastcsv)
+    local columnar_libs=(supacsv polars)
     local stream_libs=(supacsv papa d3 stdcsv csvparser neatcsv csvsync fastcsv)
     local stream10m_libs=(supacsv papa stdcsv csvparser csvsync fastcsv)
 
     if [[ "$EXPORT_FULL" == "1" ]]; then
       : > "$DATA_DIR/ram-inmem-${rt}.jsonl"
-      : > "$DATA_DIR/ram-encode-${rt}.jsonl"
+      : > "$DATA_DIR/ram-bytes-${rt}.jsonl"
+      : > "$DATA_DIR/ram-stream-bytes-${rt}.jsonl"
       : > "$DATA_DIR/ram-columnar-${rt}.jsonl"
       : > "$DATA_DIR/ram-stream-${rt}.jsonl"
       : > "$DATA_DIR/ram-10m-${rt}.jsonl"
@@ -149,20 +153,37 @@ benchmark *args="":
       fi
     fi
 
-    local encode_jobs=()
-    for f in "${encode_files[@]}"; do
-      if [[ -n "$FLT" && "${f,,}" != *"${FLT,,}"* && "encode" != *"${FLT,,}"* ]]; then continue; fi
-      for lib in "${encode_libs[@]}"; do
+    local bytes_jobs=()
+    for f in "${bytes_files[@]}"; do
+      if [[ -n "$FLT" && "${f,,}" != *"${FLT,,}"* && "bytes" != *"${FLT,,}"* && "encode" != *"${FLT,,}"* ]]; then continue; fi
+      for lib in "${bytes_libs[@]}"; do
         if lib_enabled "$lib"; then
-          encode_jobs+=("$f $lib --encode")
+          bytes_jobs+=("$f $lib --bytes")
         fi
       done
     done
-    if [[ ${#encode_jobs[@]} -gt 0 ]]; then
+    if [[ ${#bytes_jobs[@]} -gt 0 ]]; then
       if [[ "$EXPORT_FULL" == "1" ]]; then
-        printf '%s\n' "${encode_jobs[@]}" | xargs -P 6 -I {} bash -c "$runner {}" | tee -a "$DATA_DIR/ram-encode-${rt}.jsonl"
+        printf '%s\n' "${bytes_jobs[@]}" | xargs -P 6 -I {} bash -c "$runner {}" | tee -a "$DATA_DIR/ram-bytes-${rt}.jsonl"
       else
-        printf '%s\n' "${encode_jobs[@]}" | xargs -P 6 -I {} bash -c "$runner {}"
+        printf '%s\n' "${bytes_jobs[@]}" | xargs -P 6 -I {} bash -c "$runner {}"
+      fi
+    fi
+
+    local stream_bytes_jobs=()
+    for f in "${stream_bytes_files[@]}"; do
+      if [[ -n "$FLT" && "${f,,}" != *"${FLT,,}"* && "stream.bytes" != *"${FLT,,}"* ]]; then continue; fi
+      for lib in "${stream_bytes_libs[@]}"; do
+        if lib_enabled "$lib"; then
+          stream_bytes_jobs+=("$f $lib --stream-bytes")
+        fi
+      done
+    done
+    if [[ ${#stream_bytes_jobs[@]} -gt 0 ]]; then
+      if [[ "$EXPORT_FULL" == "1" ]]; then
+        printf '%s\n' "${stream_bytes_jobs[@]}" | xargs -P 6 -I {} bash -c "$runner {}" | tee -a "$DATA_DIR/ram-stream-bytes-${rt}.jsonl"
+      else
+        printf '%s\n' "${stream_bytes_jobs[@]}" | xargs -P 6 -I {} bash -c "$runner {}"
       fi
     fi
 
@@ -183,17 +204,18 @@ benchmark *args="":
     done
 
     # Timed streaming probes run strictly sequentially with adaptive sample counts
-    if [[ -z "$FLT" || "1m" == *"${FLT,,}"* || "customers-1000000.csv" == *"${FLT,,}"* ]]; then
+    for f in "${stream_files[@]}"; do
+      if [[ -n "$FLT" && "${f,,}" != *"${FLT,,}"* && "stream.parse" != *"${FLT,,}"* && !( "$f" == "customers-1000000.csv" && "1m" == *"${FLT,,}"* ) ]]; then continue; fi
       for lib in "${stream_libs[@]}"; do
         if lib_enabled "$lib"; then
           if [[ "$EXPORT_FULL" == "1" ]]; then
-            $runner customers-1000000.csv "$lib" --stream --adaptive | tee -a "$DATA_DIR/ram-stream-${rt}.jsonl"
+            $runner "$f" "$lib" --stream --adaptive | tee -a "$DATA_DIR/ram-stream-${rt}.jsonl"
           else
-            $runner customers-1000000.csv "$lib" --stream --adaptive
+            $runner "$f" "$lib" --stream --adaptive
           fi
         fi
       done
-    fi
+    done
 
     if [[ "$include_10m" == "1" ]] && [[ -z "$FLT" || "10m" == *"${FLT,,}"* || "customers-10000000.csv" == *"${FLT,,}"* ]]; then
       for lib in "${stream10m_libs[@]}"; do
@@ -246,15 +268,30 @@ benchmark *args="":
     if [[ "$EXPORT_FULL" == "1" ]]; then
       bun run scripts/benchmark/browser.ts "${chrome_args[@]}" --json "$DATA_DIR/chrome-parse-raw.json"
       bun run scripts/benchmark/browser.ts --cast "${chrome_args[@]}" --json "$DATA_DIR/chrome-parse-cast.json"
-      bun run scripts/benchmark/browser.ts --encode "${chrome_args[@]}" --json "$DATA_DIR/chrome-encode.json"
+      bun run scripts/benchmark/browser.ts --bytes "${chrome_args[@]}" --json "$DATA_DIR/chrome-bytes.json"
+      bun run scripts/benchmark/browser.ts --stream-bytes "${chrome_args[@]}" --json "$DATA_DIR/chrome-stream-bytes.json"
       bun run scripts/benchmark/browser.ts --stream "${chrome_args[@]}" --json "$DATA_DIR/chrome-stream.json"
       bun run scripts/benchmark/export-csv.ts chrome --data-dir "$DATA_DIR"
       bun run scripts/benchmark/charts.ts chrome
     else
       bun run scripts/benchmark/browser.ts "${chrome_args[@]}"
       bun run scripts/benchmark/browser.ts --cast "${chrome_args[@]}"
-      bun run scripts/benchmark/browser.ts --encode "${chrome_args[@]}"
+      bun run scripts/benchmark/browser.ts --bytes "${chrome_args[@]}"
+      bun run scripts/benchmark/browser.ts --stream-bytes "${chrome_args[@]}"
       bun run scripts/benchmark/browser.ts --stream "${chrome_args[@]}"
+    fi
+  }
+
+  run_workerd() {
+    local workerd_args=(--lib "$LIB_FILTER")
+    [[ -n "$FRESH_FLAG" ]] && workerd_args+=("$FRESH_FLAG")
+    [[ -n "$FLT" ]] && workerd_args+=("$FLT")
+    if [[ "$EXPORT_FULL" == "1" ]]; then
+      bun run scripts/benchmark/workerd.ts "${workerd_args[@]}" --json "$DATA_DIR/workerd.json"
+      bun run scripts/benchmark/export-csv.ts workerd --data-dir "$DATA_DIR"
+      bun run scripts/benchmark/charts.ts workerd
+    else
+      bun run scripts/benchmark/workerd.ts "${workerd_args[@]}"
     fi
   }
 
@@ -268,15 +305,20 @@ benchmark *args="":
     chrome)
       run_chrome
       ;;
+    workerd)
+      run_workerd
+      ;;
     all)
       run_bun 1
       echo ""
       run_node 1
       echo ""
       run_chrome
+      echo ""
+      run_workerd
       ;;
     *)
-      echo "Usage: just ts benchmark <bun|node|chrome|all> [filter] [--lib a,b,c|*] [--fresh|--no-cache]" >&2
+      echo "Usage: just ts benchmark <bun|node|chrome|workerd|all> [filter] [--lib a,b,c|*] [--fresh|--no-cache]" >&2
       exit 1
       ;;
   esac

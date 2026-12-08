@@ -1,4 +1,4 @@
-"""Generate static speed-vs-RAM SVG charts from ``py/benchmarks/cpython.csv``."""
+"""Generate static speed-vs-RAM SVG charts from Python benchmark CSVs."""
 
 from __future__ import annotations
 
@@ -7,19 +7,21 @@ import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from xml.sax.saxutils import escape
 
 import typer
 
 BENCH_SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCH_SCRIPTS_DIR.parents[2]
-OUT_CSV = REPO_ROOT / "py" / "benchmarks" / "cpython.csv"
+BENCH_DIR = REPO_ROOT / "py" / "benchmarks"
+OUT_CSV = BENCH_DIR / "cpython.csv"
+PYODIDE_CSV = BENCH_DIR / "pyodide.csv"
 ASSETS_DIR = REPO_ROOT / "assets"
 
 app = typer.Typer(
     add_completion=False,
-    help="Generate static speed-vs-RAM SVG charts from py/benchmarks/cpython.csv.",
+    help="Generate static speed-vs-RAM SVG charts for CPython and Pyodide benchmarks.",
 )
 
 
@@ -367,15 +369,170 @@ def _render_svg(
     print(f"Wrote {out_path}")
 
 
+PARSE_PANEL_SPECS: list[tuple[str, str, str]] = [
+    (
+        "titanic.csv",
+        "titanic.csv (small, quoted)",
+        "59 KB · 891 rows · dicts (header=True)",
+    ),
+    (
+        "airports.csv",
+        "airports.csv (real messy)",
+        "12.2 MB · 86,437 rows · dicts (header=True)",
+    ),
+    (
+        "i18n-catalog-utf8.csv",
+        "i18n-catalog-utf8.csv (UTF-8 + quotes)",
+        '15.9 MB · 50k rows · 73% non-ASCII + 100k ""',
+    ),
+    (
+        "crm-multiline-crlf.csv",
+        "crm-multiline-crlf.csv (BOM + CRLF)",
+        "14.9 MB · 25k rows · BOM + CRLF + multiline",
+    ),
+    (
+        "telemetry-wide-120cols.csv",
+        "telemetry-wide-120cols.csv (120 cols)",
+        "17.8 MB · 20k rows × 120 cols · dicts (header=True)",
+    ),
+    (
+        "iot-numeric-dense.csv",
+        "iot-numeric-dense.csv (numeric dense)",
+        "18.5 MB · 200k rows · dicts (cast=True)",
+    ),
+]
+
+ENCODE_PANEL_SPECS: list[tuple[str, str, str]] = [
+    (
+        "titanic.csv",
+        "titanic.csv (small, quoted)",
+        "59 KB · 891 rows · dict rows",
+    ),
+    (
+        "airports.csv",
+        "airports.csv (real messy)",
+        "12.2 MB · 86,437 rows · dict rows",
+    ),
+    (
+        "i18n-catalog-utf8.csv",
+        "i18n-catalog-utf8.csv (UTF-8 + quotes)",
+        "15.9 MB · 50k rows · UTF-8 dict rows",
+    ),
+    (
+        "crm-multiline-crlf.csv",
+        "crm-multiline-crlf.csv (BOM + CRLF)",
+        "14.9 MB · 25k rows · BOM + CRLF + multiline",
+    ),
+    (
+        "telemetry-wide-120cols.csv",
+        "telemetry-wide-120cols.csv (120 cols)",
+        "17.8 MB · 20k rows × 120 cols · dict rows",
+    ),
+    (
+        "iot-numeric-dense.csv",
+        "iot-numeric-dense.csv (numeric dense)",
+        "18.5 MB · 200k rows · real int/float dicts",
+    ),
+]
+
+
+def _load_points(
+    csv_path: Path,
+) -> tuple[dict[tuple[str, str], list[Point]], str | None]:
+    by_key: dict[tuple[str, str], list[Point]] = {}
+    runtime_label: str | None = None
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            if runtime_label is None and row.get("runtime"):
+                runtime_label = row["runtime"].strip()
+            key = (row["mode"], row["dataset"])
+            speed_val = (
+                row.get("mib_per_s")
+                or row.get("mb_per_s")
+                or row.get("mib_per_sec")
+                or row.get("mb_per_sec")
+            )
+            rss_val = (
+                row.get("peak_rss_delta_mib")
+                or row.get("peak_rss_delta_mb")
+                or row.get("peak_heap_delta_mib")
+                or row.get("peak_heap_delta_mb")
+            )
+            if not speed_val or not rss_val:
+                continue
+            by_key.setdefault(key, []).append(
+                Point(
+                    lib=row["library"],
+                    mb_s=float(speed_val),
+                    rss_mb=float(rss_val),
+                )
+            )
+    return by_key, runtime_label
+
+
+def _render_runtime_charts(
+    rt: Literal["cpython", "pyodide"],
+    csv_path: Path,
+    out_dir: Path,
+) -> None:
+    by_key, csv_runtime = _load_points(csv_path)
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+    if rt == "cpython":
+        rt_title = csv_runtime or f"CPython {py_ver}"
+        subtitle = (
+            "Apple M3 Max (arm64) · pyperf median · "
+            "Peak RSS Δ from isolated subprocesses"
+        )
+    else:
+        rt_title = csv_runtime or "Pyodide WASM"
+        subtitle = (
+            "Apple M3 Max (arm64) · Pyodide WebAssembly · Peak RSS Δ from isolated runs"
+        )
+
+    parse_panels = [
+        (title, psub, by_key.get(("dict_reader", dataset), []))
+        for dataset, title, psub in PARSE_PANEL_SPECS
+    ]
+    _render_svg(
+        f"CSV reading: speed vs. peak RSS Δ ({rt_title})",
+        subtitle,
+        parse_panels,
+        cols=2,
+        out_path=out_dir / f"speed-vs-ram-{rt}.svg",
+    )
+
+    encode_panels = [
+        (title, psub, by_key.get(("write_dicts", dataset), []))
+        for dataset, title, psub in ENCODE_PANEL_SPECS
+    ]
+    _render_svg(
+        f"CSV writing: speed vs. peak RSS Δ ({rt_title})",
+        subtitle,
+        encode_panels,
+        cols=2,
+        out_path=out_dir / f"encode-speed-vs-ram-{rt}.svg",
+    )
+
+
 @app.command()
 def main(
+    runtime: Annotated[
+        Literal["cpython", "pyodide", "all"],
+        typer.Option(
+            "--runtime",
+            help="Target runtime chart(s) to generate: cpython, pyodide, or all.",
+        ),
+    ] = "all",
     csv_path: Annotated[
-        Path,
+        Path | None,
         typer.Option(
             "--csv",
-            help="Input benchmark CSV file.",
+            help=(
+                "Override input benchmark CSV file "
+                "(applies when --runtime is cpython or pyodide)."
+            ),
         ),
-    ] = OUT_CSV,
+    ] = None,
     out_dir: Annotated[
         Path,
         typer.Option(
@@ -384,100 +541,17 @@ def main(
         ),
     ] = ASSETS_DIR,
 ) -> None:
-    by_key: dict[tuple[str, str], list[Point]] = {}
-    with csv_path.open("r", encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            key = (row["mode"], row["dataset"])
-            speed_val = row.get("mib_per_s") or row["mb_per_s"]
-            rss_val = row.get("peak_rss_delta_mib") or row["peak_rss_delta_mb"]
-            by_key.setdefault(key, []).append(
-                Point(
-                    lib=row["library"],
-                    mb_s=float(speed_val),
-                    rss_mb=float(rss_val),
-                )
-            )
-
-    parse_panels = [
-        (
-            "airports.csv (rows)",
-            "12.2 MB · 86,437 rows · header=False",
-            by_key[("reader", "airports.csv")],
-        ),
-        (
-            "i18n-catalog-utf8.csv (rows)",
-            '15.9 MB · 50k rows · 73% non-ASCII + 100k ""',
-            by_key[("reader", "i18n-catalog-utf8.csv")],
-        ),
-        (
-            "crm-multiline-crlf.csv (dicts)",
-            "14.9 MB · 25k rows · BOM + CRLF + multiline",
-            by_key[("dict_reader", "crm-multiline-crlf.csv")],
-        ),
-        (
-            "telemetry-wide-120cols.csv (dicts)",
-            "17.8 MB · 20k rows × 120 cols · header=True",
-            by_key[("dict_reader", "telemetry-wide-120cols.csv")],
-        ),
-        (
-            "customers-1M.csv (stream rows)",
-            "165 MB · 1M rows (10× scaled) · constant-memory",
-            by_key[("stream_reader", "customers-1000000.csv")],
-        ),
-        (
-            "customers-1M.csv (stream dicts)",
-            "165 MB · 1M rows (10× scaled) · constant-memory",
-            by_key[("stream_dict", "customers-1000000.csv")],
-        ),
-    ]
-    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-    _render_svg(
-        f"CSV reading: speed vs. peak RSS Δ (CPython {py_ver})",
-        "Apple M3 Max (arm64) · pyperf median · Peak RSS Δ from isolated subprocesses",
-        parse_panels,
-        cols=2,
-        out_path=out_dir / "speed-vs-ram-cpython.svg",
+    targets: list[Literal["cpython", "pyodide"]] = (
+        ["cpython", "pyodide"] if runtime == "all" else [runtime]
     )
-
-    encode_panels = [
-        (
-            "airports.csv (rows)",
-            "12.2 MB · 86,437 rows · sequence rows",
-            by_key[("write_rows", "airports.csv")],
-        ),
-        (
-            "i18n-catalog-utf8.csv (rows)",
-            "15.9 MB · 50k rows · UTF-8 sequence rows",
-            by_key[("write_rows", "i18n-catalog-utf8.csv")],
-        ),
-        (
-            "crm-multiline-crlf.csv (dicts)",
-            "14.9 MB · 25k rows · BOM + CRLF + multiline",
-            by_key[("write_dicts", "crm-multiline-crlf.csv")],
-        ),
-        (
-            "iot-numeric-dense.csv (rows)",
-            "18.5 MB · 200k rows · real int/float rows",
-            by_key[("write_rows", "iot-numeric-dense.csv")],
-        ),
-        (
-            "customers-1M.csv (rows)",
-            "165 MB · 1M rows (10× scaled) · sequence rows",
-            by_key[("write_rows", "customers-1000000.csv")],
-        ),
-        (
-            "customers-1M.csv (dicts)",
-            "165 MB · 1M rows (10× scaled) · dict rows",
-            by_key[("write_dicts", "customers-1000000.csv")],
-        ),
-    ]
-    _render_svg(
-        f"CSV writing: speed vs. peak RSS Δ (CPython {py_ver})",
-        "Apple M3 Max (arm64) · pyperf median · Peak RSS Δ from isolated subprocesses",
-        encode_panels,
-        cols=2,
-        out_path=out_dir / "encode-speed-vs-ram-cpython.svg",
-    )
+    for rt in targets:
+        default_csv = OUT_CSV if rt == "cpython" else PYODIDE_CSV
+        src = csv_path if (csv_path is not None and runtime != "all") else default_csv
+        if not src.exists():
+            if runtime == "all":
+                continue
+            raise typer.BadParameter(f"Benchmark CSV not found: {src}")
+        _render_runtime_charts(rt, src, out_dir)
 
 
 if __name__ == "__main__":

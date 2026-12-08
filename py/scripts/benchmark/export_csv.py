@@ -134,7 +134,7 @@ def main(
         else:
             tag = ""
         print(
-            f"  {mode:13s} | {dataset:26s} | {lib_name:11s} | "
+            f"  {mode:18s} | {dataset:26s} | {lib_name:11s} | "
             f"{rec['mib_per_s']:8.1f} MB/s | "
             f"RSS Δ {rec['peak_rss_delta_mib']:6.1f} MB{tag}"
         )
@@ -163,9 +163,15 @@ def main(
         updates = {(r["mode"], r["dataset"], r["library"]): r for r in rows}
         with OUT_CSV.open("r", encoding="utf-8", newline="") as f:
             existing = list(stdlib_csv.DictReader(f))
-        merged = [
-            updates.get((r["mode"], r["dataset"], r["library"]), r) for r in existing
-        ]
+        seen: set[tuple[str, str, str]] = set()
+        merged: list[dict[str, Any]] = []
+        for r in existing:
+            key = (r["mode"], r["dataset"], r["library"])
+            seen.add(key)
+            merged.append(updates.get(key, r))
+        for key, r in updates.items():
+            if key not in seen:
+                merged.append(r)
         with OUT_CSV.open("w", encoding="utf-8", newline="") as f:
             w = stdlib_csv.DictWriter(f, fieldnames=fieldnames)
             w.writeheader()

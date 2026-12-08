@@ -2,15 +2,15 @@
  * Isolated Peak RSS Δ probe for Bun and Node.
  *
  * Usage:
- *   bun run scripts/benchmark/ram.ts <filename> <lib> [--stream|--encode|--columnar] [--cast] [--no-header] [--adaptive] [--fresh|--no-cache]
- *   node --expose-gc scripts/benchmark/ram.ts <filename> <lib> [--stream|--encode|--columnar] [--cast] [--no-header] [--adaptive] [--fresh|--no-cache]
+ *   bun run scripts/benchmark/ram.ts <filename> <lib> [--stream|--bytes|--stream-bytes|--columnar] [--cast] [--no-header] [--adaptive] [--fresh|--no-cache]
+ *   node --expose-gc scripts/benchmark/ram.ts <filename> <lib> [--stream|--bytes|--stream-bytes|--columnar] [--cast] [--no-header] [--adaptive] [--fresh|--no-cache]
  */
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { defineCommand, runMain } from "citty";
-import type { parse as csvParse, stream as csvStream, stringify as csvStringify } from "../../src/index";
-import type { parse as parallelParseFn, terminateWorkers as terminateWorkersFn } from "../../src/parallel/threads";
+import type { bytes as csvBytes, parse as csvParse, stream as csvStream, terminatePool as terminatePoolFn } from "../../src/index";
+import type { parse as syncParseFn } from "../../src/sync";
 import type { CacheKey, CacheModule } from "./cache";
 
 const {
@@ -25,13 +25,13 @@ const {
 
 interface CSVModule {
   parse: typeof csvParse;
+  bytes: typeof csvBytes;
   stream: typeof csvStream;
-  stringify: typeof csvStringify;
+  terminatePool: typeof terminatePoolFn;
 }
 
-interface ParallelModule {
-  parse: typeof parallelParseFn;
-  terminateWorkers: typeof terminateWorkersFn;
+interface SyncCSVModule {
+  parse: typeof syncParseFn;
 }
 
 interface PolarsReadOpts {
@@ -85,12 +85,18 @@ async function loadCSV(): Promise<CSVModule> {
   return (await import(distEntry)) as CSVModule;
 }
 
-async function loadParallel(): Promise<ParallelModule> {
-  const parallelEntry = new URL("../../dist/parallel-threads.mjs", import.meta.url).href;
-  return (await import(parallelEntry)) as ParallelModule;
+async function loadSyncCSV(): Promise<SyncCSVModule> {
+  const syncEntry = new URL("../../dist/sync.mjs", import.meta.url).href;
+  return (await import(syncEntry)) as SyncCSVModule;
 }
 
 const toMB = (n: number) => Number((n / 1_048_576).toFixed(2));
+const utf8Encoder = new TextEncoder();
+const STREAM_ENCODE_CHUNK_ROWS = 2000;
+
+function streamByteLen(chunk: string | Uint8Array): number {
+  return typeof chunk === "string" ? Buffer.byteLength(chunk, "utf8") : chunk.byteLength;
+}
 
 const main = defineCommand({
   meta: {
@@ -111,12 +117,22 @@ const main = defineCommand({
     stream: {
       type: "boolean",
       default: false,
-      description: "Run timed streaming probe",
+      description: "Run timed streaming parse probe",
+    },
+    bytes: {
+      type: "boolean",
+      default: false,
+      description: "Run whole-input UTF-8 bytes encode RSS probe",
+    },
+    "stream-bytes": {
+      type: "boolean",
+      default: false,
+      description: "Run streaming UTF-8 bytes encode RSS probe",
     },
     encode: {
       type: "boolean",
       default: false,
-      description: "Run encode (stringify) RSS probe",
+      description: "Alias for --bytes",
     },
     columnar: {
       type: "boolean",
@@ -167,7 +183,8 @@ const main = defineCommand({
     const file = args.filename;
     const rawLib = args.lib;
     const isStream = Boolean(args.stream);
-    const isEncode = Boolean(args.encode);
+    const isStreamBytes = Boolean(args["stream-bytes"]);
+    const isBytes = Boolean(args.bytes) || Boolean(args.encode);
     const isColumnar = Boolean(args.columnar);
     const isAdaptive = Boolean(args.adaptive);
     const isCast = Boolean(args.cast);
@@ -182,7 +199,16 @@ const main = defineCommand({
 
     const fullPath = path.join(DATASETS_DIR, file);
     const { runtime, runtimeVersion } = getJsRuntimeInfo();
-    const operation = isStream ? "stream" : isColumnar ? "columnar" : isEncode ? "encode" : "in-memory";
+    const isEncodeOp = isBytes || isStreamBytes;
+    const operation = isStream
+      ? "stream.parse"
+      : isColumnar
+        ? "columnar"
+        : isStreamBytes
+          ? "stream.bytes"
+          : isBytes
+            ? "bytes"
+            : "in-memory";
 
     const cacheKey: CacheKey = {
       runtime,
@@ -192,8 +218,8 @@ const main = defineCommand({
       operation,
       dataset: file,
       datasetStat: getDatasetStat(fullPath),
-      header: isColumnar || isEncode ? true : useHeader,
-      cast: isEncode ? null : isColumnar ? true : isCast,
+      header: isColumnar || isEncodeOp ? true : useHeader,
+      cast: isEncodeOp ? null : isColumnar ? true : isCast,
       lib: outLib,
       libFingerprint: getLibFingerprint(outLib, { sourceMode: "dist" }),
       harnessHash: getHarnessHash([path.join(import.meta.dirname, "ram.ts")]),
@@ -328,7 +354,7 @@ const main = defineCommand({
       } else if (lib === "fastcsv") {
         const { parseFile: fastCsvParseFile, parseString: fastCsvParseString } = await import("fast-csv");
         await new Promise<void>((resolve, reject) => {
-          fastCsvParseString(tinyStr, { headers: true, delimiter: delim })
+          fastCsvParseString(tinyStr, { headers: useHeader, delimiter: delim })
             .on("data", () => {})
             .on("end", resolve)
             .on("error", reject);
@@ -336,7 +362,7 @@ const main = defineCommand({
         runStreamPass = async () => {
           let count = 0;
           await new Promise<void>((resolve, reject) => {
-            fastCsvParseFile(fullPath, { headers: true, delimiter: delim })
+            fastCsvParseFile(fullPath, { headers: useHeader, delimiter: delim })
               .on("data", () => {
                 count++;
               })
@@ -441,17 +467,17 @@ const main = defineCommand({
       const postGCMem = process.memoryUsage();
       if (postGCMem.rss > peakRss) {peakRss = postGCMem.rss;}
 
-      const mbPerSec = Number(((fileSize / 1_048_576) / (p50Ms / 1000)).toFixed(2));
+      const mbPerSec = Number(((fileSize / 1_048_576) / (Math.max(p50Ms, 0.001) / 1000)).toFixed(2));
       const payload = {
         file,
         lib: outLib,
-        mode: "stream",
+        mode: "stream.parse",
         header: useHeader,
         cast: isCast,
         samples: timesMs.length,
         warmups: warmupsUsed,
         rows: rowCount,
-        elapsedMs: Number(p50Ms.toFixed(1)),
+        elapsedMs: Number(p50Ms.toFixed(3)),
         mbPerSec,
         rssDeltaMB: toMB(Math.max(0, peakRss - baseMem.rss)),
         peakHeapDeltaMB: toMB(Math.max(0, peakHeap - baseMem.heapUsed)),
@@ -465,10 +491,10 @@ const main = defineCommand({
       let cleanup: (() => Promise<void>) | undefined;
 
       if (lib === "supacsv") {
-        const { parse: parallelParse, terminateWorkers } = await loadParallel();
-        await parallelParse(tinyWasmBytes, { delimiter: delim, layout: "columns", cast: true });
-        colFn = () => parallelParse(bytes, { delimiter: delim, layout: "columns", cast: true });
-        cleanup = terminateWorkers;
+        const CSV = await loadCSV();
+        await CSV.parse(tinyWasmBytes, { delimiter: delim, layout: "columns", cast: true });
+        colFn = () => CSV.parse(bytes, { delimiter: delim, layout: "columns", cast: true });
+        cleanup = CSV.terminatePool;
       } else if (lib === "polars") {
         const { default: pl } = await import("nodejs-polars");
         pl.readCSV(Buffer.from(tinyStr), { sep: delim, hasHeader: true });
@@ -506,49 +532,115 @@ const main = defineCommand({
       } finally {
         if (cleanup) {await cleanup();}
       }
-    } else if (isEncode) {
+    } else if (isStreamBytes) {
       const loadEncodeData = async () => {
-        const CSV = await loadCSV();
+        const syncCSV = await loadSyncCSV();
         const bytes = fs.readFileSync(fullPath);
-        const rows = CSV.parse<Record<string, unknown>>(bytes, { delimiter: delim, newline: nl, header: true, cast: true });
+        const rows = syncCSV.parse<Record<string, unknown>>(bytes, { delimiter: delim, newline: nl, header: true, cast: true });
         return { rows, cols: Object.keys(rows[0]!) };
       };
       const { rows, cols } = await loadEncodeData();
       const tinyRows = [rows[0]!, rows[1] ?? rows[0]!];
 
-      let encodeFn: () => Promise<string> | string;
+      let streamBytesFn: () => Promise<number> | number;
+      let encodeCleanup: (() => Promise<void>) | undefined;
 
       if (lib === "supacsv") {
         const CSV = await loadCSV();
-        CSV.stringify(tinyRows, { header: true, delimiter: delim, newline: "\n" });
-        encodeFn = () => CSV.stringify(rows, { header: true, delimiter: delim, newline: "\n" });
+        for await (const _ of CSV.stream.bytes(tinyRows, { header: true, delimiter: delim, newline: "\n" })) {
+          // warmup
+        }
+        streamBytesFn = async () => {
+          let total = 0;
+          for await (const c of CSV.stream.bytes(rows, { header: true, delimiter: delim, newline: "\n" })) {
+            total += c.byteLength;
+          }
+          return total;
+        };
+        encodeCleanup = CSV.terminatePool;
       } else if (lib === "papa") {
         const { default: Papa } = await import("papaparse");
-        Papa.unparse(tinyRows, { header: true, delimiter: delim, newline: "\n" });
-        encodeFn = () => Papa.unparse(rows, { header: true, delimiter: delim, newline: "\n" });
+        utf8Encoder.encode(Papa.unparse(tinyRows, { header: true, delimiter: delim, newline: "\n" }));
+        streamBytesFn = () => {
+          let total = 0;
+          for (let start = 0; start < rows.length; start += STREAM_ENCODE_CHUNK_ROWS) {
+            const slice = rows.slice(start, start + STREAM_ENCODE_CHUNK_ROWS);
+            const text = Papa.unparse(slice, { header: start === 0, delimiter: delim, newline: "\n" });
+            total += utf8Encoder.encode(start === 0 ? text : `\n${text}`).byteLength;
+          }
+          return total;
+        };
       } else if (lib === "d3") {
         const d3 = await import("d3-dsv");
-        if (isTsv) {d3.tsvFormat(tinyRows);}
-        else {d3.csvFormat(tinyRows);}
-        encodeFn = () => (isTsv ? d3.tsvFormat(rows) : d3.csvFormat(rows));
+        utf8Encoder.encode(isTsv ? d3.tsvFormat(tinyRows) : d3.csvFormat(tinyRows));
+        streamBytesFn = () => {
+          let total = 0;
+          for (let start = 0; start < rows.length; start += STREAM_ENCODE_CHUNK_ROWS) {
+            const slice = rows.slice(start, start + STREAM_ENCODE_CHUNK_ROWS);
+            const text =
+              start === 0
+                ? isTsv
+                  ? d3.tsvFormat(slice)
+                  : d3.csvFormat(slice)
+                : `\n${isTsv ? d3.tsvFormatBody(slice) : d3.csvFormatBody(slice)}`;
+            total += utf8Encoder.encode(text).byteLength;
+          }
+          return total;
+        };
       } else if (lib === "stdcsv") {
-        const { stringify: denoStringify } = await import("@std/csv");
-        denoStringify(tinyRows, { columns: cols, separator: delim });
-        encodeFn = () => denoStringify(rows, { columns: cols, separator: delim });
+        const { CsvStringifyStream } = await import("@std/csv");
+        const runDeno = async (input: Array<Record<string, unknown>>) => {
+          let idx = 0;
+          const reader = new ReadableStream<Record<string, unknown>>({
+            pull(ctrl) {
+              const end = Math.min(idx + STREAM_ENCODE_CHUNK_ROWS, input.length);
+              while (idx < end) {ctrl.enqueue(input[idx++]);}
+              if (idx >= input.length) {ctrl.close();}
+            },
+          })
+            .pipeThrough(new CsvStringifyStream({ columns: cols, separator: delim }) as never)
+            .pipeThrough(new TextEncoderStream())
+            .getReader();
+          let total = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {break;}
+            total += value.byteLength;
+          }
+          return total;
+        };
+        await runDeno(tinyRows);
+        streamBytesFn = () => runDeno(rows);
       } else if (lib === "csvsync") {
-        const { stringify: csvSyncStringify } = await import("csv/sync");
-        csvSyncStringify(tinyRows, { header: true, delimiter: delim });
-        encodeFn = () => csvSyncStringify(rows, { header: true, delimiter: delim });
+        const { stringify: csvStreamStringify } = await import("csv");
+        const runCsv = (input: Array<Record<string, unknown>>) =>
+          new Promise<number>((resolve, reject) => {
+            let total = 0;
+            csvStreamStringify(input, { header: true, delimiter: delim })
+              .on("data", (chunk: string | Buffer) => {
+                total += streamByteLen(chunk);
+              })
+              .on("end", () => resolve(total))
+              .on("error", reject);
+          });
+        await runCsv(tinyRows);
+        streamBytesFn = () => runCsv(rows);
       } else if (lib === "fastcsv") {
-        const { writeToString: fastCsvWriteToString } = await import("fast-csv");
-        await fastCsvWriteToString(tinyRows, { headers: true, delimiter: delim });
-        encodeFn = () => fastCsvWriteToString(rows, { headers: true, delimiter: delim });
-      } else if (lib === "polars") {
-        const { default: pl } = await import("nodejs-polars");
-        pl.DataFrame(tinyRows).writeCSV({ separator: delim }).toString("utf8");
-        encodeFn = () => pl.DataFrame(rows).writeCSV({ separator: delim }).toString("utf8");
+        const { write: fastCsvWrite } = await import("fast-csv");
+        const runFast = (input: Array<Record<string, unknown>>) =>
+          new Promise<number>((resolve, reject) => {
+            let total = 0;
+            fastCsvWrite(input, { headers: true, delimiter: delim })
+              .on("data", (chunk: string | Buffer) => {
+                total += streamByteLen(chunk);
+              })
+              .on("end", () => resolve(total))
+              .on("error", reject);
+          });
+        await runFast(tinyRows);
+        streamBytesFn = () => runFast(rows);
       } else {
-        throw new Error(`Unknown encode lib: ${lib}`);
+        throw new Error(`Unknown stream.bytes lib: ${lib}`);
       }
 
       await settleMemory();
@@ -561,11 +653,12 @@ const main = defineCommand({
         if (m.heapUsed > peakHeap) {peakHeap = m.heapUsed;}
       }, 5);
       timer.unref?.();
-      let out: string;
+      let bytesOut: number;
       try {
-        out = await encodeFn();
+        bytesOut = await streamBytesFn();
       } finally {
         clearInterval(timer);
+        if (encodeCleanup) {await encodeCleanup();}
       }
       const peakMem = process.memoryUsage();
       if (peakMem.rss > peakRss) {peakRss = peakMem.rss;}
@@ -577,11 +670,95 @@ const main = defineCommand({
       const payload = {
         file,
         lib: outLib,
-        mode: "encode",
+        mode: "stream.bytes",
         header: true,
         cast: null,
         rows: rows.length,
-        bytesOut: out.length,
+        bytesOut,
+        peakHeapDeltaMB: toMB(Math.max(0, peakHeap - baseMem.heapUsed, postGCMem.heapUsed - baseMem.heapUsed)),
+        retainedHeapMB: toMB(Math.max(0, postGCMem.heapUsed - baseMem.heapUsed)),
+        rssDeltaMB: toMB(Math.max(0, peakRss - baseMem.rss)),
+      };
+      writeCache(cacheKey, payload);
+      console.log(JSON.stringify(payload));
+    } else if (isBytes) {
+      const loadEncodeData = async () => {
+        const syncCSV = await loadSyncCSV();
+        const bytes = fs.readFileSync(fullPath);
+        const rows = syncCSV.parse<Record<string, unknown>>(bytes, { delimiter: delim, newline: nl, header: true, cast: true });
+        return { rows, cols: Object.keys(rows[0]!) };
+      };
+      const { rows, cols } = await loadEncodeData();
+      const tinyRows = [rows[0]!, rows[1] ?? rows[0]!];
+
+      let encodeFn: () => Promise<Uint8Array> | Uint8Array;
+      let encodeCleanup: (() => Promise<void>) | undefined;
+
+      if (lib === "supacsv") {
+        const CSV = await loadCSV();
+        await CSV.bytes(tinyRows, { header: true, delimiter: delim, newline: "\n" });
+        encodeFn = () => CSV.bytes(rows, { header: true, delimiter: delim, newline: "\n" });
+        encodeCleanup = CSV.terminatePool;
+      } else if (lib === "papa") {
+        const { default: Papa } = await import("papaparse");
+        utf8Encoder.encode(Papa.unparse(tinyRows, { header: true, delimiter: delim, newline: "\n" }));
+        encodeFn = () => utf8Encoder.encode(Papa.unparse(rows, { header: true, delimiter: delim, newline: "\n" }));
+      } else if (lib === "d3") {
+        const d3 = await import("d3-dsv");
+        utf8Encoder.encode(isTsv ? d3.tsvFormat(tinyRows) : d3.csvFormat(tinyRows));
+        encodeFn = () => utf8Encoder.encode(isTsv ? d3.tsvFormat(rows) : d3.csvFormat(rows));
+      } else if (lib === "stdcsv") {
+        const { stringify: denoStringify } = await import("@std/csv");
+        utf8Encoder.encode(denoStringify(tinyRows, { columns: cols, separator: delim }));
+        encodeFn = () => utf8Encoder.encode(denoStringify(rows, { columns: cols, separator: delim }));
+      } else if (lib === "csvsync") {
+        const { stringify: csvSyncStringify } = await import("csv/sync");
+        utf8Encoder.encode(csvSyncStringify(tinyRows, { header: true, delimiter: delim }));
+        encodeFn = () => utf8Encoder.encode(csvSyncStringify(rows, { header: true, delimiter: delim }));
+      } else if (lib === "fastcsv") {
+        const { writeToBuffer: fastCsvWriteToBuffer } = await import("fast-csv");
+        await fastCsvWriteToBuffer(tinyRows, { headers: true, delimiter: delim });
+        encodeFn = () => fastCsvWriteToBuffer(rows, { headers: true, delimiter: delim });
+      } else if (lib === "polars") {
+        const { default: pl } = await import("nodejs-polars");
+        pl.DataFrame(tinyRows).writeCSV({ separator: delim });
+        encodeFn = () => pl.DataFrame(rows).writeCSV({ separator: delim });
+      } else {
+        throw new Error(`Unknown bytes lib: ${lib}`);
+      }
+
+      await settleMemory();
+      const baseMem = process.memoryUsage();
+      let peakRss = baseMem.rss;
+      let peakHeap = baseMem.heapUsed;
+      const timer = setInterval(() => {
+        const m = process.memoryUsage();
+        if (m.rss > peakRss) {peakRss = m.rss;}
+        if (m.heapUsed > peakHeap) {peakHeap = m.heapUsed;}
+      }, 5);
+      timer.unref?.();
+      let out: Uint8Array;
+      try {
+        out = await encodeFn();
+      } finally {
+        clearInterval(timer);
+        if (encodeCleanup) {await encodeCleanup();}
+      }
+      const peakMem = process.memoryUsage();
+      if (peakMem.rss > peakRss) {peakRss = peakMem.rss;}
+      if (peakMem.heapUsed > peakHeap) {peakHeap = peakMem.heapUsed;}
+      forceGC();
+      const postGCMem = process.memoryUsage();
+      if (postGCMem.rss > peakRss) {peakRss = postGCMem.rss;}
+
+      const payload = {
+        file,
+        lib: outLib,
+        mode: "bytes",
+        header: true,
+        cast: null,
+        rows: rows.length,
+        bytesOut: out.byteLength,
         peakHeapDeltaMB: toMB(Math.max(0, peakHeap - baseMem.heapUsed, postGCMem.heapUsed - baseMem.heapUsed)),
         retainedHeapMB: toMB(Math.max(0, postGCMem.heapUsed - baseMem.heapUsed)),
         rssDeltaMB: toMB(Math.max(0, peakRss - baseMem.rss)),
@@ -592,11 +769,13 @@ const main = defineCommand({
       const bytes = fs.readFileSync(fullPath);
       const text = bytes.toString("utf8");
       let parseFn: () => Promise<unknown> | unknown;
+      let parseCleanup: (() => Promise<void>) | undefined;
 
       if (lib === "supacsv") {
         const CSV = await loadCSV();
-        CSV.parse(tinyWasmBytes, { delimiter: delim, newline: "\n", header: useHeader, cast: isCast });
+        await CSV.parse(tinyWasmBytes, { delimiter: delim, newline: "\n", header: useHeader, cast: isCast });
         parseFn = () => CSV.parse(bytes, { delimiter: delim, newline: nl, header: useHeader, cast: isCast });
+        parseCleanup = CSV.terminatePool;
       } else if (lib === "papa") {
         const { default: Papa } = await import("papaparse");
         Papa.parse(tinyStr, { delimiter: delim, newline: "\n", header: useHeader, dynamicTyping: isCast, skipEmptyLines: true });
@@ -680,6 +859,7 @@ const main = defineCommand({
         result = await parseFn();
       } finally {
         clearInterval(timer);
+        if (parseCleanup) {await parseCleanup();}
       }
       const peakMem = process.memoryUsage();
       if (peakMem.rss > peakRss) {peakRss = peakMem.rss;}

@@ -8,18 +8,38 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { parse as denoParse, stringify as denoStringify } from "@std/csv";
+import { parse as denoParse, stringify as denoStringify, CsvStringifyStream } from "@std/csv";
 import { defineCommand, runMain } from "citty";
+import { stringify as csvStreamStringify } from "csv";
 import csvParser from "csv-parser";
 import { parse as csvSyncParse, stringify as csvSyncStringify } from "csv/sync";
-import { autoType, csvFormat, csvParse, csvParseRows, tsvFormat, tsvParse, tsvParseRows } from "d3-dsv";
-import { parseString as fastCsvParseString, writeToString as fastCsvWriteToString } from "fast-csv";
+import {
+  autoType,
+  csvFormat,
+  csvFormatBody,
+  csvParse,
+  csvParseRows,
+  tsvFormat,
+  tsvFormatBody,
+  tsvParse,
+  tsvParseRows,
+} from "d3-dsv";
+import {
+  parseString as fastCsvParseString,
+  write as fastCsvWrite,
+  writeToBuffer as fastCsvWriteToBuffer,
+} from "fast-csv";
 import { do_not_optimize, measure } from "mitata";
 import neatCsv from "neat-csv";
 import pl from "nodejs-polars";
 import Papa from "papaparse";
-import type { parse as csvParseFn, stringify as csvStringifyFn } from "../../src/index";
-import type { parse as parallelParseFn, terminateWorkers as terminateWorkersFn } from "../../src/parallel/threads";
+import type {
+  bytes as csvBytesFn,
+  parse as csvParseFn,
+  stream as csvStreamFn,
+  terminatePool as terminatePoolFn,
+} from "../../src/index";
+import type { parse as syncParseFn } from "../../src/sync";
 import type { CacheKey, CacheModule } from "./cache";
 
 const {
@@ -34,12 +54,13 @@ const {
 
 interface CSVModule {
   parse: typeof csvParseFn;
-  stringify: typeof csvStringifyFn;
+  bytes: typeof csvBytesFn;
+  stream: typeof csvStreamFn;
+  terminatePool: typeof terminatePoolFn;
 }
 
-interface ParallelModule {
-  parse: typeof parallelParseFn;
-  terminateWorkers: typeof terminateWorkersFn;
+interface SyncCSVModule {
+  parse: typeof syncParseFn;
 }
 
 interface PolarsReadOpts {
@@ -71,7 +92,7 @@ interface ExportRow {
 interface BenchTask {
   dataset: string;
   datasetPath: string;
-  operation: "parse" | "encode" | "columnar";
+  operation: "parse" | "bytes" | "stream.bytes" | "columnar";
   header: boolean;
   cast: boolean | null;
   group: string;
@@ -137,6 +158,91 @@ function csvParserAll(input: Uint8Array, delimiter: string): Promise<Array<unkno
 
 function detectLine(csv: string): "\r\n" | "\n" {
   return csv.includes("\r\n") ? "\r\n" : "\n";
+}
+
+const utf8Encoder = new TextEncoder();
+const STREAM_ENCODE_CHUNK_ROWS = 2000;
+
+function streamByteLen(chunk: string | Uint8Array): number {
+  return typeof chunk === "string" ? Buffer.byteLength(chunk, "utf8") : chunk.byteLength;
+}
+
+function fastCsvStreamBytes(rows: Array<Record<string, unknown>>, delimiter: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    fastCsvWrite(rows, { headers: true, delimiter })
+      .on("data", (chunk: string | Buffer) => {
+        total += streamByteLen(chunk);
+      })
+      .on("end", () => resolve(total))
+      .on("error", reject);
+  });
+}
+
+function csvStreamBytes(rows: Array<Record<string, unknown>>, delimiter: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    csvStreamStringify(rows, { header: true, delimiter })
+      .on("data", (chunk: string | Buffer) => {
+        total += streamByteLen(chunk);
+      })
+      .on("end", () => resolve(total))
+      .on("error", reject);
+  });
+}
+
+async function denoStreamBytes(
+  rows: Array<Record<string, unknown>>,
+  columns: Array<string>,
+  delimiter: string
+): Promise<number> {
+  let idx = 0;
+  const reader = new ReadableStream<Record<string, unknown>>({
+    pull(ctrl) {
+      const end = Math.min(idx + STREAM_ENCODE_CHUNK_ROWS, rows.length);
+      while (idx < end) {
+        ctrl.enqueue(rows[idx++]);
+      }
+      if (idx >= rows.length) {
+        ctrl.close();
+      }
+    },
+  })
+    .pipeThrough(new CsvStringifyStream({ columns, separator: delimiter }) as never)
+    .pipeThrough(new TextEncoderStream())
+    .getReader();
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {break;}
+    total += value.byteLength;
+  }
+  return total;
+}
+
+function papaStreamBytes(rows: Array<Record<string, unknown>>, delimiter: string): number {
+  let total = 0;
+  for (let start = 0; start < rows.length; start += STREAM_ENCODE_CHUNK_ROWS) {
+    const slice = rows.slice(start, start + STREAM_ENCODE_CHUNK_ROWS);
+    const text = Papa.unparse(slice, { header: start === 0, delimiter, newline: "\n" });
+    total += utf8Encoder.encode(start === 0 ? text : `\n${text}`).byteLength;
+  }
+  return total;
+}
+
+function d3StreamBytes(rows: Array<Record<string, unknown>>, isTsv: boolean): number {
+  let total = 0;
+  for (let start = 0; start < rows.length; start += STREAM_ENCODE_CHUNK_ROWS) {
+    const slice = rows.slice(start, start + STREAM_ENCODE_CHUNK_ROWS);
+    const text =
+      start === 0
+        ? isTsv
+          ? tsvFormat(slice)
+          : csvFormat(slice)
+        : `\n${isTsv ? tsvFormatBody(slice) : csvFormatBody(slice)}`;
+    total += utf8Encoder.encode(text).byteLength;
+  }
+  return total;
 }
 
 // Hardened benchmark roster shown in BENCHMARKS.md & SVG charts
@@ -224,8 +330,8 @@ const main = defineCommand({
 
     const distEntry = new URL("../../dist/index.mjs", import.meta.url).href;
     const CSV = (await import(distEntry)) as CSVModule;
-    const parallelEntry = new URL("../../dist/parallel-threads.mjs", import.meta.url).href;
-    const { parse: parallelParse, terminateWorkers } = (await import(parallelEntry)) as ParallelModule;
+    const syncEntry = new URL("../../dist/sync.mjs", import.meta.url).href;
+    const syncCSV = (await import(syncEntry)) as SyncCSVModule;
 
     const datasetCache = new Map<string, LoadedDataset>();
     const loadDataset = (fullPath: string): LoadedDataset => {
@@ -242,7 +348,7 @@ const main = defineCommand({
     const getEncodeData = (fullPath: string, delim: "," | "\t") => {
       const loaded = loadDataset(fullPath);
       if (!loaded.encodeRows || !loaded.encodeCols) {
-        loaded.encodeRows = CSV.parse<Record<string, unknown>>(loaded.text, {
+        loaded.encodeRows = syncCSV.parse<Record<string, unknown>>(loaded.text, {
           delimiter: delim,
           newline: loaded.nl,
           header: true,
@@ -284,14 +390,14 @@ const main = defineCommand({
         byteSize,
       };
 
-      // Auto-routing supacsv: < 8 KB decodes to string engine, >= 8 KB uses WASM SIMD128
+      // Auto-routing async supacsv: inline for small inputs, parallel worker_threads for large inputs
       addTask({
         ...base,
         name: "supacsv",
         buildFn: () => {
           const { bytes, nl } = loadDataset(datasetPath);
-          return () =>
-            do_not_optimize(CSV.parse(bytes, { delimiter: delim, newline: nl, header: opts.header, cast: opts.cast }));
+          return async () =>
+            do_not_optimize(await CSV.parse(bytes, { delimiter: delim, newline: nl, header: opts.header, cast: opts.cast }));
         },
       });
 
@@ -461,21 +567,21 @@ const main = defineCommand({
       }
     };
 
-    const addEncodeGroup = (
+    const addBytesGroup = (
       dataset: string,
       datasetPath: string,
       byteSize: number,
       label: string,
       delim: "," | "\t"
     ) => {
-      const gName = `${label} — encode (objects)`;
+      const gName = `${label} — bytes (objects)`;
       if (!shouldRunGroup(gName)) {return;}
 
       const isTsv = delim === "\t";
       const base = {
         dataset,
         datasetPath,
-        operation: "encode" as const,
+        operation: "bytes" as const,
         header: true,
         cast: null,
         group: gName,
@@ -487,7 +593,7 @@ const main = defineCommand({
         name: "supacsv",
         buildFn: () => {
           const { rows } = getEncodeData(datasetPath, delim);
-          return () => do_not_optimize(CSV.stringify(rows, { header: true, delimiter: delim, newline: "\n" }));
+          return async () => do_not_optimize(await CSV.bytes(rows, { header: true, delimiter: delim, newline: "\n" }));
         },
       });
 
@@ -496,7 +602,8 @@ const main = defineCommand({
         name: "PapaParse",
         buildFn: () => {
           const { rows } = getEncodeData(datasetPath, delim);
-          return () => do_not_optimize(Papa.unparse(rows, { header: true, delimiter: delim, newline: "\n" }));
+          return () =>
+            do_not_optimize(utf8Encoder.encode(Papa.unparse(rows, { header: true, delimiter: delim, newline: "\n" })));
         },
       });
 
@@ -505,7 +612,7 @@ const main = defineCommand({
         name: "d3-dsv",
         buildFn: () => {
           const { rows } = getEncodeData(datasetPath, delim);
-          return () => do_not_optimize(isTsv ? tsvFormat(rows) : csvFormat(rows));
+          return () => do_not_optimize(utf8Encoder.encode(isTsv ? tsvFormat(rows) : csvFormat(rows)));
         },
       });
 
@@ -514,7 +621,7 @@ const main = defineCommand({
         name: "@std/csv",
         buildFn: () => {
           const { rows, cols } = getEncodeData(datasetPath, delim);
-          return () => do_not_optimize(denoStringify(rows, { columns: cols, separator: delim }));
+          return () => do_not_optimize(utf8Encoder.encode(denoStringify(rows, { columns: cols, separator: delim })));
         },
       });
 
@@ -523,7 +630,7 @@ const main = defineCommand({
         name: "csv (sync)",
         buildFn: () => {
           const { rows } = getEncodeData(datasetPath, delim);
-          return () => do_not_optimize(csvSyncStringify(rows, { header: true, delimiter: delim }));
+          return () => do_not_optimize(utf8Encoder.encode(csvSyncStringify(rows, { header: true, delimiter: delim })));
         },
       });
 
@@ -532,7 +639,7 @@ const main = defineCommand({
         name: "fast-csv",
         buildFn: () => {
           const { rows } = getEncodeData(datasetPath, delim);
-          return async () => do_not_optimize(await fastCsvWriteToString(rows, { headers: true, delimiter: delim }));
+          return async () => do_not_optimize(await fastCsvWriteToBuffer(rows, { headers: true, delimiter: delim }));
         },
       });
 
@@ -541,7 +648,89 @@ const main = defineCommand({
         name: "nodejs-polars",
         buildFn: () => {
           const { rows } = getEncodeData(datasetPath, delim);
-          return () => do_not_optimize(pl.DataFrame(rows).writeCSV({ separator: delim }).toString("utf8"));
+          return () => do_not_optimize(pl.DataFrame(rows).writeCSV({ separator: delim }));
+        },
+      });
+    };
+
+    const addStreamBytesGroup = (
+      dataset: string,
+      datasetPath: string,
+      byteSize: number,
+      label: string,
+      delim: "," | "\t"
+    ) => {
+      const gName = `${label} — stream.bytes (objects)`;
+      if (!shouldRunGroup(gName)) {return;}
+
+      const isTsv = delim === "\t";
+      const base = {
+        dataset,
+        datasetPath,
+        operation: "stream.bytes" as const,
+        header: true,
+        cast: null,
+        group: gName,
+        byteSize,
+      };
+
+      addTask({
+        ...base,
+        name: "supacsv",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return async () => {
+            let total = 0;
+            for await (const c of CSV.stream.bytes(rows, { header: true, delimiter: delim, newline: "\n" })) {
+              total += c.byteLength;
+            }
+            return do_not_optimize(total);
+          };
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "PapaParse",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return () => do_not_optimize(papaStreamBytes(rows, delim));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "d3-dsv",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return () => do_not_optimize(d3StreamBytes(rows, isTsv));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "@std/csv",
+        buildFn: () => {
+          const { rows, cols } = getEncodeData(datasetPath, delim);
+          return async () => do_not_optimize(await denoStreamBytes(rows, cols, delim));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "csv",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return async () => do_not_optimize(await csvStreamBytes(rows, delim));
+        },
+      });
+
+      addTask({
+        ...base,
+        name: "fast-csv",
+        buildFn: () => {
+          const { rows } = getEncodeData(datasetPath, delim);
+          return async () => do_not_optimize(await fastCsvStreamBytes(rows, delim));
         },
       });
     };
@@ -568,10 +757,10 @@ const main = defineCommand({
 
       addTask({
         ...base,
-        name: "supacsv/parallel",
+        name: "supacsv",
         buildFn: () => {
           const { bytes } = loadDataset(datasetPath);
-          return async () => do_not_optimize(await parallelParse(bytes, { delimiter: delim, layout: "columns", cast: true }));
+          return async () => do_not_optimize(await CSV.parse(bytes, { delimiter: delim, layout: "columns", cast: true }));
         },
       });
 
@@ -596,7 +785,8 @@ const main = defineCommand({
       addParseGroup(ds.file, fullPath, byteSize, ds.label, ds.delim, { header: true, cast: true });
       addParseGroup(ds.file, fullPath, byteSize, ds.label, ds.delim, { header: false, cast: false });
       addParseGroup(ds.file, fullPath, byteSize, ds.label, ds.delim, { header: false, cast: true });
-      addEncodeGroup(ds.file, fullPath, byteSize, ds.label, ds.delim);
+      addBytesGroup(ds.file, fullPath, byteSize, ds.label, ds.delim);
+      addStreamBytesGroup(ds.file, fullPath, byteSize, ds.label, ds.delim);
       if (ds.columnar) {
         addColumnarGroup(ds.file, fullPath, byteSize, ds.label, ds.delim);
       }
@@ -680,7 +870,7 @@ const main = defineCommand({
       }
     }
 
-    await terminateWorkers();
+    await CSV.terminatePool();
 
     if (jsonOutPath) {
       fs.writeFileSync(jsonOutPath, JSON.stringify({ runtime: runtimeLabel, results: rows }, null, 2));
