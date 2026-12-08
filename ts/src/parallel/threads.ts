@@ -907,7 +907,8 @@ function shouldParallelizeRowParse(headBytes: Uint8Array, headerInfo: HeaderInfo
 
 function unpackPackedRowsSlices(
   slices: ReadonlyArray<PackedRowsSlice>,
-  headers: Array<string> | null
+  headers: Array<string> | null,
+  decodedStrings?: ReadonlyArray<string | null>
 ): Array<Record<string, unknown>> | Array<Array<unknown>> {
   let totalRows = 0;
   for (let s = 0; s < slices.length; s++) {totalRows += slices[s]!.rowCount;}
@@ -927,9 +928,9 @@ function unpackPackedRowsSlices(
       let ni = 0;
       let pos = 0;
       if (sr.strIsAscii) {
-        const str = sr.strLen > 0
+        const str = decodedStrings?.[s] ?? (sr.strLen > 0
           ? Buffer.from(sr.strBuf, 0, sr.strLen).toString("latin1")
-          : "";
+          : "");
         for (let r = 0; r < rc; r++) {
           for (let c = 0; c < headerLen; c++) {
             const tag = meta[mi++]!;
@@ -1002,9 +1003,9 @@ function unpackPackedRowsSlices(
     let ni = 0;
     let pos = 0;
     if (sr.strIsAscii) {
-      const str = sr.strLen > 0
+      const str = decodedStrings?.[s] ?? (sr.strLen > 0
         ? Buffer.from(sr.strBuf, 0, sr.strLen).toString("latin1")
-        : "";
+        : "");
       for (let r = 0; r < rc; r++) {
         const cols = rowCols !== null ? rowCols[r]! : fixedCols;
         const row = new Array<unknown>(cols);
@@ -1113,7 +1114,8 @@ async function tryParseRowsParallel(
   const bodySize = totalSize - headerInfo.dataStart;
   if (bodySize < minParallelBytes) {return null;}
 
-  const targetLanes = Math.min(maxWorkers, Math.max(2, Math.ceil(bodySize / (512 * 1024))));
+  const sliceTargetBytes = IS_BUN ? 512 * 1024 : 1280 * 1024;
+  const targetLanes = Math.min(maxWorkers, Math.max(2, Math.ceil(bodySize / sliceTargetBytes)));
   const slices: Array<[number, number]> = [];
   let prev = headerInfo.dataStart;
 
@@ -1180,9 +1182,11 @@ async function tryParseRowsParallel(
   const workers = getPool(workerSliceCount);
   try {
     const promises = new Array<Promise<ParseRowsSliceResponse>>(workerSliceCount);
+    const decodedStrings = new Array<string | null>(slices.length).fill(null);
     for (let i = 0; i < workerSliceCount; i++) {
       const [sStart, sEnd] = slices[i]!;
       const estRows = Math.max(16, Math.ceil(((sEnd - sStart) / estAvgRow) * 1.15));
+      const idx = i;
       promises[i] = dispatchWorker<ParseRowsSliceResponse>(workers[i]!, {
         id: nextReqId++,
         kind: "parse-rows-slice",
@@ -1194,6 +1198,11 @@ async function tryParseRowsParallel(
         headerLen,
         isHeaderMode,
         estimatedRows: estRows,
+      }).then((res) => {
+        if (res.rowCount > 0 && res.strIsAscii && res.strLen > 0) {
+          decodedStrings[idx] = Buffer.from(res.strBuf, 0, res.strLen).toString("latin1");
+        }
+        return res;
       });
     }
 
@@ -1212,6 +1221,9 @@ async function tryParseRowsParallel(
         isHeaderMode,
         localEst
       );
+      if (localRes.rowCount > 0 && localRes.strIsAscii && localRes.strLen > 0) {
+        decodedStrings[workerSliceCount] = Buffer.from(localRes.strBuf, 0, localRes.strLen).toString("latin1");
+      }
       remoteRes = await Promise.all(promises);
     } catch (error) {
       await Promise.allSettled(promises);
@@ -1219,7 +1231,7 @@ async function tryParseRowsParallel(
     }
     throwIfAborted(options?.signal);
     const allSlices: Array<PackedRowsSlice> = [...remoteRes, localRes];
-    return unpackPackedRowsSlices(allSlices, headerInfo.headers);
+    return unpackPackedRowsSlices(allSlices, headerInfo.headers, decodedStrings);
   } finally {
     if (ownsReusableSab) {
       rowInputSabBusy = false;

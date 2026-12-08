@@ -743,6 +743,100 @@ function parseChunkUnquotedCastASCII(
   st.cellStart = chunkStart + localCellStart;
 }
 
+function parseChunkCanonicalRawBatchStatic(
+  st: WASMParseState,
+  chunkStr: string,
+  chunkStart: number,
+  eventCount: number,
+  cur: Array<number> | Int32Array,
+  batch: Array<unknown>,
+  batchCap: number
+): number {
+  const { bytes, totalLen, tapeU32, rowBuilder, activeRow } = st;
+  const width = st.headerLen;
+  let k = cur[0]!;
+  let cs = cur[1]!;
+  let skipPos = cur[3]!;
+  if (skipPos !== -1) {
+    if (k < eventCount && chunkStart + (tapeU32[k]! >>> 2) === skipPos) {skipPos = -1; k++;}
+    else {return 0;}
+  }
+
+  let rowStartK = k;
+  let rowStartCell = cs;
+  let col = 0;
+  let n = 0;
+
+  while (k < eventCount && n < batchCap) {
+    const ev = tapeU32[k]!;
+    let pos = ev >>> 2;
+    let kind = ev & 3;
+    let val = "";
+    let blank = false;
+
+    if (kind === 3) {
+      if (pos !== cs) {break;}
+      const qIdx = findNextQuoteEvent(tapeU32, k + 1, eventCount, 1);
+      if (qIdx === -1 || qIdx + 1 >= eventCount) {break;}
+      const q = tapeU32[qIdx]! >>> 2;
+      if (chunkStart + q + 1 < totalLen && bytes[chunkStart + q + 1] === 34) {break;}
+      const ev2 = tapeU32[qIdx + 1]!;
+      kind = ev2 & 3;
+      if (kind === 3 || (ev2 >>> 2) !== q + 1) {break;}
+      if (pos + 1 < q) {
+        val = sliceStr(chunkStr, pos + 1, q);
+        if (qIdx > k + 1) {val = val.replaceAll('""', '"');}
+      }
+      k = qIdx + 2;
+      pos = q + 1;
+    } else {
+      k++;
+      blank = kind !== 0 && col === 0 && pos === cs;
+      if (!blank && cs < pos) {
+        val = bytes[chunkStart + cs] === 34
+          ? (cs + 2 >= pos ? "" : sliceStr(chunkStr, cs + 1, pos - 1))
+          : sliceStr(chunkStr, cs, pos);
+      }
+    }
+
+    if (!blank) {
+      if (col < width) {activeRow[col] = val;}
+      col++;
+      if (kind === 0) {cs = pos + 1; continue;}
+    }
+    if (kind === 2 && chunkStart + pos + 1 < totalLen && bytes[chunkStart + pos + 1] === 10) {
+      if (k < eventCount && (tapeU32[k]! >>> 2) === pos + 1) {k++;}
+      else {skipPos = chunkStart + pos + 1;}
+      cs = pos + 2;
+    } else {
+      cs = pos + 1;
+    }
+    if (!blank) {
+      while (col < width) {activeRow[col++] = undefined;}
+      batch[n++] = rowBuilder!(activeRow);
+      col = 0;
+    }
+    rowStartK = k;
+    rowStartCell = cs;
+    if (skipPos !== -1) {break;}
+  }
+
+  cur[0] = rowStartK;
+  cur[1] = rowStartCell;
+  cur[2] = cur[2]! + n;
+  cur[3] = skipPos;
+  return n;
+}
+
+function flushCallbackBatch(
+  cb: (row: unknown, index: number) => void,
+  batch: Array<unknown>,
+  n: number,
+  base: number
+): void {
+  for (let i = 0; i < n; i++) {cb(batch[i], base + i);}
+}
+
 function parseChunkCanonicalRawCallbackStatic(
   st: WASMParseState,
   chunkStr: string,
@@ -751,83 +845,14 @@ function parseChunkCanonicalRawCallbackStatic(
   cur: Array<number> | Int32Array,
   rowLimit: number
 ): void {
-  const { bytes, totalLen, tapeU32, callback, rowBuilder, activeRow } = st;
-  const width = st.headerLen;
-  let k = cur[0]!;
-  let localCellStart = cur[1]!;
-  let rowIndex = cur[2]!;
-  let skipPos = cur[3]!;
-
-  outer: while (k < eventCount && rowIndex < rowLimit) {
-    if (skipPos !== -1 && chunkStart + (tapeU32[k]! >>> 2) === skipPos) {
-      skipPos = -1;
-      k++;
-      continue;
-    }
-    const rowStartK = k;
-    const rowStartCell = localCellStart;
-    const rowStartSkip = skipPos;
-    let col = 0;
-
-    while (k < eventCount) {
-      const ev = tapeU32[k]!;
-      const localPos = ev >>> 2;
-      const absPos = chunkStart + localPos;
-      if (absPos === skipPos) {
-        skipPos = -1;
-        k++;
-        continue;
-      }
-      const kind = ev & 3;
-      if (kind === 3) {
-        k = rowStartK;
-        localCellStart = rowStartCell;
-        skipPos = rowStartSkip;
-        break outer;
-      }
-      k++;
-      if (kind !== 0 && col === 0 && localPos === localCellStart) {
-        skipPos = kind === 2 && absPos + 1 < totalLen && bytes[absPos + 1] === 10 ? absPos + 1 : -1;
-        localCellStart = skipPos !== -1 ? localPos + 2 : localPos + 1;
-        continue outer;
-      }
-      if (col < width) {
-        activeRow[col] =
-          localCellStart >= localPos
-            ? ""
-            : bytes[chunkStart + localCellStart] === 34
-              ? localCellStart + 2 >= localPos
-                ? ""
-                : sliceStr(chunkStr, localCellStart + 1, localPos - 1)
-              : sliceStr(chunkStr, localCellStart, localPos);
-      }
-      col++;
-      if (kind === 0) {
-        localCellStart = localPos + 1;
-        if (col >= width) {
-          k = rowStartK;
-          localCellStart = rowStartCell;
-          skipPos = rowStartSkip;
-          break outer;
-        }
-        continue;
-      }
-      skipPos = kind === 2 && absPos + 1 < totalLen && bytes[absPos + 1] === 10 ? absPos + 1 : -1;
-      localCellStart = skipPos !== -1 ? localPos + 2 : localPos + 1;
-      while (col < width) {activeRow[col++] = undefined;}
-      callback!(rowBuilder!(activeRow), rowIndex++);
-      continue outer;
-    }
-    k = rowStartK;
-    localCellStart = rowStartCell;
-    skipPos = rowStartSkip;
-    break;
+  const cb = st.callback!;
+  const batch = new Array<unknown>(64);
+  while (cur[0]! < eventCount && cur[2]! < rowLimit) {
+    const base = cur[2]!;
+    const n = parseChunkCanonicalRawBatchStatic(st, chunkStr, chunkStart, eventCount, cur, batch, Math.min(64, rowLimit - base));
+    if (!n) {break;}
+    flushCallbackBatch(cb, batch, n, base);
   }
-
-  cur[0] = k;
-  cur[1] = localCellStart;
-  cur[2] = rowIndex;
-  cur[3] = skipPos;
 }
 
 function parseChunkQuotedRawASCII(
@@ -1966,7 +1991,7 @@ function processWASMRange(
   // Smaller decoded strings keep callback-only scans out of large allocation arenas.
   // Snap each 32 KB block boundary back up to 512 bytes onto a physical LF so
   // chunk transitions land cleanly on row boundaries instead of splitting rows.
-  const blockSize = st.callback ? CALLBACK_BLOCK_SIZE : WASM_CHUNK_SIZE;
+  const blockSize = st.callback && end - start > 65_472 ? CALLBACK_BLOCK_SIZE : WASM_CHUNK_SIZE;
   const { memoryU8, headerI32 } = scanner;
 
   // A user callback or cast may enter another parser before the outer chunk finishes.
@@ -2656,20 +2681,31 @@ export function parseRowsSlicePacked(
           p += 4;
           continue;
         }
-        if (b0 !== 34) {
-          strU8[strPos++] = b0;
-          asciiOr |= b0;
+        if (b0 === 34) {
+          if (b1 === 34) {
+            strU8[strPos++] = 34;
+            p += 2;
+            continue;
+          }
           p++;
+          closed = true;
+          break;
+        }
+        strU8[strPos++] = b0;
+        asciiOr |= b0;
+        if (b1 === 34) {
+          p += 1;
           continue;
         }
-        if (b1 === 34) {
-          strU8[strPos++] = 34;
+        strU8[strPos++] = b1;
+        asciiOr |= b1;
+        if (b2 === 34) {
           p += 2;
           continue;
         }
-        p++;
-        closed = true;
-        break;
+        strU8[strPos++] = b2;
+        asciiOr |= b2;
+        p += 3;
       }
       if (!closed) {
         while (p < end) {
