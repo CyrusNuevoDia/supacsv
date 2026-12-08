@@ -328,3 +328,114 @@ def test_dumps_parallel_parity_and_bailouts() -> None:
     assert supacsv.dumps(bail_dicts) == _core.bytes_py(
         bail_dicts, ",", "\r\n", None, None, None
     ).decode("utf-8")
+
+
+def test_late_utf8_escaped_multiline_no_mojibake(tmp_path: Path) -> None:
+    """Escaped UTF-8 cells after an ASCII prefix must not decode as ASCII/Latin-1."""
+    lines: list[str] = ["id,title,body"]
+    # >70 KB pure-ASCII prefix so block 0 starts with ASCII in non_ascii_blocks[0..].
+    for i in range(1000):
+        lines.append(
+            f"{i},ascii_title_{i:04d},plain_ascii_payload_padding_{i:06d}_abcdefghijklmnopqrstuvwxyz"
+        )
+    # Dense CJK + 4-byte emoji + doubled quotes + multiline CRLF (>300 KB total).
+    utf8_title = '日本語のテスト文字列データ 🚀🔥🎉🧬🤖, "quoted"'
+    utf8_body = 'Line1 日本語 "escaped"\r\nLine2 emoji 🚀🔥\r\nLine3 end'
+    for i in range(1000, 3500):
+        t = f"{utf8_title} #{i}".replace('"', '""')
+        b = f"{utf8_body} #{i}".replace('"', '""')
+        lines.append(f'{i},"{t}","{b}"')
+    csv_text = "\r\n".join(lines) + "\r\n"
+    csv_bytes = csv_text.encode("utf-8")
+    csv_path = tmp_path / "late_utf8_multiline.csv"
+    csv_path.write_bytes(csv_bytes)
+
+    expected_title_1000 = f"{utf8_title} #1000"
+    expected_body_1000 = f"{utf8_body} #1000"
+    expected_title_last = f"{utf8_title} #3499"
+    expected_body_last = f"{utf8_body} #3499"
+
+    # header=True (box_field_dict) across loads, load, and stream.loads
+    for parsed in (
+        supacsv.loads(csv_bytes, cast=False),
+        supacsv.loads(csv_text, cast=False),
+        supacsv.load(csv_path, cast=False),
+        list(supacsv.stream.loads(csv_bytes, cast=False)),
+        list(supacsv.stream.loads(csv_text, cast=False)),
+    ):
+        assert len(parsed) == 3500
+        assert parsed[0]["title"] == "ascii_title_0000"
+        assert parsed[1000]["title"] == expected_title_1000
+        assert parsed[1000]["body"] == expected_body_1000
+        assert parsed[-1]["title"] == expected_title_last
+        assert parsed[-1]["body"] == expected_body_last
+
+    # header=False (box_field_owned)
+    for parsed_no_hdr in (
+        supacsv.loads(csv_bytes, header=False, cast=False),
+        supacsv.loads(csv_text, header=False, cast=False),
+        supacsv.load(csv_path, header=False, cast=False),
+    ):
+        assert len(parsed_no_hdr) == 3501
+        assert parsed_no_hdr[1001][1] == expected_title_1000
+        assert parsed_no_hdr[1001][2] == expected_body_1000
+        assert parsed_no_hdr[-1][1] == expected_title_last
+        assert parsed_no_hdr[-1][2] == expected_body_last
+
+    # layout="columns" across load(path), loads(bytes), loads(str)
+    for cols in (
+        supacsv.load(csv_path, layout="columns", cast=False),
+        supacsv.loads(csv_bytes, layout="columns", cast=False),
+        supacsv.loads(csv_text, layout="columns", cast=False),
+    ):
+        assert len(cols["title"]) == 3500
+        assert cols["title"][1000] == expected_title_1000
+        assert cols["body"][1000] == expected_body_1000
+        assert cols["title"][-1] == expected_title_last
+        assert cols["body"][-1] == expected_body_last
+
+
+def test_parallel_dumps_dict_key_and_type_drift() -> None:
+    """Parallel dumps must handle key/type drift + UTF-8 + special floats."""
+    from supacsv import _core
+
+    rows: list[dict[str, Any]] = []
+    for i in range(2_000):
+        if i < 1_000:
+            rows.append(
+                {
+                    "id": i,
+                    "val": i * 0.25,
+                    "text": f'hello "🚀" {i}',
+                    "opt": None if i % 4 == 0 else "ok",
+                }
+            )
+        elif i < 1_500:
+            d: dict[str, Any] = {
+                "text": f'日本語 "{i}"',
+                "id": i,
+                "val": float("nan") if i % 3 == 0 else float("inf"),
+                "extra": 99,
+            }
+            if i % 2 == 0:
+                d["opt"] = f"v{i}"
+            rows.append(d)
+        else:
+            # Dynamically constructed (non-interned) string key matching "text"
+            dyn_text = "".join(["t", "e", "x", "t"])
+            rows.append(
+                {
+                    "id": f"str-{i}",
+                    "val": -0.0,
+                    dyn_text: "dyn",
+                    "opt": True,
+                    "extra2": 1,
+                }
+            )
+
+    s_dumps = supacsv.dumps(rows)
+    s_stream = "".join(supacsv.stream.dumps(rows))
+    assert s_dumps == s_stream
+    assert s_dumps == _core.bytes_py(rows, ",", "\r\n", None, None, None).decode(
+        "utf-8"
+    )

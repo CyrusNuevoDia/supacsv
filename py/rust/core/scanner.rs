@@ -64,6 +64,87 @@ impl<'a> ScanConfig<'a> {
     }
 }
 
+/// Returns `true` iff `data` contains an odd number of `b'"'` bytes.
+/// Uses SIMD XOR reduction so dense-quote inputs run at memory bandwidth
+/// instead of calling `memchr` per quote.
+#[inline]
+pub(crate) fn quote_parity_odd(data: &[u8]) -> bool {
+    let len = data.len();
+    let ptr = data.as_ptr();
+    let full = len / 64;
+    let mut parity: u8 = 0;
+
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    unsafe {
+        use std::arch::aarch64::*;
+        let v_q = vdupq_n_u8(b'"');
+        let mut acc0 = vdupq_n_u8(0);
+        let mut acc1 = vdupq_n_u8(0);
+        let mut acc2 = vdupq_n_u8(0);
+        let mut acc3 = vdupq_n_u8(0);
+        for blk in 0..full {
+            let p = ptr.add(blk * 64);
+            acc0 = veorq_u8(acc0, vceqq_u8(vld1q_u8(p), v_q));
+            acc1 = veorq_u8(acc1, vceqq_u8(vld1q_u8(p.add(16)), v_q));
+            acc2 = veorq_u8(acc2, vceqq_u8(vld1q_u8(p.add(32)), v_q));
+            acc3 = veorq_u8(acc3, vceqq_u8(vld1q_u8(p.add(48)), v_q));
+        }
+        let combined = veorq_u8(veorq_u8(acc0, acc1), veorq_u8(acc2, acc3));
+        let lanes: [u8; 16] = std::mem::transmute(combined);
+        for b in lanes {
+            parity ^= b & 1;
+        }
+    }
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+    unsafe {
+        use std::arch::x86_64::*;
+        let v_q = _mm256_set1_epi8(b'"' as i8);
+        let mut acc0 = _mm256_setzero_si256();
+        let mut acc1 = _mm256_setzero_si256();
+        for blk in 0..full {
+            let p = ptr.add(blk * 64);
+            acc0 = _mm256_xor_si256(acc0, _mm256_cmpeq_epi8(_mm256_loadu_si256(p.cast()), v_q));
+            acc1 = _mm256_xor_si256(
+                acc1,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(p.add(32).cast()), v_q),
+            );
+        }
+        let combined = _mm256_xor_si256(acc0, acc1);
+        let mask = _mm256_movemask_epi8(combined) as u32;
+        parity ^= (mask.count_ones() & 1) as u8;
+    }
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+    unsafe {
+        use std::arch::x86_64::*;
+        let v_q = _mm_set1_epi8(b'"' as i8);
+        let mut acc0 = _mm_setzero_si128();
+        let mut acc1 = _mm_setzero_si128();
+        for blk in 0..full {
+            let p = ptr.add(blk * 64);
+            acc0 = _mm_xor_si128(acc0, _mm_cmpeq_epi8(_mm_loadu_si128(p.cast()), v_q));
+            acc1 = _mm_xor_si128(acc1, _mm_cmpeq_epi8(_mm_loadu_si128(p.add(16).cast()), v_q));
+            acc0 = _mm_xor_si128(acc0, _mm_cmpeq_epi8(_mm_loadu_si128(p.add(32).cast()), v_q));
+            acc1 = _mm_xor_si128(acc1, _mm_cmpeq_epi8(_mm_loadu_si128(p.add(48).cast()), v_q));
+        }
+        let combined = _mm_xor_si128(acc0, acc1);
+        let mask = _mm_movemask_epi8(combined) as u32;
+        parity ^= (mask.count_ones() & 1) as u8;
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_feature = "neon"),
+        target_arch = "x86_64"
+    )))]
+    {
+        let _ = (ptr, full);
+        return (memchr::memchr_iter(b'"', data).count() & 1) != 0;
+    }
+
+    for &b in &data[full * 64..] {
+        parity ^= u8::from(b == b'"');
+    }
+    parity != 0
+}
+
 pub fn embedded_lines(record: &[u8]) -> usize {
     // CRLF is one physical break. A final terminator already counts in end_row,
     // including the last newline of an unterminated quote accepted by csv.reader.
@@ -478,6 +559,7 @@ impl UnquotedMask {
 struct CanonicalFields {
     base: usize,
     ends: u64,
+    cooldown: u8,
 }
 
 impl CanonicalFields {
@@ -490,6 +572,11 @@ impl CanonicalFields {
             if hit >= start {
                 return Some(hit);
             }
+        }
+
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return None;
         }
 
         let block = data[start..].first_chunk::<64>()?;
@@ -505,11 +592,70 @@ impl CanonicalFields {
             ends &= !inside & before_bad;
         }
         if ends == 0 {
+            if quotes != 0 {
+                self.cooldown = 64;
+            }
             return None;
         }
         self.base = start;
         self.ends = ends & (ends - 1);
         Some(start + ends.trailing_zeros() as usize)
+    }
+}
+
+#[derive(Default)]
+struct QuoteMask {
+    base: usize,
+    mask: u64,
+}
+
+impl QuoteMask {
+    #[inline(always)]
+    fn next(&mut self, data: &[u8], pos: usize) -> Option<usize> {
+        #[cfg(any(
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        ))]
+        {
+            while self.mask != 0 {
+                let hit = self.base + self.mask.trailing_zeros() as usize;
+                self.mask &= self.mask - 1;
+                if hit >= pos {
+                    return Some(hit);
+                }
+            }
+            let mut p = pos;
+            let len = data.len();
+            while p + 64 <= len {
+                let block = unsafe { &*(data.as_ptr().add(p) as *const [u8; 64]) };
+                let m = quote_byte_mask(block);
+                if m != 0 {
+                    self.base = p;
+                    self.mask = m & (m - 1);
+                    return Some(p + m.trailing_zeros() as usize);
+                }
+                p += 64;
+            }
+            memchr::memchr(b'"', &data[p..]).map(|rel| p + rel)
+        }
+        #[cfg(not(any(
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
+        )))]
+        {
+            let _ = (&self.base, &self.mask);
+            memchr::memchr(b'"', &data[pos..]).map(|rel| pos + rel)
+        }
     }
 }
 
@@ -653,6 +799,21 @@ fn unquoted_std_mask(block: &[u8; 64], delim: u8) -> u64 {
     target_endian = "little"
 ))]
 #[inline]
+fn quote_byte_mask(block: &[u8; 64]) -> u64 {
+    use std::arch::aarch64::*;
+    unsafe {
+        let v_quote = vdupq_n_u8(b'"');
+        let bytes: [_; 4] = std::array::from_fn(|i| vld1q_u8(block.as_ptr().add(i * 16)));
+        pack_byte_mask(bytes.map(|x| vceqq_u8(x, v_quote)))
+    }
+}
+
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
+#[inline]
 fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
     use std::arch::aarch64::*;
 
@@ -761,6 +922,36 @@ fn unquoted_std_mask(block: &[u8; 64], delim: u8) -> u64 {
 
 #[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
 #[inline]
+fn quote_byte_mask(block: &[u8; 64]) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v_q = _mm256_set1_epi8(b'"' as i8);
+        let a = _mm256_loadu_si256(block.as_ptr().cast());
+        let b = _mm256_loadu_si256(block.as_ptr().add(32).cast());
+        let qa = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, v_q)) as u32 as u64;
+        let qb = _mm256_movemask_epi8(_mm256_cmpeq_epi8(b, v_q)) as u32 as u64;
+        qa | (qb << 32)
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", not(target_feature = "avx2")))]
+#[inline]
+fn quote_byte_mask(block: &[u8; 64]) -> u64 {
+    use std::arch::x86_64::*;
+    unsafe {
+        let v_q = _mm_set1_epi8(b'"' as i8);
+        let mut quotes = 0u64;
+        for i in 0..4 {
+            let v = _mm_loadu_si128(block.as_ptr().add(i * 16).cast());
+            let q = _mm_movemask_epi8(_mm_cmpeq_epi8(v, v_q)) as u32 as u64;
+            quotes |= q << (i * 16);
+        }
+        quotes
+    }
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[inline]
 fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
     use std::arch::x86_64::*;
     unsafe {
@@ -849,6 +1040,22 @@ fn unquoted_std_mask(block: &[u8; 64], delim: u8) -> u64 {
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[inline]
+fn quote_byte_mask(block: &[u8; 64]) -> u64 {
+    use core::arch::wasm32::*;
+    unsafe {
+        let v_q = u8x16_splat(b'"');
+        let mut quotes = 0u64;
+        for i in 0..4 {
+            let v = v128_load(block.as_ptr().add(i * 16).cast());
+            let q = u8x16_bitmask(u8x16_eq(v, v_q)) as u64;
+            quotes |= q << (i * 16);
+        }
+        quotes
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
 fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
     use core::arch::wasm32::*;
     unsafe {
@@ -903,8 +1110,9 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
     let std_single_delim =
         standard_newline && delim_len == 1 && delim0 != b'"' && delim0 != b'\n' && delim0 != b'\r';
     let mut pos = 0usize;
-    let mut scratch: Vec<u8> = Vec::new();
+    let mut scratch: Vec<u8> = Vec::with_capacity(256);
     let mut canonical = CanonicalFields::default();
+    let mut quotes = QuoteMask::default();
 
     while pos < len {
         if standard_newline {
@@ -975,9 +1183,8 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
 
                 let mut seg_start = pos;
                 loop {
-                    match memchr::memchr(b'"', &data[pos..]) {
-                        Some(rel) => {
-                            let q = pos + rel;
+                    match quotes.next(data, pos) {
+                        Some(q) => {
                             if q + 1 < len && data[q + 1] == b'"' {
                                 if keep {
                                     scratch.extend_from_slice(&data[seg_start..q + 1]);
@@ -1006,22 +1213,58 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
                     }
                 }
 
-                // Scan until separator/EOL/EOF (handles any trailing chars after closing quote).
+                // Fast path: well-formed quoted cell immediately followed by delim/EOL/EOF.
                 let tail_start = pos;
-                let cell_end = find_separator(
-                    data,
-                    &mut pos,
-                    delim,
-                    nl,
-                    delim_len,
-                    nl_len,
-                    delim0,
-                    nl0,
-                    standard_newline,
-                    std_single_delim,
-                    &mut hit_eol,
-                    &mut hit_eof,
-                );
+                let cell_end = if std_single_delim {
+                    if pos >= len {
+                        hit_eof = true;
+                        pos
+                    } else {
+                        let b = data[pos];
+                        if b == delim0 {
+                            pos += 1;
+                            tail_start
+                        } else if b == b'\n' {
+                            pos += 1;
+                            hit_eol = true;
+                            tail_start
+                        } else if b == b'\r' {
+                            pos += 1 + usize::from(pos + 1 < len && data[pos + 1] == b'\n');
+                            hit_eol = true;
+                            tail_start
+                        } else {
+                            find_separator(
+                                data,
+                                &mut pos,
+                                delim,
+                                nl,
+                                delim_len,
+                                nl_len,
+                                delim0,
+                                nl0,
+                                standard_newline,
+                                std_single_delim,
+                                &mut hit_eol,
+                                &mut hit_eof,
+                            )
+                        }
+                    }
+                } else {
+                    find_separator(
+                        data,
+                        &mut pos,
+                        delim,
+                        nl,
+                        delim_len,
+                        nl_len,
+                        delim0,
+                        nl0,
+                        standard_newline,
+                        std_single_delim,
+                        &mut hit_eol,
+                        &mut hit_eof,
+                    )
+                };
 
                 if keep {
                     if !has_escaped && tail_start == cell_end {

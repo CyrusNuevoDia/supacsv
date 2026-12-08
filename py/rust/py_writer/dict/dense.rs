@@ -60,6 +60,29 @@ pub(crate) unsafe fn entries<'a>(
     }
 }
 
+/// Borrow all live insertion-ordered key/value pairs from a combined, dense Unicode dict
+/// regardless of its length.
+#[inline]
+pub(crate) unsafe fn entries_all<'a>(row: *mut ffi::PyObject) -> Option<&'a [Entry]> {
+    unsafe {
+        let dict = &*row.cast::<ffi::PyDictObject>();
+        if !dict.ma_values.is_null() {
+            return None;
+        }
+        let used = dict.ma_used as usize;
+        if used == 0 {
+            return Some(&[]);
+        }
+        let keys = dict.ma_keys.cast::<Keys>();
+        if (*keys).kind != 1 || (*keys).nentries != dict.ma_used {
+            return None;
+        }
+        let indices = keys.add(1).cast::<u8>();
+        let entries = indices.add(1usize << (*keys).log2_index_bytes).cast();
+        Some(std::slice::from_raw_parts(entries, used))
+    }
+}
+
 /// Mutably borrow entries of a freshly-created, unshared combined dense Unicode dict.
 #[inline]
 pub(crate) unsafe fn entries_mut<'a>(

@@ -12,6 +12,7 @@ use crate::py_csv_reader::CsvReader;
 use crate::py_util::OwnedPyVec;
 
 unsafe extern "C" {
+    fn _PyDict_NewPresized(minused: ffi::Py_ssize_t) -> *mut ffi::PyObject;
     fn _PyDict_SetItem_KnownHash(
         dict: *mut ffi::PyObject,
         key: *mut ffi::PyObject,
@@ -325,7 +326,7 @@ impl DictReaderMethods {
         let line_attr = pyo3::intern!(py, "line_num");
         let current = owner.getattr(pyo3::intern!(py, "reader"))?;
         let Ok(reader) = current.cast_exact::<CsvReader>() else {
-            return self.read_row.call1(py, (owner, current));
+            return self.next_fallback_row(py, owner, &current, line_attr);
         };
         let active = OnceCell::new();
         let cursor = DictOwner {
@@ -347,6 +348,73 @@ impl DictReaderMethods {
         }
         if row.bind(py).is_exact_instance_of::<PyDict>() {
             return Ok(row);
+        }
+        self.finish_row.call1(py, (owner, row))
+    }
+
+    fn next_fallback_row(
+        &self,
+        py: Python<'_>,
+        owner: &Bound<'_, PyAny>,
+        current: &Bound<'_, PyAny>,
+        line_attr: &Bound<'_, PyString>,
+    ) -> PyResult<Py<PyAny>> {
+        if unsafe { ffi::PyIter_Check(current.as_ptr()) } == 0 {
+            return self.read_row.call1(py, (owner, current));
+        }
+        let next_ptr = unsafe { ffi::PyIter_Next(current.as_ptr()) };
+        if next_ptr.is_null() {
+            if !unsafe { ffi::PyErr_Occurred() }.is_null() {
+                return Err(PyErr::fetch(py));
+            }
+            return Err(pyo3::exceptions::PyStopIteration::new_err(()));
+        }
+        let row = unsafe { Bound::<PyAny>::from_owned_ptr(py, next_ptr) };
+        let active = OnceCell::new();
+        let cursor = DictOwner {
+            instance: owner,
+            methods: self,
+            original: current,
+            active: &active,
+        };
+        let names_opt = ordinary_names(cursor)?;
+        let active_reader = cursor.active_reader()?;
+        owner.setattr(line_attr, active_reader.getattr(line_attr)?)?;
+
+        if let Some(names) = names_opt
+            && let Ok(row_list) = row.cast_exact::<PyList>()
+        {
+            let row_len = row_list.len();
+            if row_len > 0
+                && unsafe { ffi::PySequence_Fast_GET_SIZE(names.as_ptr()) } as usize == row_len
+            {
+                let dict_ptr = unsafe { _PyDict_NewPresized(row_len as ffi::Py_ssize_t) };
+                if dict_ptr.is_null() {
+                    return Err(PyErr::fetch(py));
+                }
+                let dict = unsafe { Bound::<PyAny>::from_owned_ptr(py, dict_ptr) };
+                let built = with_critical_section(&names, || {
+                    with_critical_section(row_list, || -> PyResult<bool> {
+                        let keys = unsafe { key_slice(&names) };
+                        if keys.len() != row_len || row_list.len() != row_len {
+                            return Ok(false);
+                        }
+                        for (i, &key) in keys.iter().enumerate() {
+                            if unsafe { ffi::PyUnicode_CheckExact(key) } == 0 {
+                                return Ok(false);
+                            }
+                            let val = unsafe { ffi::PyList_GET_ITEM(row_list.as_ptr(), i as _) };
+                            if unsafe { ffi::PyDict_SetItem(dict.as_ptr(), key, val) } < 0 {
+                                return Err(PyErr::fetch(py));
+                            }
+                        }
+                        Ok(true)
+                    })
+                })?;
+                if built {
+                    return Ok(dict.unbind());
+                }
+            }
         }
         self.finish_row.call1(py, (owner, row))
     }

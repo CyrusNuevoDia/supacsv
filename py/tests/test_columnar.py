@@ -192,3 +192,42 @@ def test_columnar_multipartition_pool_and_fast_numeric_parity() -> None:
     assert promoted["i"][49_999] == 99999999999999999999
     assert type(promoted["f"]) is tuple
     assert promoted["f"][49_999] == "NaN"
+
+
+def test_parallel_columnar_late_promotions_and_multiline() -> None:
+    """Parallel columnar chunks unify late promotions and quote-aware cuts."""
+    n = 75_000
+    lines = ["i_to_f,i_to_s,f_to_s,b_to_s,body"]
+    for idx in range(n):
+        i_to_f = "12.5" if idx == 40_000 else str(idx)
+        i_to_s = "late_str" if idx == 30_000 else str(idx)
+        f_to_s = "not_a_float" if idx == 30_000 else f"{idx * 0.25:.2f}"
+        b_to_s = "" if idx == 50_000 else ("true" if (idx & 1) == 0 else "false")
+        body = f'"line1 {idx}\r\nline2 ""q"" {idx}"'
+        lines.append(f"{i_to_f},{i_to_s},{f_to_s},{b_to_s},{body}")
+    payload = ("\r\n".join(lines) + "\r\n").encode("utf-8")
+    assert len(payload) > 2 * 1024 * 1024
+
+    cols: Any = supacsv.loads(payload, layout="columns")
+    # i_to_f promotes to packed float array('d')
+    assert isinstance(cols["i_to_f"], array.array) and cols["i_to_f"].typecode == "d"
+    assert cols["i_to_f"][0] == 0.0
+    assert cols["i_to_f"][40_000] == 12.5
+    assert cols["i_to_f"][-1] == float(n - 1)
+    # i_to_s promotes to str tuple
+    assert type(cols["i_to_s"]) is tuple
+    assert cols["i_to_s"][0] == "0"
+    assert cols["i_to_s"][30_000] == "late_str"
+    assert cols["i_to_s"][-1] == str(n - 1)
+    # f_to_s promotes to str tuple and preserves verbatim trailing zeros in later chunks
+    assert type(cols["f_to_s"]) is tuple
+    assert cols["f_to_s"][30_000] == "not_a_float"
+    assert cols["f_to_s"][60_002] == f"{60_002 * 0.25:.2f}"
+    # b_to_s promotes to str tuple
+    assert type(cols["b_to_s"]) is tuple
+    assert cols["b_to_s"][0] == "true"
+    assert cols["b_to_s"][50_000] == ""
+    assert cols["b_to_s"][-1] == ("true" if ((n - 1) & 1) == 0 else "false")
+    # multiline quoted column parsed cleanly across chunk boundaries
+    assert cols["body"][0] == 'line1 0\r\nline2 "q" 0'
+    assert cols["body"][-1] == f'line1 {n - 1}\r\nline2 "q" {n - 1}'

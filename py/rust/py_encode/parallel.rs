@@ -824,6 +824,14 @@ unsafe fn write_quoted_direct<D: CodeUnitDst, const HAS_QUOTES: bool>(
             };
             return write_quoted_u8_to_u8(dst.cast::<u8>(), bytes);
         }
+        let has_q = match s {
+            DirectStr::Ascii(b) | DirectStr::Latin1(b) => count_quotes_u8(b) != 0,
+            DirectStr::Ucs2(u) => count_quotes_u16(u) != 0,
+            DirectStr::Ucs4(u) => count_quotes_u32(u) != 0,
+        };
+        if !has_q {
+            return write_quoted_direct::<D, false>(dst, s);
+        }
         dst.write(D::QUOTE);
         let mut used = 1usize;
         match s {
@@ -864,6 +872,46 @@ unsafe fn write_quoted_direct<D: CodeUnitDst, const HAS_QUOTES: bool>(
         dst.add(used).write(D::QUOTE);
         used + 1
     }
+}
+
+#[inline(always)]
+fn direct_str_eq(a: DirectStr<'_>, b: DirectStr<'_>) -> bool {
+    match (a, b) {
+        (DirectStr::Ascii(x), DirectStr::Ascii(y))
+        | (DirectStr::Latin1(x), DirectStr::Latin1(y)) => x == y,
+        (DirectStr::Ucs2(x), DirectStr::Ucs2(y)) => x == y,
+        (DirectStr::Ucs4(x), DirectStr::Ucs4(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Look up `expected_key` (an exact compact `PyUnicode`) in a dense `DICT_KEYS_UNICODE`
+/// entry slice. Returns `Some(value)` (or `Some(null)` if absent), or `None` if a key
+/// is non-compact and requires CPython fallback.
+#[inline(always)]
+unsafe fn lookup_dense_value(
+    entries: &[dense::Entry],
+    expected_key: Object,
+    col: usize,
+) -> Option<Object> {
+    if let Some(e) = entries.get(col)
+        && e.key == expected_key
+    {
+        return Some(e.value);
+    }
+    for e in entries {
+        if e.key == expected_key {
+            return Some(e.value);
+        }
+    }
+    let exp_str = unsafe { read_unicode_direct(expected_key)? };
+    for e in entries {
+        let k_str = unsafe { read_unicode_direct(e.key)? };
+        if direct_str_eq(k_str, exp_str) {
+            return Some(e.value);
+        }
+    }
+    Some(ptr::null_mut())
 }
 
 // ---------------------------------------------------------------------------
@@ -967,7 +1015,7 @@ impl ParallelTable<'_> {
                 let ok = unsafe {
                     let ty = (*row).ob_type;
                     (ty == &raw mut ffi::PyDict_Type || self.frozendict_type == Some(ty))
-                        .then(|| dense::entries(row, ncols))
+                        .then(|| dense::entries_all(row))
                         .flatten()
                 };
                 let Some(entries) = ok else {
@@ -976,23 +1024,42 @@ impl ParallelTable<'_> {
                 if ncols > 1 {
                     chars += delim_len * (ncols - 1);
                 }
-                for (entry, &expected_key) in entries.iter().zip(names) {
-                    if entry.key != expected_key {
-                        return MeasureResult::default();
+                if entries.len() == ncols && entries.iter().zip(names).all(|(e, &k)| e.key == k) {
+                    for entry in entries {
+                        let Some(n) = (unsafe {
+                            self.measure_cell(
+                                entry.value,
+                                &mut ibuf,
+                                &mut fbuf,
+                                fcache,
+                                &mut max_kind,
+                                &mut has_quotes,
+                            )
+                        }) else {
+                            return MeasureResult::default();
+                        };
+                        chars += n;
                     }
-                    let Some(n) = (unsafe {
-                        self.measure_cell(
-                            entry.value,
-                            &mut ibuf,
-                            &mut fbuf,
-                            fcache,
-                            &mut max_kind,
-                            &mut has_quotes,
-                        )
-                    }) else {
-                        return MeasureResult::default();
-                    };
-                    chars += n;
+                } else {
+                    for (c, &expected_key) in names.iter().enumerate() {
+                        let Some(val) = (unsafe { lookup_dense_value(entries, expected_key, c) })
+                        else {
+                            return MeasureResult::default();
+                        };
+                        let Some(n) = (unsafe {
+                            self.measure_cell(
+                                val,
+                                &mut ibuf,
+                                &mut fbuf,
+                                fcache,
+                                &mut max_kind,
+                                &mut has_quotes,
+                            )
+                        }) else {
+                            return MeasureResult::default();
+                        };
+                        chars += n;
+                    }
                 }
             }
         } else {
@@ -1083,18 +1150,36 @@ impl ParallelTable<'_> {
                     if r > 0 || self.prepend_newline {
                         pos += write_ascii_slice(base.add(pos), self.nl);
                     }
-                    let entries = dense::entries(self.rows[r], ncols).unwrap_unchecked();
-                    for (c, entry) in entries.iter().enumerate() {
-                        if c > 0 {
-                            pos += write_ascii_slice(base.add(pos), self.delim);
+                    let entries = dense::entries_all(self.rows[r]).unwrap_unchecked();
+                    if entries.len() == ncols && entries.iter().zip(names).all(|(e, &k)| e.key == k)
+                    {
+                        for (c, entry) in entries.iter().enumerate() {
+                            if c > 0 {
+                                pos += write_ascii_slice(base.add(pos), self.delim);
+                            }
+                            pos += self.write_cell::<D, HAS_QUOTES>(
+                                base.add(pos),
+                                entry.value,
+                                &mut ibuf,
+                                &mut fbuf,
+                                fcache,
+                            );
                         }
-                        pos += self.write_cell::<D, HAS_QUOTES>(
-                            base.add(pos),
-                            entry.value,
-                            &mut ibuf,
-                            &mut fbuf,
-                            fcache,
-                        );
+                    } else {
+                        for (c, &expected_key) in names.iter().enumerate() {
+                            if c > 0 {
+                                pos += write_ascii_slice(base.add(pos), self.delim);
+                            }
+                            let val =
+                                lookup_dense_value(entries, expected_key, c).unwrap_unchecked();
+                            pos += self.write_cell::<D, HAS_QUOTES>(
+                                base.add(pos),
+                                val,
+                                &mut ibuf,
+                                &mut fbuf,
+                                fcache,
+                            );
+                        }
                     }
                 }
             }
@@ -1266,7 +1351,10 @@ impl ParallelTable<'_> {
 }
 
 fn sample_has_float(table: &ParallelTable<'_>) -> bool {
-    let check_row = |row: Object| -> bool {
+    let mut saw_float = false;
+    let limit = table.rows.len().min(4);
+    for i in 0..limit {
+        let row = table.rows[i];
         unsafe {
             if let Some(names) = table.names {
                 let ty = (*row).ob_type;
@@ -1276,21 +1364,41 @@ fn sample_has_float(table: &ParallelTable<'_>) -> bool {
                 let Some(entries) = dense::entries(row, names.len()) else {
                     return false;
                 };
-                entries
-                    .iter()
-                    .any(|e| !e.value.is_null() && (*e.value).ob_type == &raw mut ffi::PyFloat_Type)
+                for e in entries {
+                    let p = e.value;
+                    if p.is_null() {
+                        continue;
+                    }
+                    let vty = (*p).ob_type;
+                    if vty == &raw mut ffi::PyFloat_Type {
+                        saw_float = true;
+                    } else if vty == &raw mut ffi::PyUnicode_Type
+                        && !matches!(read_unicode_direct(p), Some(DirectStr::Ascii(_)))
+                    {
+                        return false;
+                    }
+                }
             } else {
                 let Some(items) = read_sequence_direct(row) else {
                     return false;
                 };
-                items
-                    .iter()
-                    .any(|&p| !p.is_null() && (*p).ob_type == &raw mut ffi::PyFloat_Type)
+                for &p in items {
+                    if p.is_null() {
+                        continue;
+                    }
+                    let vty = (*p).ob_type;
+                    if vty == &raw mut ffi::PyFloat_Type {
+                        saw_float = true;
+                    } else if vty == &raw mut ffi::PyUnicode_Type
+                        && !matches!(read_unicode_direct(p), Some(DirectStr::Ascii(_)))
+                    {
+                        return false;
+                    }
+                }
             }
         }
-    };
-    let limit = table.rows.len().min(4);
-    (0..limit).any(|i| check_row(table.rows[i]))
+    }
+    saw_float
 }
 
 // ---------------------------------------------------------------------------

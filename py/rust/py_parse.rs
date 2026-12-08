@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::{CString, c_long};
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::ptr;
 
@@ -10,7 +9,6 @@ use pyo3::prelude::*;
 
 use crate::core::cast::{AutoCast, autocast_unquoted};
 use crate::core::detect::{detect_delimiter, detect_newline, is_blank_ws, strip_bom};
-use crate::core::encode::write_f64;
 use crate::core::scanner::{Control, RowSink, parse_whole_bytes};
 use crate::core::skip::skip_rows;
 use crate::py_util::{OwnedPyVec, new_field_str, new_py_str, py_from_owned_ptr};
@@ -1433,6 +1431,7 @@ impl ColStorage {
             }
             ColStorage::Int(v) => {
                 strings.ends.reserve(v.len() + 16);
+                strings.bytes.reserve(v.len().saturating_mul(8));
                 for x in v {
                     let s = ibuf.format(x).as_bytes();
                     strings.push(s);
@@ -1440,18 +1439,10 @@ impl ColStorage {
             }
             ColStorage::Float(v) => {
                 strings.ends.reserve(v.len() + 16);
-                if !v.is_empty() {
-                    Python::attach(|py| {
-                        let mut tmp = Vec::with_capacity(32);
-                        for x in v {
-                            tmp.clear();
-                            if write_f64(py, &mut tmp, x).is_err() {
-                                unsafe { ffi::PyErr_Clear() };
-                                let _ = write!(&mut tmp, "{x}");
-                            }
-                            strings.push(&tmp);
-                        }
-                    });
+                strings.bytes.reserve(v.len().saturating_mul(12));
+                let mut fbuf = [0u8; 32];
+                for x in v {
+                    strings.push(crate::core::float_fmt::format_f64_py(x, &mut fbuf));
                 }
             }
             ColStorage::Bool(v) => {
@@ -1467,38 +1458,21 @@ impl ColStorage {
             }
             ColStorage::Mixed { items, .. } => {
                 strings.ends.reserve(items.len() + 16);
-                let has_float = items.iter().any(|item| matches!(item, ColVal::Float(_)));
-                let push_mixed = |py: Option<Python<'_>>| {
-                    let mut tmp = Vec::with_capacity(32);
-                    for item in items {
-                        match item {
-                            ColVal::None => strings.ends.push(usize::MAX),
-                            ColVal::Int(x) => strings.push(ibuf.format(x).as_bytes()),
-                            ColVal::BigInt(b) => strings.push(&b),
-                            ColVal::Float(x) => {
-                                tmp.clear();
-                                if let Some(py) = py {
-                                    if write_f64(py, &mut tmp, x).is_err() {
-                                        unsafe { ffi::PyErr_Clear() };
-                                        let _ = write!(&mut tmp, "{x}");
-                                    }
-                                } else {
-                                    let _ = write!(&mut tmp, "{x}");
-                                }
-                                strings.push(&tmp);
-                            }
-                            ColVal::Bool(b) => {
-                                let s: &[u8] = if b { b"true" } else { b"false" };
-                                strings.push(s);
-                            }
-                            ColVal::Str(b) => strings.push(&b),
+                let mut fbuf = [0u8; 32];
+                for item in items {
+                    match item {
+                        ColVal::None => strings.ends.push(usize::MAX),
+                        ColVal::Int(x) => strings.push(ibuf.format(x).as_bytes()),
+                        ColVal::BigInt(b) => strings.push(&b),
+                        ColVal::Float(x) => {
+                            strings.push(crate::core::float_fmt::format_f64_py(x, &mut fbuf));
                         }
+                        ColVal::Bool(b) => {
+                            let s: &[u8] = if b { b"true" } else { b"false" };
+                            strings.push(s);
+                        }
+                        ColVal::Str(b) => strings.push(&b),
                     }
-                };
-                if has_float {
-                    Python::attach(|py| push_mixed(Some(py)));
-                } else {
-                    push_mixed(None);
                 }
             }
         }
@@ -1782,6 +1756,9 @@ impl ColStorage {
         frozen: bool,
         array_ctor: &mut Option<Bound<'py, PyAny>>,
     ) -> PyResult<*mut ffi::PyObject> {
+        if !parts.is_empty() {
+            return self.finish_parts(py, parts, source, packed, frozen, array_ctor);
+        }
         match self {
             ColStorage::Unset => {
                 let seq = unsafe {
@@ -2579,6 +2556,62 @@ pub fn parse_str(
     )
 }
 
+#[cfg(all(unix, target_pointer_width = "64"))]
+struct MappedFile {
+    ptr: *mut std::ffi::c_void,
+    len: usize,
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl MappedFile {
+    fn open(file: &std::fs::File, len: usize) -> Option<Self> {
+        use std::os::unix::io::AsRawFd;
+        const PROT_READ: std::ffi::c_int = 1;
+        const MAP_PRIVATE: std::ffi::c_int = 2;
+        const MAP_FAILED: *mut std::ffi::c_void = !0usize as *mut std::ffi::c_void;
+        unsafe extern "C" {
+            fn mmap(
+                addr: *mut std::ffi::c_void,
+                len: usize,
+                prot: std::ffi::c_int,
+                flags: std::ffi::c_int,
+                fd: std::ffi::c_int,
+                offset: i64,
+            ) -> *mut std::ffi::c_void;
+        }
+        let ptr = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == MAP_FAILED || ptr.is_null() {
+            return None;
+        }
+        Some(Self { ptr, len })
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
+    }
+}
+
+#[cfg(all(unix, target_pointer_width = "64"))]
+impl Drop for MappedFile {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn munmap(addr: *mut std::ffi::c_void, len: usize) -> std::ffi::c_int;
+        }
+        unsafe {
+            munmap(self.ptr, self.len);
+        }
+    }
+}
+
 #[pyfunction]
 #[pyo3(signature = (path, delimiter=None, newline=None, header=None, cast=None, columns=None, layout="rows", skip=0, limit=None, frozen=false, packed=None))]
 #[allow(clippy::too_many_arguments)]
@@ -2639,7 +2672,10 @@ pub fn parse_path(
             .detach(|| std::fs::File::open(&path))
             .map_err(PyErr::from)?;
         let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        if file_len >= 2 * 1024 * 1024 {
+        // Stream very large files (> 64 MB) to bound peak RAM; for 2–64 MB files,
+        // reading once and running `row_blocks::parse_parallel` on the persistent
+        // worker pool avoids per-call OS thread spawns and channel overhead.
+        if file_len > 64 * 1024 * 1024 {
             return stream_blocks::parse_file_to_list(
                 py,
                 file,
@@ -2652,6 +2688,31 @@ pub fn parse_path(
                 frozen,
             );
         }
+    }
+
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    if let Ok(file) = py.detach(|| std::fs::File::open(&path))
+        && let Ok(meta) = file.metadata()
+        && meta.is_file()
+        && meta.len() >= 128 * 1024
+        && let Some(mapped) = MappedFile::open(&file, meta.len() as usize)
+    {
+        return parse_raw_slice(
+            py,
+            mapped.as_slice(),
+            true,
+            delimiter,
+            newline,
+            header_mode,
+            cast_auto,
+            compiled_casts,
+            req_cols,
+            layout_columns,
+            skip_n,
+            limit_n,
+            frozen,
+            packed,
+        );
     }
 
     let bytes = py.detach(|| std::fs::read(&path)).map_err(PyErr::from)?;

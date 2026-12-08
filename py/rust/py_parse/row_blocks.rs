@@ -359,6 +359,9 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
         if values.capacity() < est {
             values.reserve(est - values.capacity());
         }
+        if flags.has_quote && escaped.capacity() < source.len() / 2 {
+            escaped.reserve(source.len() / 2 - escaped.capacity());
+        }
         let num_kept = projection.as_ref().map_or(0, |p| p.num_kept);
         let mut block = Self {
             source,
@@ -427,6 +430,82 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
     }
 
     #[inline(always)]
+    fn box_field_dict_nocache<const ASCII: bool>(
+        &self,
+        py: Python<'_>,
+        kind: Kind,
+        word: u64,
+        numbers: &mut BoxedNumbers,
+    ) -> PyResult<(*mut ffi::PyObject, bool)> {
+        match kind {
+            Kind::Source | Kind::StoreStr => {
+                let len = word as u32 as usize;
+                if len == 0 {
+                    return Ok((numbers.empty_str.as_ref().unwrap().as_ptr(), false));
+                }
+                let off = (word >> 32) as usize;
+                let bytes = unsafe { self.source.get_unchecked(off..off + len) };
+                let ptr = if ASCII || is_range_ascii(&self.non_ascii_blocks, off, off + len) {
+                    unsafe { new_compact_ascii_str(py, bytes)? }
+                } else {
+                    unsafe { new_field_str(py, bytes, false)? }
+                };
+                Ok((ptr, true))
+            }
+            Kind::Escaped | Kind::StoreEscapedStr => {
+                let len = word as u32 as usize;
+                if len == 0 {
+                    return Ok((numbers.empty_str.as_ref().unwrap().as_ptr(), false));
+                }
+                let off = (word >> 32) as usize;
+                let bytes = unsafe { self.escaped.get_unchecked(off..off + len) };
+                let ptr = if ASCII {
+                    unsafe { new_compact_ascii_str(py, bytes)? }
+                } else {
+                    unsafe { new_field_str(py, bytes, false)? }
+                };
+                Ok((ptr, true))
+            }
+            Kind::ReuseStr => unreachable!("ReuseStr is only emitted by stream_blocks"),
+            Kind::Null => Ok((unsafe { ffi::Py_None() }, false)),
+            Kind::Int => {
+                let idx = word.wrapping_add(5);
+                if idx < numbers.small_ints.len() as u64 {
+                    Ok((numbers.small_ints[idx as usize].as_ptr(), false))
+                } else {
+                    Ok((unsafe { new_py_i64(py, word as i64)? }, true))
+                }
+            }
+            Kind::Float => Ok((unsafe { new_py_f64(py, f64::from_bits(word))? }, true)),
+            Kind::StoreFloat => {
+                if numbers.floats.is_empty() {
+                    numbers.floats.resize_with(FLOAT_SLOTS, || None);
+                }
+                let value = unsafe { new_py_f64(py, f64::from_bits(word))? };
+                numbers.floats[crate::core::float_slot::<FLOAT_SLOTS>(word)] =
+                    Some(unsafe { py_from_borrowed_ptr(py, value) });
+                Ok((value, true))
+            }
+            Kind::ReuseFloat => Ok((
+                numbers.floats[word as usize]
+                    .as_ref()
+                    .expect("producer populated the slot in a preceding field")
+                    .as_ptr(),
+                false,
+            )),
+            Kind::Bool => Ok((
+                if word != 0 {
+                    unsafe { ffi::Py_True() }
+                } else {
+                    unsafe { ffi::Py_False() }
+                },
+                false,
+            )),
+            Kind::BigInt => Ok((unsafe { new_py_bigint(py, self.bytes(kind, word))? }, true)),
+        }
+    }
+
+    #[inline(always)]
     fn box_field_dict<const ASCII: bool>(
         &self,
         py: Python<'_>,
@@ -489,11 +568,9 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                     return Ok((ptr, true));
                 }
                 if col < 128 && (state.active_cache_mask & (1u128 << col)) != 0 {
-                    let field_ascii =
-                        ASCII || is_range_ascii(&self.non_ascii_blocks, off, off + len);
                     let (ptr, owned, disabled) = unsafe {
                         let cache = state.string_columns.get_unchecked_mut(col);
-                        if field_ascii {
+                        if ASCII {
                             cache.decode_maybe_borrowed::<true>(py, bytes)?
                         } else {
                             cache.decode_maybe_borrowed::<false>(py, bytes)?
@@ -504,7 +581,7 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                     }
                     Ok((ptr, owned))
                 } else {
-                    let ptr = if ASCII || is_range_ascii(&self.non_ascii_blocks, off, off + len) {
+                    let ptr = if ASCII {
                         unsafe { new_compact_ascii_str(py, bytes)? }
                     } else {
                         unsafe { new_field_str(py, bytes, false)? }
@@ -623,11 +700,9 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                     return Ok(ptr);
                 }
                 if col < 128 && (state.active_cache_mask & (1u128 << col)) != 0 {
-                    let field_ascii =
-                        ASCII || is_range_ascii(&self.non_ascii_blocks, off, off + len);
                     let (ptr, disabled) = unsafe {
                         let cache = state.string_columns.get_unchecked_mut(col);
-                        if field_ascii {
+                        if ASCII {
                             cache.decode::<true>(py, bytes)?
                         } else {
                             cache.decode::<false>(py, bytes)?
@@ -637,7 +712,7 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                         state.active_cache_mask &= !(1u128 << col);
                     }
                     Ok(ptr)
-                } else if ASCII || is_range_ascii(&self.non_ascii_blocks, off, off + len) {
+                } else if ASCII {
                     unsafe { new_compact_ascii_str(py, bytes) }
                 } else {
                     unsafe { new_field_str(py, bytes, false) }
@@ -742,26 +817,51 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                         && let Some(entries) = unsafe { dense::entries_mut(scratch_ptr, ncols) }
                     {
                         let entries_ptr = entries.as_mut_ptr();
-                        for col in 0..w {
-                            let (val, owned) = self.box_field_dict::<ASCII>(
-                                py,
-                                col,
-                                kinds[col],
-                                values[col],
-                                state,
-                            )?;
-                            unsafe {
-                                let slot = &mut (*entries_ptr.add(col)).value;
-                                let old = *slot;
-                                if !owned {
-                                    if val == old {
-                                        continue;
+                        if state.active_cache_mask == 0 {
+                            for col in 0..w {
+                                let (val, owned) = self.box_field_dict_nocache::<ASCII>(
+                                    py,
+                                    kinds[col],
+                                    values[col],
+                                    &mut state.numbers,
+                                )?;
+                                unsafe {
+                                    let slot = &mut (*entries_ptr.add(col)).value;
+                                    let old = *slot;
+                                    if !owned {
+                                        if val == old {
+                                            continue;
+                                        }
+                                        ffi::Py_INCREF(val);
                                     }
-                                    ffi::Py_INCREF(val);
+                                    *slot = val;
+                                    if !old.is_null() {
+                                        ffi::Py_DECREF(old);
+                                    }
                                 }
-                                *slot = val;
-                                if !old.is_null() {
-                                    ffi::Py_DECREF(old);
+                            }
+                        } else {
+                            for col in 0..w {
+                                let (val, owned) = self.box_field_dict::<ASCII>(
+                                    py,
+                                    col,
+                                    kinds[col],
+                                    values[col],
+                                    state,
+                                )?;
+                                unsafe {
+                                    let slot = &mut (*entries_ptr.add(col)).value;
+                                    let old = *slot;
+                                    if !owned {
+                                        if val == old {
+                                            continue;
+                                        }
+                                        ffi::Py_INCREF(val);
+                                    }
+                                    *slot = val;
+                                    if !old.is_null() {
+                                        ffi::Py_DECREF(old);
+                                    }
                                 }
                             }
                         }
@@ -1134,12 +1234,154 @@ pub(super) fn parse(
         frozen,
         frozen_dict,
     )?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(consumed) = parse_parallel(py, data, cfg, &mut sink)? {
+        if consumed < data.len() {
+            sink.source_is_ascii = data[consumed..].is_ascii();
+            scan_csv(&data[consumed..], cfg, &mut sink)?;
+        }
+        return sink.take_all();
+    }
     let consumed = process::<false>(data, cfg, BLOCK_SIZE, true, &mut sink, None)?;
     if consumed < data.len() {
         sink.source_is_ascii = data[consumed..].is_ascii();
         scan_csv(&data[consumed..], cfg, &mut sink)?;
     }
     sink.take_all()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_parallel(
+    py: Python<'_>,
+    data: &[u8],
+    cfg: ScanConfig<'_>,
+    sink: &mut PyRowSink<'_, false>,
+) -> PyResult<Option<usize>> {
+    const MIN_PER_WORKER: usize = 512 * 1024;
+    const PREFIX_SAMPLE: usize = 32 * 1024;
+    const WAVE_BYTES: usize = 16 * 1024 * 1024;
+    const SINGLE_WAVE_MAX: usize = 24 * 1024 * 1024;
+
+    let max_workers = data.len() / MIN_PER_WORKER;
+    let workers = crate::core::worker_budget(usize::MAX, max_workers);
+    if workers < 2 {
+        return Ok(None);
+    }
+    let Some(sample_end) = super::columnar_chunks::next_unquoted_line_end(data, PREFIX_SAMPLE)
+    else {
+        return Ok(None);
+    };
+
+    let init_schema = Schema::new(
+        sink.need_header,
+        (!sink.need_header && sink.has_header).then_some(sink.header_keys.items.len()),
+        sink.cast_auto,
+    );
+    let mut prefix_block = Block::<false>::scan_reusing(
+        &data[..sample_end],
+        cfg,
+        init_schema,
+        false,
+        Vec::with_capacity(512),
+        Vec::with_capacity(sample_end / 12),
+        Vec::with_capacity(sample_end / 12),
+        Vec::new(),
+        Vec::new(),
+        None,
+        None,
+    );
+    if prefix_block.open_quote || prefix_block.complete_bytes != sample_end {
+        return Ok(None);
+    }
+    if sink.need_header && prefix_block.schema.header {
+        return Ok(None);
+    }
+
+    let mut state = BlockBoxState::new(py, sink.cast_auto)?;
+    let mut floats = RepeatedFloats::sample(&prefix_block, data.len());
+    floats.mark_repeats(&mut prefix_block);
+    let schema = prefix_block.schema;
+    if sink.has_header {
+        if prefix_block.is_ascii {
+            prefix_block.append::<true, true>(sink, &mut None, &mut state)?;
+        } else {
+            prefix_block.append::<true, false>(sink, &mut None, &mut state)?;
+        }
+    } else if prefix_block.is_ascii {
+        prefix_block.append::<false, true>(sink, &mut None, &mut state)?;
+    } else {
+        prefix_block.append::<false, false>(sink, &mut None, &mut state)?;
+    }
+    drop(prefix_block);
+
+    let mut offset = sample_end;
+    while offset < data.len() {
+        let remaining = &data[offset..];
+        let (wave_len, is_last_wave) = if remaining.len() <= SINGLE_WAVE_MAX {
+            (remaining.len(), true)
+        } else if let Some(cut) =
+            super::columnar_chunks::next_unquoted_line_end(remaining, WAVE_BYTES)
+        {
+            (cut, false)
+        } else {
+            (remaining.len(), true)
+        };
+        let wave = &remaining[..wave_len];
+        let wave_workers =
+            crate::core::worker_budget(usize::MAX, (wave.len() / MIN_PER_WORKER).max(1));
+        let chunks = super::columnar_chunks::quote_aware_chunks(wave, wave_workers);
+        let last_chunk = chunks.len() - 1;
+        let mut blocks: Vec<Option<Block<'_, false>>> = (0..chunks.len()).map(|_| None).collect();
+
+        py.detach(|| {
+            crate::core::pool::run_mut_slice(&mut blocks, |i, slot| {
+                let chunk = chunks[i];
+                let final_block = is_last_wave && i == last_chunk;
+                let block = Block::<false>::scan_reusing(
+                    chunk,
+                    cfg,
+                    schema,
+                    final_block,
+                    Vec::with_capacity((chunk.len() / 64).max(64)),
+                    Vec::with_capacity(chunk.len() / 12),
+                    Vec::with_capacity(chunk.len() / 12),
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    None,
+                );
+                if final_block || !block.open_quote {
+                    *slot = Some(block);
+                }
+            });
+        });
+
+        if !blocks.iter().all(Option::is_some) {
+            // Fall back to sequential scan_csv on the remaining tail.
+            return Ok(Some(offset));
+        }
+
+        let has_floats = !floats.columns.is_empty();
+        for mut block in blocks.into_iter().map(Option::unwrap) {
+            if has_floats {
+                floats.mark_repeats(&mut block);
+            }
+            if sink.has_header {
+                if block.is_ascii {
+                    block.append::<true, true>(sink, &mut None, &mut state)?;
+                } else {
+                    block.append::<true, false>(sink, &mut None, &mut state)?;
+                }
+            } else if block.is_ascii {
+                block.append::<false, true>(sink, &mut None, &mut state)?;
+            } else {
+                block.append::<false, false>(sink, &mut None, &mut state)?;
+            }
+        }
+        offset += wave_len;
+    }
+
+    Ok(Some(offset))
 }
 
 /// The splitter owns this buffer and has already applied BOM, skip and detection.
