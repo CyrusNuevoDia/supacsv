@@ -1,0 +1,60 @@
+name: Deploy Demo to GitHub Pages
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "demo/**"
+      - "ts/src/**"
+      - "ts/package.json"
+      - "ts/benchmarks/*.csv"
+      - "py/benchmarks/*.csv"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install TypeScript dependencies & build supacsv
+        working-directory: ts
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Build static demo site
+        run: |
+          rm -rf demo/dist
+          bun build demo/index.html --outdir=demo/dist --minify --public-path=./
+          cp ts/dist/client-worker.mjs ts/node_modules/papaparse/papaparse.min.js demo/dist/
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: demo/dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -2,6 +2,8 @@
 
 **Fast, zero-dependency, SIMD-accelerated RFC 4180 CSV/TSV libraries for JavaScript/TypeScript and Python.**
 
+**[Live Browser Demo & Benchmarks →](https://cyrusnuevodia.github.io/supacsv/)**
+
 - **JavaScript & TypeScript ([`ts/`](ts/README.md)):** 2.5×–19.5× faster parsing, 1.2×–19.2× faster streaming, and 3.9×–13.3× faster UTF-8 byte encoding (`bytes` / `stream.bytes`), crossing 1.3 GB/s on Bun and holding 60fps in Chrome with inline WebAssembly SIMD128 and Web Workers.
 - **Python ([`py/`](py/README.md)):** Opinionated `json`-inspired API (`load`, `loads`, `dump`, `dumps`, `stream`, columnar `array.array`) plus a byte-for-byte stdlib `csv` drop-in (`from supacsv import csv`) — 3.6×–10.3× faster parsing (crossing 1.6 GB/s), 5.4×–16.1× faster constant-memory streaming (crossing 1.9 GB/s), and 4.6×–109.7× faster encoding (up to 12.5 GB/s) on CPython `3.10–3.15` (`3.14t`/`3.15t`) plus 3.0×–13.5× faster on Pyodide WebAssembly SIMD128.
 

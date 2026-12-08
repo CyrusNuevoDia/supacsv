@@ -2,6 +2,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 
 mod ts
 mod py
+mod demo
 
 default:
   @just --list

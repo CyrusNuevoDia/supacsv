@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>supacsv browser demo and benchmarks</title>
+  <meta name="description" content="Run a live CSV parse in Chrome to see how supacsv preserves smooth frame times, or compare published benchmarks across Node, Bun, Workerd, Python, and Pyodide." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='7' y='7' width='18' height='18' rx='3.5' fill='%232563eb' transform='rotate(45 16 16)'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">supacsv</span>
+        <span class="version-pill">v0.1.0</span>
+      </div>
+      <nav class="top-links" aria-label="Project links">
+        <a href="https://github.com/CyrusNuevoDia/supacsv" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://www.npmjs.com/package/supacsv" target="_blank" rel="noopener noreferrer">npm</a>
+        <a href="https://pypi.org/project/supacsv/" target="_blank" rel="noopener noreferrer">PyPI</a>
+      </nav>
+    </header>
+
+    <div class="env-bar">
+      <div id="env-tabs" class="env-tabs" role="tablist" aria-label="Target runtimes">
+        <span id="env-tab-indicator" class="env-tab-indicator" aria-hidden="true"></span>
+      </div>
+    </div>
+
+    <section class="hero">
+      <h1 id="hero-headline" class="hero-title">supacsv is the fastest CSV parser and encoder for Chrome—2.9× to 16.8× faster than the rest—up to 846&nbsp;MB/s for parsing and 1,168&nbsp;MB/s for encoding.</h1>
+      <button id="btn-install-copy" type="button" class="install-pill" aria-label="Copy install command">
+        <span id="install-prompt" class="install-prompt" aria-hidden="true">$</span>
+        <code id="install-cmd" class="install-cmd">npm install supacsv</code>
+        <span class="copy-icon-stack" aria-hidden="true">
+          <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5H3.75A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5"/></svg>
+          <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 8.5 6.5 11.75 12.75 4.75"/></svg>
+        </span>
+      </button>
+    </section>
+
+    <main id="panel-chrome" class="panel" role="tabpanel">
+      <section class="stage-card" aria-label="Live frame-time animation">
+        <canvas id="stage-canvas" class="stage-canvas"></canvas>
+        <div class="stage-hud" aria-live="polite">
+          <div class="hud-pill">
+            <span id="hud-dot" class="hud-dot is-smooth" aria-hidden="true"></span>
+            <span id="hud-status">Main thread free</span>
+          </div>
+          <div class="hud-metrics">
+            <span id="hud-fps" class="hud-stat">60&nbsp;fps</span>
+            <span class="hud-sep" aria-hidden="true">·</span>
+            <span id="hud-frame" class="hud-stat">16.7&nbsp;ms</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="control-bar" aria-label="Benchmark controls">
+        <div class="control-primary">
+          <button id="btn-go" type="button" class="go-btn">Go</button>
+          <div id="preset-group" class="pill-group" role="group" aria-label="Dataset preset"></div>
+        </div>
+        <div class="control-secondary">
+          <div id="size-group" class="seg-group" role="group" aria-label="Dataset size"></div>
+          <label class="cast-toggle">
+            <input id="toggle-cast" type="checkbox" checked />
+            <span class="toggle-track" aria-hidden="true"></span>
+            <span>Autocast</span>
+          </label>
+        </div>
+      </section>
+      <div class="dataset-meta-row">
+        <p id="dataset-meta" class="dataset-meta"></p>
+        <div id="dataset-actions" class="dataset-actions"></div>
+      </div>
+      <div id="chrome-raw-preview" class="card raw-preview-card" hidden></div>
+
+      <div id="run-summary" class="run-summary" hidden></div>
+
+      <section class="card lanes-card" aria-label="Browser parser comparison">
+        <div id="chrome-lanes" class="lanes"></div>
+      </section>
+
+      <section id="preview-section" class="card preview-card" hidden>
+        <div class="preview-bar">
+          <span id="preview-summary" class="preview-summary"></span>
+          <button id="btn-toggle-preview" type="button" class="preview-toggle-btn" aria-expanded="false">
+            Show parsed rows
+          </button>
+        </div>
+        <div id="preview-body" class="preview-body" hidden></div>
+      </section>
+
+      <input id="file-input" type="file" accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values" hidden />
+    </main>
+
+    <section id="panel-benchmarks" class="panel" role="tabpanel" hidden></section>
+  </div>
+
+  <div id="drop-overlay" class="drop-overlay" hidden>
+    <div class="drop-box">Drop a <code>.csv</code> or <code>.tsv</code> file to run the benchmark.</div>
+  </div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+default:
+  @just --list
+
+build:
+  (cd ../ts && bun run build)
+  rm -rf dist
+  bun build index.html --outdir=dist --minify --public-path=./
+  cp ../ts/dist/client-worker.mjs ../ts/node_modules/papaparse/papaparse.min.js dist/
+
+dev port="4173": build
+  bun -e 'const port = Number(Bun.argv[1]) || 4173; const root = `${process.cwd()}/dist`; const s = Bun.serve({ port, async fetch(req) { let p = decodeURIComponent(new URL(req.url).pathname); if (p === "/" || p === "") p = "/index.html"; const f = Bun.file(`${root}${p}`); return (await f.exists()) ? new Response(f) : new Response("Not found", { status: 404 }); } }); console.log(`Serving demo at http://localhost:${s.port}/`);' -- {{port}}
