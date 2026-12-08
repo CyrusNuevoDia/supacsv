@@ -1,16 +1,17 @@
 # supacsv benchmarks
 
-**`supacsv` is the fastest Python CSV/TSV library — 3.3×–7.3× faster parsing (crossing 1.6 GB/s), 6.3×–14.4× faster constant-memory streaming (crossing 1.0 GB/s), and 3.3×–115.4× faster encoding (up to 13.6 GB/s) with zero dependencies.**
+**`supacsv` is the fastest Python CSV/TSV library — 3.6×–10.3× faster parsing (crossing 1.6 GB/s), 5.4×–16.1× faster constant-memory streaming (crossing 1.9 GB/s), and 4.6×–109.7× faster encoding (up to 12.5 GB/s) on CPython, plus 3.0×–13.5× faster on Pyodide WebAssembly SIMD128 with zero dependencies.**
 
 ## Summary
 
-Geometric-mean speedup ranges of the default top-level `supacsv` API (`supacsv.load`, `supacsv.stream.load`, `supacsv.dumps`) across rows and dicts:
+Geometric-mean speedup ranges of the default top-level `supacsv` API (`supacsv.load`, `supacsv.stream.load`, `supacsv.dumps`, `supacsv.stream.dumps`) across all 6 core datasets (+ 1M-row streaming on CPython):
 
-| Operation | CPython `3.15.2` |
-| --- | ---: |
-| Parsing | **3.3×–7.3×** faster (270–1,631 MB/s) |
-| Streaming | **6.3×–14.4×** faster (706–1,024 MB/s, <7 MB RSS) |
-| Encoding | **3.3×–115.4×** faster (3,227–13,587 MB/s) |
+| Operation | CPython `3.15.2` | Pyodide `WASM` |
+| --- | ---: | ---: |
+| `parse` (`load` / `loads`) | **3.6×–10.3×** faster (127–1,651 MB/s) | **3.4×–8.5×** faster (63–318 MB/s) |
+| `stream.parse` (`stream.load`) | **5.4×–16.1×** faster (126–1,958 MB/s) | **3.0×–7.8×** faster (59–289 MB/s) |
+| `dumps` | **4.6×–109.7×** faster (2,517–12,464 MB/s) | **10.6×–13.3×** faster (191–735 MB/s) |
+| `stream.dumps` | **7.2×–83.2×** faster (1,947–9,048 MB/s) | **10.8×–13.5×** faster (192–734 MB/s) |
 
 ## Charts
 
@@ -18,11 +19,16 @@ Geometric-mean speedup ranges of the default top-level `supacsv` API (`supacsv.l
 
 ![](../../assets/encode-speed-vs-ram-cpython.svg)
 
+![](../../assets/speed-vs-ram-pyodide.svg)
+
+![](../../assets/encode-speed-vs-ram-pyodide.svg)
+
 ## Methodology
 
 - **Throughput & memory:** Throughput is measured sequentially with [`pyperf`](https://pyperf.readthedocs.io/) across isolated worker subprocesses with automatic loop calibration and warmup discarding; Peak RSS Δ (`ru_maxrss`) is measured in separate isolated subprocesses after a 2-row init warmup and before full-file execution so allocator arenas cannot skew memory readings.
-- **Apples-to-apples row materialization:** `supacsv` uses its default top-level API (`supacsv.load`, `supacsv.stream.load`, `supacsv.dumps`, which auto-casts and strips UTF-8 BOMs), returning immutable `tuple` / `frozendict` rows; `stdlib csv` uses `reader` / `DictReader` / `writer` / `DictWriter`; `polars` and `pandas` materialize Python rows/dicts (`.rows()`, `.values.tolist()`, `.to_dicts()`, `.to_dict("records")`) for apples-to-apples comparison.
-- **Environment:** Apple M3 Max (`arm64`) · `CPython 3.15.2` · `supacsv 1.0.0`, Python stdlib `csv`, `polars 2.2.0`, `pyarrow 26.0.1`, and `pandas 3.1.2`.
+- **Apples-to-apples row materialization:** `supacsv` uses its default top-level API (`supacsv.load`, `supacsv.stream.load`, `supacsv.dumps`, `supacsv.stream.dumps`, which auto-casts and strips UTF-8 BOMs), returning immutable `tuple` / `frozendict` rows; `stdlib csv` uses `reader` / `DictReader` / `writer` / `DictWriter`; `polars` and `pandas` materialize Python rows/dicts (`.rows()`, `.values.tolist()`, `.to_dicts()`, `.to_dict("records")`) for apples-to-apples comparison.
+- **Pyodide measurements:** Built with `wasm32-unknown-emscripten` + `-C target-feature=+simd128` and executed in isolated `.pyodide-venv/bin/python` subprocesses (one per mode, dataset, and library) across the same 6 core datasets, comparing `supacsv` against stdlib `csv` and `pandas`.
+- **Environment:** Apple M3 Max (`arm64`) · `CPython 3.15.2` & `Pyodide` (`wasm32-emscripten`, SIMD128) · `supacsv 0.1.0`, Python stdlib `csv`, `polars 2.2.0`, `pyarrow 26.0.1`, and `pandas 3.1.2`.
 
 ## Reproducing the results
 
@@ -47,4 +53,5 @@ These benchmarks compare `supacsv` against Python's stdlib `csv`, `polars`, `pya
 
 Full raw results are published right in this directory:
 
-- [cpython.csv](cpython.csv) — whole-file parsing, 1M-row streaming, and encoding across rows and dicts (median ms, MB/s, Peak RSS Δ)
+- [cpython.csv](cpython.csv) — whole-file parsing, streaming parsing, whole-file encoding (`dumps`), and streaming encoding (`stream.dumps`) across all 6 core datasets + 1M rows (median ms, MB/s, Peak RSS Δ)
+- [pyodide.csv](pyodide.csv) — Pyodide WebAssembly SIMD128 `parse`, `stream.parse`, `dumps`, and `stream.dumps` across all 6 core datasets (median ms, MB/s, Peak RSS Δ)

@@ -1,6 +1,6 @@
 # supacsv
 
-**Fast, zero-dependency, Rust SIMD-accelerated RFC 4180 CSV/TSV parser, encoder, and stdlib `csv` drop-in for Python — 3.3×–7.3× faster parsing (crossing 1.6 GB/s), 6.3×–14.4× faster constant-memory streaming (crossing 1.0 GB/s), and 3.3×–115.4× faster encoding (up to 13.6 GB/s).**
+**Fast, zero-dependency, Rust SIMD-accelerated RFC 4180 CSV/TSV parser, encoder, and stdlib `csv` drop-in for Python — 3.6×–10.3× faster parsing (crossing 1.6 GB/s), 5.4×–16.1× faster constant-memory streaming (crossing 1.9 GB/s), and 4.6×–109.7× faster encoding (up to 12.5 GB/s) on CPython, plus 3.0×–13.5× faster on Pyodide WebAssembly SIMD128.**
 
 Built for CPython `3.10–3.15`, including free-threaded `3.14t` and `3.15t` (`gil_used = false`). Ships an opinionated, `json`-inspired top-level API (`load`, `loads`, `dump`, `dumps`, `stream`) alongside a byte-for-byte stdlib `csv` drop-in (`from supacsv import csv`).
 
@@ -8,13 +8,14 @@ Built for CPython `3.10–3.15`, including free-threaded `3.14t` and `3.15t` (`g
 
 ![](../assets/speed-vs-ram-cpython.svg)
 
-| Operation | CPython `3.15.2` |
-| --- | ---: |
-| Parsing | **3.3×–7.3×** faster (270–1,631 MB/s) |
-| Streaming | **6.3×–14.4×** faster (706–1,024 MB/s, <7 MB RSS) |
-| Encoding | **3.3×–115.4×** faster (3,227–13,587 MB/s) |
+| Operation | CPython `3.15.2` | Pyodide `WASM` |
+| --- | ---: | ---: |
+| `parse` (`load` / `loads`) | **3.6×–10.3×** faster (127–1,651 MB/s) | **3.4×–8.5×** faster (63–318 MB/s) |
+| `stream.parse` (`stream.load`) | **5.4×–16.1×** faster (126–1,958 MB/s) | **3.0×–7.8×** faster (59–289 MB/s) |
+| `dumps` | **4.6×–109.7×** faster (2,517–12,464 MB/s) | **10.6×–13.3×** faster (191–735 MB/s) |
+| `stream.dumps` | **7.2×–83.2×** faster (1,947–9,048 MB/s) | **10.8×–13.5×** faster (192–734 MB/s) |
 
-See [benchmarks/README.md](benchmarks/README.md) for reading and writing charts, `pyperf` methodology, and raw results ([cpython.csv](benchmarks/cpython.csv)).
+See [benchmarks/README.md](benchmarks/README.md) for CPython and Pyodide charts, `pyperf` methodology, and raw results ([cpython.csv](benchmarks/cpython.csv), [pyodide.csv](benchmarks/pyodide.csv)).
 
 ## Installation
 

@@ -1,55 +1,164 @@
 mode,dataset,size_bytes,library,rows_or_bytes,median_ms,mib_per_s,peak_rss_delta_mib
-reader,airports.csv,12769904,supacsv,86437,38.507,316.27,53.94
-reader,airports.csv,12769904,stdlib csv,86437,146.43,83.17,83.34
-reader,airports.csv,12769904,polars,86437,107.32,113.48,116.23
-reader,airports.csv,12769904,pandas,86437,152.916,79.64,145.95
-reader,i18n-catalog-utf8.csv,16664753,supacsv,50001,9.747,1630.6,13.02
-reader,i18n-catalog-utf8.csv,16664753,stdlib csv,50001,113.936,139.49,52.59
-reader,i18n-catalog-utf8.csv,16664753,polars,50001,64.298,247.17,77.44
-reader,i18n-catalog-utf8.csv,16664753,pandas,50001,88.168,180.26,109.28
-dict_reader,crm-multiline-crlf.csv,15648718,supacsv,25000,26.836,556.11,28.33
-dict_reader,crm-multiline-crlf.csv,15648718,stdlib csv,25000,140.876,105.94,42.03
-dict_reader,crm-multiline-crlf.csv,15648718,polars,25000,52.051,286.71,70.09
-dict_reader,crm-multiline-crlf.csv,15648718,pandas,25000,231.544,64.45,73.72
-dict_reader,telemetry-wide-120cols.csv,18665895,supacsv,20000,65.828,270.42,144.3
-dict_reader,telemetry-wide-120cols.csv,18665895,stdlib csv,20000,282.859,62.93,186.91
-dict_reader,telemetry-wide-120cols.csv,18665895,polars,20000,229.919,77.42,213.95
-dict_reader,telemetry-wide-120cols.csv,18665895,pandas,20000,590.744,30.13,234.58
-stream_reader,customers-1000000.csv,173174809,supacsv,1000001,161.296,1023.91,5.91
-stream_reader,customers-1000000.csv,173174809,stdlib csv,1000001,1529.636,107.97,0.02
-stream_reader,customers-1000000.csv,173174809,polars,1000001,943.525,175.04,404.06
-stream_reader,customers-1000000.csv,173174809,pandas,1000001,1038.115,159.09,263.94
-stream_dict,customers-1000000.csv,173174809,supacsv,1000000,234.005,705.76,6.06
-stream_dict,customers-1000000.csv,173174809,stdlib csv,1000000,2251.68,73.35,0.02
-stream_dict,customers-1000000.csv,173174809,polars,1000000,1570.59,105.15,425.62
-stream_dict,customers-1000000.csv,173174809,pandas,1000000,7494.201,22.04,280.66
-write_rows,airports.csv,12769904,supacsv,14428404,2.236,5446.56,27.95
-write_rows,airports.csv,12769904,stdlib csv,11162768,171.166,71.15,45.92
-write_rows,airports.csv,12769904,polars,11076501,8.927,1364.14,26.66
-write_rows,airports.csv,12769904,pyarrow,13701532,29.994,406.02,29.89
-write_rows,airports.csv,12769904,pandas,11139034,278.159,43.78,50.11
-write_rows,i18n-catalog-utf8.csv,16664753,supacsv,10276432,1.415,11230.81,39.61
-write_rows,i18n-catalog-utf8.csv,16664753,stdlib csv,9476414,113.37,140.18,74.05
-write_rows,i18n-catalog-utf8.csv,16664753,polars,9426413,15.283,1039.92,57.73
-write_rows,i18n-catalog-utf8.csv,16664753,pyarrow,17364773,13.077,1215.34,50.38
-write_rows,i18n-catalog-utf8.csv,16664753,pandas,9426413,137.744,115.38,67.94
-write_dicts,crm-multiline-crlf.csv,15648718,supacsv,16048741,1.098,13586.88,15.7
-write_dicts,crm-multiline-crlf.csv,15648718,stdlib csv,15548715,209.148,71.36,31.73
-write_dicts,crm-multiline-crlf.csv,15648718,polars,15523714,5.395,2766.32,22.2
-write_dicts,crm-multiline-crlf.csv,15648718,pyarrow,16073742,30.545,488.59,31.42
-write_dicts,crm-multiline-crlf.csv,15648718,pandas,15523714,162.779,91.68,41.56
-write_rows,iot-numeric-dense.csv,19367847,supacsv,19602572,5.723,3227.23,38.08
-write_rows,iot-numeric-dense.csv,19367847,stdlib csv,19602542,627.424,29.44,40.48
-write_rows,iot-numeric-dense.csv,19367847,polars,19203512,14.529,1271.26,26.42
-write_rows,iot-numeric-dense.csv,19367847,pyarrow,19113436,155.938,118.45,47.61
-write_rows,iot-numeric-dense.csv,19367847,pandas,19402541,773.224,23.89,32.84
-write_rows,customers-1000000.csv,173174809,supacsv,196513171,22.397,7373.96,187.83
-write_rows,customers-1000000.csv,173174809,stdlib csv,173174809,2559.462,64.53,330.39
-write_rows,customers-1000000.csv,173174809,polars,172174808,36.96,4468.42,300.3
-write_rows,customers-1000000.csv,173174809,pyarrow,191513172,202.025,817.49,439.03
-write_rows,customers-1000000.csv,173174809,pandas,172174808,2415.202,68.38,173.08
-write_dicts,customers-1000000.csv,173174809,supacsv,196513171,26.803,6161.82,187.81
-write_dicts,customers-1000000.csv,173174809,stdlib csv,173174809,3147.187,52.48,330.42
-write_dicts,customers-1000000.csv,173174809,polars,172174808,37.18,4441.92,262.05
-write_dicts,customers-1000000.csv,173174809,pyarrow,191513172,208.735,791.21,447.34
-write_dicts,customers-1000000.csv,173174809,pandas,172174808,2417.374,68.32,171.41
+dict_reader,titanic.csv,60302,supacsv,891,0.452,127.14,0.62
+dict_reader,titanic.csv,60302,stdlib csv,891,1.266,45.42,0.64
+dict_reader,titanic.csv,60302,polars,891,1.383,41.57,3.98
+dict_reader,titanic.csv,60302,pandas,891,3.813,15.08,1.11
+dict_reader,airports.csv,12769904,supacsv,86436,45.886,265.4,79.94
+dict_reader,airports.csv,12769904,stdlib csv,86436,219.106,55.58,101.16
+dict_reader,airports.csv,12769904,polars,86436,173.286,70.28,144.12
+dict_reader,airports.csv,12769904,pandas,86436,755.521,16.12,142.25
+dict_reader,i18n-catalog-utf8.csv,16664753,supacsv,50000,11.082,1434.16,23.17
+dict_reader,i18n-catalog-utf8.csv,16664753,stdlib csv,50000,140.126,113.42,56.23
+dict_reader,i18n-catalog-utf8.csv,16664753,polars,50000,90.122,176.35,88.86
+dict_reader,i18n-catalog-utf8.csv,16664753,pandas,50000,328.613,48.36,83.58
+dict_reader,crm-multiline-crlf.csv,15648718,supacsv,25000,26.617,560.69,28.41
+dict_reader,crm-multiline-crlf.csv,15648718,stdlib csv,25000,139.585,106.92,41.66
+dict_reader,crm-multiline-crlf.csv,15648718,polars,25000,52.066,286.63,70.17
+dict_reader,crm-multiline-crlf.csv,15648718,pandas,25000,234.495,63.64,73.69
+dict_reader,telemetry-wide-120cols.csv,18665895,supacsv,20000,66.487,267.74,148.56
+dict_reader,telemetry-wide-120cols.csv,18665895,stdlib csv,20000,281.372,63.27,186.89
+dict_reader,telemetry-wide-120cols.csv,18665895,polars,20000,232.188,76.67,214.0
+dict_reader,telemetry-wide-120cols.csv,18665895,pandas,20000,592.56,30.04,234.53
+dict_reader,iot-numeric-dense.csv,19367847,supacsv,200000,89.51,206.35,161.12
+dict_reader,iot-numeric-dense.csv,19367847,stdlib csv,200000,427.324,43.22,230.11
+dict_reader,iot-numeric-dense.csv,19367847,polars,200000,310.327,59.52,228.5
+dict_reader,iot-numeric-dense.csv,19367847,pandas,200000,329.826,56.0,232.61
+reader,airports.csv,12769904,supacsv,86437,37.936,321.02,53.94
+reader,airports.csv,12769904,stdlib csv,86437,143.808,84.68,83.28
+reader,airports.csv,12769904,polars,86437,107.175,113.63,116.56
+reader,airports.csv,12769904,pandas,86437,152.617,79.8,145.2
+reader,i18n-catalog-utf8.csv,16664753,supacsv,50001,9.624,1651.34,13.0
+reader,i18n-catalog-utf8.csv,16664753,stdlib csv,50001,112.186,141.66,52.59
+reader,i18n-catalog-utf8.csv,16664753,polars,50001,63.203,251.46,77.7
+reader,i18n-catalog-utf8.csv,16664753,pandas,50001,85.29,186.34,109.12
+reader,iot-numeric-dense.csv,19367847,supacsv,200001,72.24,255.69,101.89
+reader,iot-numeric-dense.csv,19367847,stdlib csv,200001,256.855,71.91,176.42
+reader,iot-numeric-dense.csv,19367847,polars,200001,209.706,88.08,229.83
+reader,iot-numeric-dense.csv,19367847,pandas,200001,190.635,96.89,213.64
+stream_dict,titanic.csv,60302,supacsv,891,0.457,125.81,0.52
+stream_dict,titanic.csv,60302,stdlib csv,891,1.274,45.14,0.0
+stream_dict,titanic.csv,60302,polars,891,1.367,42.07,4.69
+stream_dict,titanic.csv,60302,pandas,891,3.788,15.18,1.08
+stream_dict,airports.csv,12769904,supacsv,86436,30.255,402.52,7.09
+stream_dict,airports.csv,12769904,stdlib csv,86436,192.851,63.15,0.0
+stream_dict,airports.csv,12769904,polars,86436,164.489,74.04,99.08
+stream_dict,airports.csv,12769904,pandas,86436,734.396,16.58,75.28
+stream_dict,i18n-catalog-utf8.csv,16664753,supacsv,50000,8.116,1958.31,5.84
+stream_dict,i18n-catalog-utf8.csv,16664753,stdlib csv,50000,128.48,123.7,0.03
+stream_dict,i18n-catalog-utf8.csv,16664753,polars,50000,89.324,177.92,89.59
+stream_dict,i18n-catalog-utf8.csv,16664753,pandas,50000,333.582,47.64,93.38
+stream_dict,crm-multiline-crlf.csv,15648718,supacsv,25000,20.443,730.02,3.0
+stream_dict,crm-multiline-crlf.csv,15648718,stdlib csv,25000,130.488,114.37,0.0
+stream_dict,crm-multiline-crlf.csv,15648718,polars,25000,51.528,289.62,70.84
+stream_dict,crm-multiline-crlf.csv,15648718,pandas,25000,232.159,64.28,74.0
+stream_dict,telemetry-wide-120cols.csv,18665895,supacsv,20000,27.12,656.39,22.72
+stream_dict,telemetry-wide-120cols.csv,18665895,stdlib csv,20000,236.739,75.19,0.02
+stream_dict,telemetry-wide-120cols.csv,18665895,polars,20000,229.567,77.54,215.22
+stream_dict,telemetry-wide-120cols.csv,18665895,pandas,20000,600.644,29.64,207.36
+stream_dict,iot-numeric-dense.csv,19367847,supacsv,200000,44.226,417.64,24.64
+stream_dict,iot-numeric-dense.csv,19367847,stdlib csv,200000,353.528,52.25,0.0
+stream_dict,iot-numeric-dense.csv,19367847,polars,200000,280.648,65.81,80.72
+stream_dict,iot-numeric-dense.csv,19367847,pandas,200000,364.161,50.72,75.75
+stream_dict,customers-1000000.csv,173174809,supacsv,1000000,257.086,642.4,5.95
+stream_dict,customers-1000000.csv,173174809,stdlib csv,1000000,2196.453,75.19,0.02
+stream_dict,customers-1000000.csv,173174809,polars,1000000,1552.841,106.36,423.45
+stream_dict,customers-1000000.csv,173174809,pandas,1000000,7152.776,23.09,261.25
+stream_reader,customers-1000000.csv,173174809,supacsv,1000001,176.326,936.63,6.0
+stream_reader,customers-1000000.csv,173174809,stdlib csv,1000001,1511.443,109.27,0.02
+stream_reader,customers-1000000.csv,173174809,polars,1000001,927.849,177.99,406.23
+stream_reader,customers-1000000.csv,173174809,pandas,1000001,995.838,165.84,251.38
+write_dicts,titanic.csv,60302,supacsv,80818,0.023,2516.5,0.2
+write_dicts,titanic.csv,60302,stdlib csv,61194,1.664,34.56,0.0
+write_dicts,titanic.csv,60302,polars,62002,0.261,220.34,2.56
+write_dicts,titanic.csv,60302,pyarrow,67454,0.195,294.9,2.3
+write_dicts,titanic.csv,60302,pandas,62002,1.685,34.13,1.25
+write_dicts,airports.csv,12769904,supacsv,14428404,2.744,4437.57,28.0
+write_dicts,airports.csv,12769904,stdlib csv,11162768,265.667,45.84,45.92
+write_dicts,airports.csv,12769904,polars,11076501,8.668,1404.99,26.58
+write_dicts,airports.csv,12769904,pyarrow,13701532,29.695,410.11,31.45
+write_dicts,airports.csv,12769904,pandas,11139034,271.889,44.79,50.77
+write_dicts,i18n-catalog-utf8.csv,16664753,supacsv,10276432,1.51,10522.98,39.64
+write_dicts,i18n-catalog-utf8.csv,16664753,stdlib csv,9476414,150.431,105.65,74.05
+write_dicts,i18n-catalog-utf8.csv,16664753,polars,9426413,14.952,1062.92,57.64
+write_dicts,i18n-catalog-utf8.csv,16664753,pyarrow,17364773,12.846,1237.19,49.73
+write_dicts,i18n-catalog-utf8.csv,16664753,pandas,9426413,134.115,118.5,66.95
+write_dicts,crm-multiline-crlf.csv,15648718,supacsv,16048741,1.197,12464.44,15.77
+write_dicts,crm-multiline-crlf.csv,15648718,stdlib csv,15548715,212.483,70.24,31.78
+write_dicts,crm-multiline-crlf.csv,15648718,polars,15523714,5.07,2943.68,22.95
+write_dicts,crm-multiline-crlf.csv,15648718,pyarrow,16073742,29.554,504.97,27.41
+write_dicts,crm-multiline-crlf.csv,15648718,pandas,15523714,160.367,93.06,41.03
+write_dicts,telemetry-wide-120cols.csv,18665895,supacsv,23486134,4.056,4389.25,22.83
+write_dicts,telemetry-wide-120cols.csv,18665895,stdlib csv,18685896,377.248,47.19,37.66
+write_dicts,telemetry-wide-120cols.csv,18665895,polars,18558522,11.022,1615.07,28.3
+write_dicts,telemetry-wide-120cols.csv,18665895,pyarrow,20716892,330.299,53.89,55.14
+write_dicts,telemetry-wide-120cols.csv,18665895,pandas,18738036,579.615,30.71,29.84
+write_dicts,iot-numeric-dense.csv,19367847,supacsv,19602572,5.971,3093.48,38.25
+write_dicts,iot-numeric-dense.csv,19367847,stdlib csv,19602542,896.424,20.6,40.06
+write_dicts,iot-numeric-dense.csv,19367847,polars,19203512,14.244,1296.72,26.23
+write_dicts,iot-numeric-dense.csv,19367847,pyarrow,19113436,155.113,119.08,47.58
+write_dicts,iot-numeric-dense.csv,19367847,pandas,19402541,770.21,23.98,32.58
+write_dicts,customers-1000000.csv,173174809,supacsv,196513171,26.751,6173.66,187.86
+write_dicts,customers-1000000.csv,173174809,stdlib csv,173174809,3172.199,52.06,330.39
+write_dicts,customers-1000000.csv,173174809,polars,172174808,37.114,4449.92,287.19
+write_dicts,customers-1000000.csv,173174809,pyarrow,191513172,207.823,794.68,439.08
+write_dicts,customers-1000000.csv,173174809,pandas,172174808,2373.924,69.57,171.52
+write_rows,airports.csv,12769904,supacsv,14428404,2.311,5269.52,27.98
+write_rows,airports.csv,12769904,stdlib csv,11162768,170.993,71.22,44.52
+write_rows,airports.csv,12769904,polars,11076501,8.736,1393.99,26.91
+write_rows,airports.csv,12769904,pyarrow,13701532,29.622,411.13,25.62
+write_rows,airports.csv,12769904,pandas,11139034,271.274,44.89,50.03
+write_rows,i18n-catalog-utf8.csv,16664753,supacsv,10276432,1.433,11088.52,39.66
+write_rows,i18n-catalog-utf8.csv,16664753,stdlib csv,9476414,111.224,142.89,74.05
+write_rows,i18n-catalog-utf8.csv,16664753,polars,9426413,14.983,1060.74,58.64
+write_rows,i18n-catalog-utf8.csv,16664753,pyarrow,17364773,12.668,1254.59,49.92
+write_rows,i18n-catalog-utf8.csv,16664753,pandas,9426413,134.221,118.41,67.09
+write_rows,iot-numeric-dense.csv,19367847,supacsv,19602572,5.552,3327.11,38.28
+write_rows,iot-numeric-dense.csv,19367847,stdlib csv,19602542,624.049,29.6,40.06
+write_rows,iot-numeric-dense.csv,19367847,polars,19203512,14.373,1285.07,26.47
+write_rows,iot-numeric-dense.csv,19367847,pyarrow,19113436,156.335,118.15,51.86
+write_rows,iot-numeric-dense.csv,19367847,pandas,19402541,761.015,24.27,32.59
+write_rows,customers-1000000.csv,173174809,supacsv,196513171,24.494,6742.58,187.86
+write_rows,customers-1000000.csv,173174809,stdlib csv,173174809,2603.077,63.45,330.39
+write_rows,customers-1000000.csv,173174809,polars,172174808,37.938,4353.22,279.09
+write_rows,customers-1000000.csv,173174809,pyarrow,191513172,210.617,784.14,438.94
+write_rows,customers-1000000.csv,173174809,pandas,172174808,2393.198,69.01,171.47
+stream_write_dicts,titanic.csv,60302,supacsv,80818,0.024,2397.29,0.27
+stream_write_dicts,titanic.csv,60302,stdlib csv,61194,1.657,34.7,0.17
+stream_write_dicts,titanic.csv,60302,polars,62002,0.266,216.46,2.64
+stream_write_dicts,titanic.csv,60302,pyarrow,67454,0.2,287.15,2.3
+stream_write_dicts,titanic.csv,60302,pandas,62002,1.741,33.04,1.22
+stream_write_dicts,airports.csv,12769904,supacsv,14428404,4.152,2933.07,15.39
+stream_write_dicts,airports.csv,12769904,stdlib csv,11162768,265.763,45.82,14.2
+stream_write_dicts,airports.csv,12769904,polars,11076501,24.038,506.63,1.25
+stream_write_dicts,airports.csv,12769904,pyarrow,13701532,30.113,404.43,3.28
+stream_write_dicts,airports.csv,12769904,pandas,11139034,278.129,43.79,16.88
+stream_write_dicts,i18n-catalog-utf8.csv,16664753,supacsv,10276432,2.227,7135.67,26.94
+stream_write_dicts,i18n-catalog-utf8.csv,16664753,stdlib csv,9476414,151.624,104.82,55.47
+stream_write_dicts,i18n-catalog-utf8.csv,16664753,polars,9426413,20.51,774.88,27.14
+stream_write_dicts,i18n-catalog-utf8.csv,16664753,pyarrow,17364773,12.895,1232.5,12.56
+stream_write_dicts,i18n-catalog-utf8.csv,16664753,pandas,9426413,138.034,115.14,27.5
+stream_write_dicts,crm-multiline-crlf.csv,15648718,supacsv,16048741,1.649,9047.96,15.88
+stream_write_dicts,crm-multiline-crlf.csv,15648718,stdlib csv,15548715,217.879,68.5,26.44
+stream_write_dicts,crm-multiline-crlf.csv,15648718,polars,15523714,8.717,1712.12,13.08
+stream_write_dicts,crm-multiline-crlf.csv,15648718,pyarrow,16073742,30.678,486.47,8.88
+stream_write_dicts,crm-multiline-crlf.csv,15648718,pandas,15523714,163.374,91.35,40.19
+stream_write_dicts,telemetry-wide-120cols.csv,18665895,supacsv,23486134,4.294,4146.06,22.94
+stream_write_dicts,telemetry-wide-120cols.csv,18665895,stdlib csv,18685896,372.754,47.76,27.3
+stream_write_dicts,telemetry-wide-120cols.csv,18665895,polars,18558522,24.244,734.26,22.64
+stream_write_dicts,telemetry-wide-120cols.csv,18665895,pyarrow,20716892,340.104,52.34,24.25
+stream_write_dicts,telemetry-wide-120cols.csv,18665895,pandas,18738036,585.822,30.39,19.91
+stream_write_dicts,iot-numeric-dense.csv,19367847,supacsv,19602572,9.486,1947.2,5.02
+stream_write_dicts,iot-numeric-dense.csv,19367847,stdlib csv,19602542,898.7,20.55,2.61
+stream_write_dicts,iot-numeric-dense.csv,19367847,polars,19203512,77.699,237.72,0.0
+stream_write_dicts,iot-numeric-dense.csv,19367847,pyarrow,19113436,156.837,117.77,3.05
+stream_write_dicts,iot-numeric-dense.csv,19367847,pandas,19402541,773.199,23.89,0.0
+stream_write_dicts,customers-1000000.csv,173174809,supacsv,196513171,45.093,3662.5,5.16
+stream_write_dicts,customers-1000000.csv,173174809,stdlib csv,173174809,3192.272,51.74,1.41
+stream_write_dicts,customers-1000000.csv,173174809,polars,172174808,258.296,639.39,0.0
+stream_write_dicts,customers-1000000.csv,173174809,pyarrow,191513172,207.89,794.42,3.05
+stream_write_dicts,customers-1000000.csv,173174809,pandas,172174808,2396.576,68.91,0.0
+stream_write_rows,customers-1000000.csv,173174809,supacsv,196513171,40.56,4071.75,5.17
+stream_write_rows,customers-1000000.csv,173174809,stdlib csv,173174809,2596.248,63.61,5.73
+stream_write_rows,customers-1000000.csv,173174809,polars,172174808,257.498,641.37,0.0
+stream_write_rows,customers-1000000.csv,173174809,pyarrow,191513172,208.591,791.75,3.0
+stream_write_rows,customers-1000000.csv,173174809,pandas,172174808,2401.263,68.78,0.0
