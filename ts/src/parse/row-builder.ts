@@ -212,7 +212,8 @@ export function createObjectRowBuilder(
 ): ObjectRowBuilder {
   const len = headers.length;
   const hasProto = hasProtoHeader(headers);
-  if (!hasProto && len > 0 && len <= 128 && canUseJIT()) {
+  const maxCompiled = IS_BUN ? 2048 : 1024;
+  if (!hasProto && len > 0 && len <= maxCompiled && canUseJIT()) {
     // The same projected headers can select different positions in the source.
     const key = sourceIndices ? undefined : headerCacheKey(headers);
     if (key !== undefined) {
@@ -220,13 +221,27 @@ export function createObjectRowBuilder(
       if (cached !== undefined) {return cached;}
     }
 
-    const props = new Array<string>(len);
-    for (let i = 0; i < len; i++) {
-      const source = sourceIndices ? sourceIndices[i]! : i;
-      props[i] = `${JSON.stringify(headers[i]!)}:${source < 0 ? "undefined" : `v[${source}]`}`;
-    }
     try {
-      const fn = new Function("v", `return {${props.join(",")}};`) as ObjectRowBuilder;
+      let fn: ObjectRowBuilder;
+      if (IS_BUN || len <= 128) {
+        const props = new Array<string>(len);
+        for (let i = 0; i < len; i++) {
+          const source = sourceIndices ? sourceIndices[i]! : i;
+          props[i] = `${JSON.stringify(headers[i]!)}:${source < 0 ? "undefined" : `v[${source}]`}`;
+        }
+        fn = new Function("v", `return {${props.join(",")}};`) as ObjectRowBuilder;
+      } else {
+        const assigns = new Array<string>(len);
+        for (let i = 0; i < len; i++) {
+          const source = sourceIndices ? sourceIndices[i]! : i;
+          assigns[i] = `this[${JSON.stringify(headers[i]!)}]=${source < 0 ? "undefined" : `v[${source}]`};`;
+        }
+        const Ctor = new Function("v", assigns.join("")) as new (
+          v: ReadonlyArray<unknown>
+        ) => Record<string, unknown>;
+        Ctor.prototype = Object.prototype;
+        fn = (v: ReadonlyArray<unknown>) => new Ctor(v);
+      }
       if (key !== undefined) {cachePut(rowBuilderCache, key, fn);}
       return fn;
     } catch {

@@ -5,7 +5,15 @@ import { Worker } from "node:worker_threads";
 import { bytes as coreBytes } from "../bytes";
 import { extractObjectKeys } from "../encode-fields";
 import { createColumnProjection } from "../parse/analytics";
-import { parseBytesJS } from "../parse/bytes";
+import {
+  CELL_FALSE,
+  CELL_NUM,
+  CELL_TRUE,
+  parseBytesJS,
+  parseRowsSlicePacked,
+} from "../parse/bytes";
+import type { PackedRowsSlice } from "../parse/bytes";
+import { createObjectRowBuilder } from "../parse/row-builder";
 import { DEFAULT_DESERIALIZE, POW10_F64 } from "../parse/cast";
 import { detectCellDelimiterBytes, detectLineDelimiterBytes } from "../parse/detect";
 import { detectDelimiter, detectNewline, parse as coreParse } from "../parse/index";
@@ -51,6 +59,8 @@ import type {
   MergeF64Request,
   MergeF64Response,
   ParseDirectResponse,
+  ParseRowsSliceRequest,
+  ParseRowsSliceResponse,
   ParseSharedF64Request,
   ParseSliceRequest,
   ParseSliceResponse,
@@ -101,7 +111,7 @@ const INITIAL_PROBE_BYTES = 4096;
 const BOUNDARY_PROBE_BYTES = 64 * 1024;
 const DEFAULT_IDLE_TIMEOUT_MS = 10_000;
 const ENCODE_PARALLEL_MIN_ROWS = 4000;
-const ENCODE_JIT_MAX_COLS = 256;
+const ENCODE_JIT_MAX_COLS = 1024;
 const ENCODE_JIT_TILE_COLS = 64;
 const PACKED_STRINGS_MIN_CELLS = 10_000;
 const PACKED_NULL = 0xff_ff_ff_fc;
@@ -129,6 +139,8 @@ let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedWorkerURL: URL | null = null;
 let sharedF64ScratchMem: WebAssembly.Memory | null = null;
 let sharedF64ScratchBusy = false;
+let rowInputSab: SharedArrayBuffer | null = null;
+let rowInputSabBusy = false;
 
 function resolveWorkerURL(): URL {
   if (cachedWorkerURL !== null) {return cachedWorkerURL;}
@@ -258,6 +270,7 @@ function dispatchWorker<T extends ThreadWorkerResponse>(
   msg:
     | ParseSliceRequest
     | ParseSharedF64Request
+    | ParseRowsSliceRequest
     | EncodeSliceRequest
     | EncodeWriteRequest
     | EncodeDiscardRequest
@@ -279,6 +292,8 @@ export async function terminatePool(): Promise<void> {
   clearIdleTimer();
   sharedF64ScratchMem = null;
   sharedF64ScratchBusy = false;
+  rowInputSab = null;
+  rowInputSabBusy = false;
   resetSharedPackerCache();
   const current = pool;
   pool = [];
@@ -828,6 +843,391 @@ function createRecordBoundaryCheck(bytes: Uint8Array | null, fd: number | null, 
   };
 }
 
+// Find an exact record boundary at or after `approx` in `bytes`, even when `approx`
+// lands inside a multiline quoted cell. Uses `checkBoundary` to determine whether the
+// first LF after `approx` is outside quotes; if inside quotes, scans forward past the
+// closing quote to the end of that record.
+function findMultilineRecordBoundary(
+  bytes: Uint8Array,
+  approx: number,
+  totalSize: number,
+  delimCode: number,
+  checkBoundary: (cut: number) => boolean
+): number {
+  const nlIdx = bytes.indexOf(10, approx);
+  if (nlIdx === -1 || nlIdx + 1 >= totalSize) {return -1;}
+  if (checkBoundary(nlIdx + 1)) {return nlIdx + 1;}
+  // Strictly inside a quoted field at nlIdx + 1; scan forward to closing quote then record LF.
+  let p = nlIdx + 1;
+  let inQ = true;
+  let atFieldStart = false;
+  while (p < totalSize) {
+    if (inQ) {
+      const q = bytes.indexOf(34, p);
+      if (q === -1) {return -1;}
+      if (q + 1 < totalSize && bytes[q + 1] === 34) {
+        p = q + 2;
+        continue;
+      }
+      inQ = false;
+      p = q + 1;
+      continue;
+    }
+    const b = bytes[p]!;
+    if (b === 10) {
+      return p + 1 < totalSize ? p + 1 : -1;
+    }
+    if (b === delimCode) {
+      atFieldStart = true;
+    } else if (b === 34 && atFieldStart) {
+      inQ = true;
+      atFieldStart = false;
+    } else if (b !== 13) {
+      atFieldStart = false;
+    }
+    p++;
+  }
+  return -1;
+}
+
+function shouldParallelizeRowParse(headBytes: Uint8Array, headerInfo: HeaderInfo): boolean {
+  if (headerInfo.hasMultilineQuotes) {return true;}
+  const dataStart = headerInfo.dataStart;
+  if (headBytes.indexOf(34, dataStart) === -1) {return false;}
+  const avgRow = estimateAvgRowBytes(headBytes, dataStart, headerInfo.colCount);
+  if (avgRow >= 256) {return true;}
+  // Check quote density in first 4 KB of data (e.g. quote-escape-storm)
+  const scanEnd = Math.min(headBytes.length, dataStart + 4096);
+  let quotes = 0;
+  for (let i = dataStart; i < scanEnd; i++) {
+    if (headBytes[i] === 34) {quotes++;}
+  }
+  return quotes >= 64;
+}
+
+function unpackPackedRowsSlices(
+  slices: ReadonlyArray<PackedRowsSlice>,
+  headers: Array<string> | null
+): Array<Record<string, unknown>> | Array<Array<unknown>> {
+  let totalRows = 0;
+  for (let s = 0; s < slices.length; s++) {totalRows += slices[s]!.rowCount;}
+  if (headers !== null) {
+    const headerLen = headers.length;
+    const rowBuilder = createObjectRowBuilder(headers);
+    const out = new Array<Record<string, unknown>>(totalRows);
+    const scratch = new Array<unknown>(headerLen);
+    let outIdx = 0;
+    for (let s = 0; s < slices.length; s++) {
+      const sr = slices[s]!;
+      const rc = sr.rowCount;
+      if (rc === 0) {continue;}
+      const meta = sr.cellMeta;
+      const nums = sr.numValues;
+      let mi = 0;
+      let ni = 0;
+      let pos = 0;
+      if (sr.strIsAscii) {
+        const str = sr.strLen > 0
+          ? Buffer.from(sr.strBuf, 0, sr.strLen).toString("latin1")
+          : "";
+        for (let r = 0; r < rc; r++) {
+          for (let c = 0; c < headerLen; c++) {
+            const tag = meta[mi++]!;
+            if (tag < CELL_NUM) {
+              scratch[c] = tag === 0
+                ? ""
+                : IS_BUN
+                  // oxlint-disable-next-line unicorn/prefer-string-slice -- JSC substring is faster on Bun
+                  ? str.substring(pos, pos + tag)
+                  : str.slice(pos, pos + tag);
+              pos += tag;
+            } else if (tag === CELL_NUM) {
+              scratch[c] = nums[ni++]!;
+            } else if (tag === CELL_TRUE) {
+              scratch[c] = true;
+            } else if (tag === CELL_FALSE) {
+              scratch[c] = false;
+            } else {
+              scratch[c] = undefined;
+            }
+          }
+          out[outIdx++] = rowBuilder(scratch);
+        }
+      } else {
+        const buf = Buffer.from(sr.strBuf, 0, sr.strLen);
+        for (let r = 0; r < rc; r++) {
+          for (let c = 0; c < headerLen; c++) {
+            const tag = meta[mi++]!;
+            if (tag < CELL_NUM) {
+              if (tag === 0) {
+                scratch[c] = "";
+              } else {
+                let st = pos;
+                const en = pos + tag;
+                if (tag >= 3 && buf[st] === 0xef && buf[st + 1] === 0xbb && buf[st + 2] === 0xbf) {
+                  st += 3;
+                }
+                scratch[c] = buf.toString("utf8", st, en);
+              }
+              pos += tag;
+            } else if (tag === CELL_NUM) {
+              scratch[c] = nums[ni++]!;
+            } else if (tag === CELL_TRUE) {
+              scratch[c] = true;
+            } else if (tag === CELL_FALSE) {
+              scratch[c] = false;
+            } else {
+              scratch[c] = undefined;
+            }
+          }
+          out[outIdx++] = rowBuilder(scratch);
+        }
+      }
+    }
+    return out;
+  }
+
+  // Headerless array-of-arrays mode
+  const out = new Array<Array<unknown>>(totalRows);
+  let outIdx = 0;
+  for (let s = 0; s < slices.length; s++) {
+    const sr = slices[s]!;
+    const rc = sr.rowCount;
+    if (rc === 0) {continue;}
+    const meta = sr.cellMeta;
+    const nums = sr.numValues;
+    const rowCols = sr.rowCols;
+    const fixedCols = sr.expectedCols;
+    let mi = 0;
+    let ni = 0;
+    let pos = 0;
+    if (sr.strIsAscii) {
+      const str = sr.strLen > 0
+        ? Buffer.from(sr.strBuf, 0, sr.strLen).toString("latin1")
+        : "";
+      for (let r = 0; r < rc; r++) {
+        const cols = rowCols !== null ? rowCols[r]! : fixedCols;
+        const row = new Array<unknown>(cols);
+        for (let c = 0; c < cols; c++) {
+          const tag = meta[mi++]!;
+          if (tag < CELL_NUM) {
+            row[c] = tag === 0
+              ? ""
+              : IS_BUN
+                // oxlint-disable-next-line unicorn/prefer-string-slice -- JSC substring is faster on Bun
+                ? str.substring(pos, pos + tag)
+                : str.slice(pos, pos + tag);
+            pos += tag;
+          } else if (tag === CELL_NUM) {
+            row[c] = nums[ni++]!;
+          } else if (tag === CELL_TRUE) {
+            row[c] = true;
+          } else if (tag === CELL_FALSE) {
+            row[c] = false;
+          } else {
+            row[c] = undefined;
+          }
+        }
+        out[outIdx++] = row;
+      }
+    } else {
+      const buf = Buffer.from(sr.strBuf, 0, sr.strLen);
+      for (let r = 0; r < rc; r++) {
+        const cols = rowCols !== null ? rowCols[r]! : fixedCols;
+        const row = new Array<unknown>(cols);
+        for (let c = 0; c < cols; c++) {
+          const tag = meta[mi++]!;
+          if (tag < CELL_NUM) {
+            if (tag === 0) {
+              row[c] = "";
+            } else {
+              let st = pos;
+              const en = pos + tag;
+              if (tag >= 3 && buf[st] === 0xef && buf[st + 1] === 0xbb && buf[st + 2] === 0xbf) {
+                st += 3;
+              }
+              row[c] = buf.toString("utf8", st, en);
+            }
+            pos += tag;
+          } else if (tag === CELL_NUM) {
+            row[c] = nums[ni++]!;
+          } else if (tag === CELL_TRUE) {
+            row[c] = true;
+          } else if (tag === CELL_FALSE) {
+            row[c] = false;
+          } else {
+            row[c] = undefined;
+          }
+        }
+        out[outIdx++] = row;
+      }
+    }
+  }
+  return out;
+}
+
+async function tryParseRowsParallel(
+  input: ParallelInput,
+  filePath: string | null,
+  fileSize: number | null,
+  maxWorkers: number,
+  options?: ParallelParseOptions
+): Promise<Array<Record<string, unknown>> | Array<Array<unknown>> | null> {
+  if (typeof SharedArrayBuffer === "undefined" || maxWorkers <= 1) {return null;}
+  const minParallelBytes =
+    options?.workers === "auto" || options?.workers === undefined
+      ? PARALLEL_MIN_BYTES
+      : MIN_SLICE_BYTES * 2;
+
+  let rawBytes: Uint8Array;
+  let inputSAB: SharedArrayBuffer | null = null;
+  let totalSize: number;
+
+  if (filePath !== null) {
+    totalSize = fileSize ?? fs.statSync(filePath).size;
+    if (totalSize < minParallelBytes) {return null;}
+    rawBytes = await fs.promises.readFile(filePath);
+    throwIfAborted(options?.signal);
+    totalSize = rawBytes.byteLength;
+    if (totalSize < minParallelBytes) {return null;}
+  } else if (input instanceof SharedArrayBuffer) {
+    inputSAB = input;
+    rawBytes = new Uint8Array(input);
+    totalSize = rawBytes.byteLength;
+  } else if (input instanceof ArrayBuffer) {
+    rawBytes = new Uint8Array(input);
+    totalSize = rawBytes.byteLength;
+  } else if (input instanceof Uint8Array) {
+    rawBytes = input;
+    totalSize = input.byteLength;
+  } else {
+    return null;
+  }
+
+  if (totalSize < minParallelBytes) {return null;}
+  const headBytes = rawBytes.subarray(0, Math.min(totalSize, HEAD_SAMPLE_BYTES));
+  const headerInfo = inspectHeaderBytes(headBytes, totalSize, options, true);
+  if (headerInfo === null) {return null;}
+  if (!shouldParallelizeRowParse(headBytes, headerInfo)) {return null;}
+
+  const bodySize = totalSize - headerInfo.dataStart;
+  if (bodySize < minParallelBytes) {return null;}
+
+  const targetLanes = Math.min(maxWorkers, Math.max(2, Math.ceil(bodySize / (512 * 1024))));
+  const slices: Array<[number, number]> = [];
+  let prev = headerInfo.dataStart;
+
+  if (headerInfo.hasMultilineQuotes) {
+    for (let w = 1; w < targetLanes; w++) {
+      const approx = headerInfo.dataStart + Math.floor((bodySize * w) / targetLanes);
+      if (approx <= prev) {continue;}
+      const check = createRecordBoundaryCheck(rawBytes, null, prev, headerInfo.delimCode);
+      const cut = findMultilineRecordBoundary(rawBytes, approx, totalSize, headerInfo.delimCode, check);
+      if (cut > prev && cut < totalSize) {
+        slices.push([prev, cut]);
+        prev = cut;
+      }
+    }
+  } else {
+    const check = createRecordBoundaryCheck(rawBytes, null, prev, headerInfo.delimCode);
+    for (let w = 1; w < targetLanes; w++) {
+      const approx = headerInfo.dataStart + Math.floor((bodySize * w) / targetLanes);
+      if (approx <= prev) {continue;}
+      const cut = findMultilineRecordBoundary(rawBytes, approx, totalSize, headerInfo.delimCode, check);
+      if (cut > prev && cut < totalSize) {
+        slices.push([prev, cut]);
+        prev = cut;
+      }
+    }
+  }
+  if (prev < totalSize) {
+    slices.push([prev, totalSize]);
+  }
+  if (slices.length < 2) {return null;}
+
+  // Prepare SharedArrayBuffer for zero-copy worker reads
+  let sab: SharedArrayBuffer;
+  let sabBaseOffset = 0;
+  let ownsReusableSab = false;
+  if (inputSAB !== null) {
+    sab = inputSAB;
+  } else {
+    const bodyLen = totalSize - headerInfo.dataStart;
+    if (!rowInputSabBusy) {
+      rowInputSabBusy = true;
+      ownsReusableSab = true;
+      if (rowInputSab === null || rowInputSab.byteLength < bodyLen) {
+        rowInputSab = new SharedArrayBuffer(bodyLen);
+      }
+      sab = rowInputSab;
+    } else {
+      sab = new SharedArrayBuffer(bodyLen);
+    }
+    Buffer.from(rawBytes.buffer, rawBytes.byteOffset + headerInfo.dataStart, bodyLen)
+      .copy(Buffer.from(sab, 0, bodyLen));
+    sabBaseOffset = headerInfo.dataStart;
+  }
+
+  const workerSliceCount = slices.length - 1;
+  const cast = options?.cast !== false;
+  const isHeaderMode = headerInfo.headers !== null;
+  const headerLen = isHeaderMode ? headerInfo.headers!.length : headerInfo.colCount;
+  const estAvgRow = headerInfo.hasMultilineQuotes
+    ? Math.max(64, Math.floor(bodySize / Math.max(1, slices.length * 64)))
+    : estimateAvgRowBytes(headBytes, headerInfo.dataStart, headerInfo.colCount);
+  const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+
+  const workers = getPool(workerSliceCount);
+  try {
+    const promises = new Array<Promise<ParseRowsSliceResponse>>(workerSliceCount);
+    for (let i = 0; i < workerSliceCount; i++) {
+      const [sStart, sEnd] = slices[i]!;
+      const estRows = Math.max(16, Math.ceil(((sEnd - sStart) / estAvgRow) * 1.15));
+      promises[i] = dispatchWorker<ParseRowsSliceResponse>(workers[i]!, {
+        id: nextReqId++,
+        kind: "parse-rows-slice",
+        sab,
+        start: sStart - sabBaseOffset,
+        end: sEnd - sabBaseOffset,
+        delimCode: headerInfo.delimCode,
+        cast,
+        headerLen,
+        isHeaderMode,
+        estimatedRows: estRows,
+      });
+    }
+
+    let localRes: PackedRowsSlice;
+    let remoteRes: Array<ParseRowsSliceResponse>;
+    try {
+      const [lStart, lEnd] = slices[workerSliceCount]!;
+      const localEst = Math.max(16, Math.ceil(((lEnd - lStart) / estAvgRow) * 1.15));
+      localRes = parseRowsSlicePacked(
+        new Uint8Array(sab),
+        lStart - sabBaseOffset,
+        lEnd - sabBaseOffset,
+        headerInfo.delimCode,
+        cast,
+        headerLen,
+        isHeaderMode,
+        localEst
+      );
+      remoteRes = await Promise.all(promises);
+    } catch (error) {
+      await Promise.allSettled(promises);
+      throw error;
+    }
+    throwIfAborted(options?.signal);
+    const allSlices: Array<PackedRowsSlice> = [...remoteRes, localRes];
+    return unpackPackedRowsSlices(allSlices, headerInfo.headers);
+  } finally {
+    if (ownsReusableSab) {
+      rowInputSabBusy = false;
+    }
+    scheduleIdleTeardown(idleMs);
+  }
+}
+
 /**
  * Multi-core CSV/TSV parser powered by `node:worker_threads` + WASM SIMD128.
  *
@@ -865,8 +1265,26 @@ export async function parse(
   const hasSkipOrLimit =
     (options?.skip !== undefined && options.skip > 0) || options?.limit !== undefined;
 
-  // Non-columnar row-object parsing or custom cast/skip/limit runs inline via core parse()
+  // Non-columnar row-object parsing or custom cast/skip/limit
   if (layout !== "columns" || hasCustomCast || hasSkipOrLimit) {
+    if (
+      layout !== "columns" &&
+      !hasCustomCast &&
+      !hasSkipOrLimit &&
+      options?.columns === undefined &&
+      maxWorkers > 1
+    ) {
+      const parallelRows = await tryParseRowsParallel(
+        input,
+        filePath,
+        fileInfo?.size ?? null,
+        maxWorkers,
+        options
+      );
+      if (parallelRows !== null) {
+        return parallelRows;
+      }
+    }
     if (filePath !== null) {
       const buf = await fs.promises.readFile(filePath);
       throwIfAborted(options?.signal);
@@ -2254,6 +2672,15 @@ function prepareEncodePlan(
 
   const projectorPlan =
     layout === null ? createRowProjector(data as ReadonlyArray<unknown>, resolved.header) : null;
+  // Without a compiled projector (e.g. No-JIT CSP or >1024 cols), structured-cloning raw JS
+  // objects across worker_threads costs more than encoding inline.
+  if (
+    layout === null &&
+    projectorPlan === null &&
+    (options?.workers === undefined || options?.workers === "auto")
+  ) {
+    return null;
+  }
   // On Bun (JSC), single-threaded rope stringify on string-dominant row arrays (500–2,400 MB/s)
   // is faster than worker_threads string transfer; keep stringify auto-inline on Bun while
   // unlocking parallel flat-packed UTF-8 encoding for bytes() and stream.bytes().

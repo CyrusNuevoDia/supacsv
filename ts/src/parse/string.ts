@@ -324,6 +324,7 @@ export interface StringStreamState {
   cb: ((row: unknown, index: number) => void) | undefined;
   requestedColumns: ReadonlyArray<string> | null;
   projection: ColumnProjection | null;
+  stripCellBOM?: boolean;
 }
 
 export function createStringStreamState(
@@ -705,13 +706,14 @@ function parseGeneral(
   let nextQuote = text.indexOf(QUOTE_CHAR, 0);
   let nextDelimiter = -1;
 
+  const stripCellBOM = streamState?.stripCellBOM === true;
   const standardRows = standardNewline && delimLen === 1;
   const ordinaryRows = standardRows && columnar === null && requestedColumns === null;
   const syntaxDelimiter = delim0 === QUOTE_CODE || delim0 === 10 || delim0 === 13;
   const crSyntax = ordinaryRows && cr < len && syntaxDelimiter;
   const lfSyntax = ordinaryRows && cr === len && syntaxDelimiter && nextQuote >= 0;
   let truncateUnquoted = ordinaryRows && nextQuote < 0 && headers !== null;
-  let trySimpleQuotes = ordinaryRows && compiledCasts === null && !syntaxDelimiter;
+  let trySimpleQuotes = !stripCellBOM && ordinaryRows && compiledCasts === null && !syntaxDelimiter;
   let simpleQuoteFails = 0;
   let rawReader: StringUnquotedRawRowReader | null | undefined = streamState?.rawReader ?? undefined;
   let castReader: StringUnquotedCastRowReader | null | undefined = streamState?.castReader ?? undefined;
@@ -799,7 +801,7 @@ function parseGeneral(
         }
         if (++simpleQuoteFails >= 8) {trySimpleQuotes = false;}
       }
-      if (!needHeader && (nextQuote === -1 || nextQuote >= lineEnd)) {
+      if (!stripCellBOM && !needHeader && (nextQuote === -1 || nextQuote >= lineEnd)) {
         if (ordinaryRows && headers !== null && compiledCasts === null) {
           let record;
           if (!castBool) {
@@ -967,9 +969,13 @@ function parseGeneral(
           cellValue = sampleCount >= SAMPLE_ROWS && colKinds !== null && col < colKinds.length
             ? castCellByKind(text, start, cellEnd, colKinds[col]!)
             : castUnquotedString(text, start, cellEnd);
+          if (stripCellBOM && typeof cellValue === "string" && cellValue.charCodeAt(0) === 0xfe_ff) {
+            cellValue = cellValue.slice(1);
+          }
         } else {
           let raw = quoted ? unescapeQuoted(text, start, contentEnd, escaped) : sliceStr(text, start, cellEnd);
           if (quoted && tailStart < cellEnd) {raw += text.slice(tailStart, cellEnd);}
+          if (stripCellBOM && raw.charCodeAt(0) === 0xfe_ff) {raw = raw.slice(1);}
           cellValue = !needHeader && compiledCasts !== null && col < compiledCasts.length ? compiledCasts[col]!(raw) : raw;
         }
       }
@@ -1037,7 +1043,7 @@ function parseGeneral(
         streamState.headerLen = headerLen;
         streamState.needHeader = false;
       }
-      if (ordinaryRows && pos < len && text.indexOf(QUOTE_CHAR, pos) === -1) {
+      if (!stripCellBOM && ordinaryRows && pos < len && text.indexOf(QUOTE_CHAR, pos) === -1) {
         if (text.indexOf("\r", pos) < 0) {
           return parseUnquotedLF(text, pos, delim, castBool, compiledCasts, headers, rowBuilder,
             scratchValues, out, rowIndex, callback);
@@ -1070,7 +1076,7 @@ function parseGeneral(
       if (inferredWidth === 0 && col > 0) {inferredWidth = col;}
       if (out !== null) {out.push(rowData);}
       else {callback!(rowData, rowIndex++);}
-      if (ordinaryRows && rowIndex === 1 && pos < len && text.indexOf(QUOTE_CHAR, pos) < 0 && text.indexOf("\r", pos) < 0) {
+      if (!stripCellBOM && ordinaryRows && rowIndex === 1 && pos < len && text.indexOf(QUOTE_CHAR, pos) < 0 && text.indexOf("\r", pos) < 0) {
         return parseUnquotedLF(text, pos, delim, castBool, compiledCasts, null, null, null, out, rowIndex, callback);
       }
     }
@@ -1124,7 +1130,8 @@ export function parseString(
   const nl = options.lineDelimiter;
   const standardNewline = nl === "\r\n" || nl === "\n" || nl === "\r";
 
-  if (!isColumnar && requestedColumns === null && standardNewline && delim.length === 1 && !text.includes(QUOTE_CHAR)) {
+  const stripCellBOM = state?.stripCellBOM === true;
+  if (!stripCellBOM && !isColumnar && requestedColumns === null && standardNewline && delim.length === 1 && !text.includes(QUOTE_CHAR)) {
     return parseUnquotedStandard(text, delim, hasHeader, initialHeaders, castBool, compiledCasts, callback, state) as
       | Array<unknown>
       | CSVColumnarResult

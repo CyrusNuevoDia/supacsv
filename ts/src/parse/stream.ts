@@ -22,6 +22,90 @@ const SLICE_CHUNK_SIZE = 262_144;
 const FIRST_ROW_BATCH_SIZE = 16 * 1024;
 const ROW_BATCH_SIZE = 64 * 1024;
 const EMPTY_BYTES = /*#__PURE__*/ new Uint8Array(0);
+const UTF8_STREAM_DECODER = /*#__PURE__*/ new TextDecoder("utf-8", { ignoreBOM: true });
+
+function utf8SafeCut(buf: Uint8Array, len: number): number {
+  if (len === 0 || buf[len - 1]! < 0x80) {return len;}
+  const minPos = len > 3 ? len - 3 : 0;
+  let i = len - 1;
+  while (i > minPos && (buf[i]! & 0xc0) === 0x80) {i--;}
+  const lead = buf[i]!;
+  let need: number;
+  if (lead >= 0xf0 && lead <= 0xf4) {need = 4;}
+  else if (lead >= 0xe0 && lead <= 0xef) {need = 3;}
+  else if (lead >= 0xc2 && lead <= 0xdf) {need = 2;}
+  else {return len;}
+  return i + need <= len ? len : i;
+}
+
+class FastUTF8StreamDecoder {
+  private readonly carry = new Uint8Array(4);
+  private carryLen = 0;
+
+  decode(chunk: Uint8Array): string {
+    if (chunk.length === 0) {return "";}
+    let prefix = "";
+    if (this.carryLen > 0) {
+      const lead = this.carry[0]!;
+      const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+      let take = 0;
+      while (
+        take < chunk.length &&
+        this.carryLen + take < need &&
+        (chunk[take]! & 0xc0) === 0x80
+      ) {
+        this.carry[this.carryLen + take] = chunk[take]!;
+        take++;
+      }
+      this.carryLen += take;
+      chunk = chunk.subarray(take);
+      if (this.carryLen < need && chunk.length === 0) {
+        return "";
+      }
+      prefix = UTF8_STREAM_DECODER.decode(this.carry.subarray(0, this.carryLen));
+      this.carryLen = 0;
+    }
+    const cut = utf8SafeCut(chunk, chunk.length);
+    let body = "";
+    if (cut > 0) {
+      body = UTF8_STREAM_DECODER.decode(cut === chunk.length ? chunk : chunk.subarray(0, cut));
+    }
+    if (cut < chunk.length) {
+      this.carryLen = chunk.length - cut;
+      for (let j = 0; j < this.carryLen; j++) {
+        this.carry[j] = chunk[cut + j]!;
+      }
+    }
+    return prefix.length === 0 ? body : prefix + body;
+  }
+
+  finish(): string {
+    if (this.carryLen === 0) {return "";}
+    const tail = UTF8_STREAM_DECODER.decode(this.carry.subarray(0, this.carryLen));
+    this.carryLen = 0;
+    return tail;
+  }
+}
+
+function hasDenseUTF8Sample(bytes: Uint8Array): boolean {
+  const end = Math.min(bytes.length, 16_384);
+  let start = 0;
+  const headerLimit = Math.min(end, 4096);
+  for (let i = 0; i < headerLimit; i++) {
+    if (bytes[i] === 10) {
+      start = i + 1;
+      break;
+    }
+  }
+  const span = end - start;
+  if (span < 256) {return false;}
+  const stride = span >>> 6;
+  let nonAscii = 0;
+  for (let i = start + (stride >>> 1), count = 0; count < 64; i += stride, count++) {
+    if (bytes[i]! >= 128) {nonAscii++;}
+  }
+  return nonAscii >= 24;
+}
 
 // A nearby physical LF avoids joining most pieces to a partial row. The
 // splitter still validates quoted and multiline fields at either boundary.
@@ -117,7 +201,8 @@ class StringStreamSplitter {
   constructor(
     private readonly opts: ResolvedParseOptions,
     private readonly deserialize: CSVDeserializeMap,
-    callback: (row: unknown, index: number) => void
+    callback: (row: unknown, index: number) => void,
+    private readonly stripCellBOM = false
   ) {
     this.state = createStringStreamState(opts, callback);
     this.delim = opts.cellDelimiter;
@@ -326,7 +411,16 @@ class StringStreamSplitter {
       text = this.fragments.join("");
       this.fragments.length = 0;
     }
-    parseStringChunk(text, this.opts, this.deserialize, this.state);
+    if (this.stripCellBOM && text.includes("\uFEFF")) {
+      this.state.stripCellBOM = true;
+      try {
+        parseStringChunk(text, this.opts, this.deserialize, this.state);
+      } finally {
+        this.state.stripCellBOM = false;
+      }
+    } else {
+      parseStringChunk(text, this.opts, this.deserialize, this.state);
+    }
   }
 
   finish(): void {
@@ -348,7 +442,7 @@ class ChunkStreamMachine {
   private bomStripped = false;
   private seenNonBlank = false;
   private wasmParser: WASMStreamParser | null = null;
-  private textDecoder: TextDecoder | null = null;
+  private textDecoder: FastUTF8StreamDecoder | null = null;
   private stringSample = "";
   private stringSplitter: StringStreamSplitter | null = null;
   private finished = false;
@@ -465,7 +559,7 @@ class ChunkStreamMachine {
       if (this.wasmParser !== null) {
         this.wasmParser.push(part);
       } else {
-        const text = this.textDecoder!.decode(part, { stream: true });
+        const text = this.textDecoder!.decode(part);
         if (text.length > 0) {this.stringSplitter!.push(text);}
       }
       if (this.maxBatchSize !== Infinity && end < chunk.length) {
@@ -567,10 +661,13 @@ class ChunkStreamMachine {
       resolvedOpts.lineDelimiter === "\n" ||
       resolvedOpts.lineDelimiter === "\r";
     const delim = resolvedOpts.cellDelimiter;
-    const scanner =
-      standardNewline && delim.length === 1 && delim.charCodeAt(0) < 128
-        ? getWASMSIMDScanner()
-        : null;
+    const standardBytePath =
+      standardNewline && delim.length === 1 && delim.charCodeAt(0) < 128;
+    const denseUTF8 =
+      standardBytePath &&
+      !Array.isArray(resolvedOpts.cast) &&
+      hasDenseUTF8Sample(bootstrap);
+    const scanner = standardBytePath && !denseUTF8 ? getWASMSIMDScanner() : null;
 
     if (scanner !== null) {
       const hasHeader =
@@ -592,11 +689,12 @@ class ChunkStreamMachine {
       );
       this.mode = "bytes-wasm";
     } else {
-      this.textDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
+      this.textDecoder = new FastUTF8StreamDecoder();
       this.stringSplitter = new StringStreamSplitter(
         resolvedOpts,
         this.deserialize,
-        this.emitRow
+        this.emitRow,
+        denseUTF8
       );
       this.mode = "bytes-decode";
     }
@@ -695,7 +793,7 @@ class ChunkStreamMachine {
     }
 
     if (this.mode === "bytes-decode") {
-      const tail = this.textDecoder!.decode();
+      const tail = this.textDecoder!.finish();
       if (tail.length > 0) {this.stringSplitter!.push(tail);}
       this.stringSplitter!.finish();
       this.stringSplitter = null;
@@ -719,10 +817,34 @@ class ChunkStreamMachine {
   }
 }
 
+interface NodeReadableLike {
+  on(event: string, listener: (...args: Array<unknown>) => void): unknown;
+  once(event: string, listener: (...args: Array<unknown>) => void): unknown;
+  removeListener(event: string, listener: (...args: Array<unknown>) => void): unknown;
+  pause(): unknown;
+  destroy(): unknown;
+  readableEnded?: boolean;
+  destroyed?: boolean;
+}
+
+function isNodeReadable(source: CSVStreamInput): source is NodeReadableLike & CSVStreamInput {
+  if (source === null || typeof source !== "object") {return false;}
+  const s = source as Partial<NodeReadableLike> & { getReader?: unknown };
+  return (
+    typeof s.on === "function" &&
+    typeof s.once === "function" &&
+    typeof s.removeListener === "function" &&
+    typeof s.pause === "function" &&
+    typeof s.destroy === "function" &&
+    typeof s.getReader !== "function"
+  );
+}
+
 type ClassifiedSource =
   | { isAsync: false; iter: Iterator<Uint8Array | string> }
-  | { isAsync: true; iter: AsyncIterator<Uint8Array | string>; stream?: undefined }
-  | { isAsync: true; iter?: undefined; stream: ReadableStream<Uint8Array | string> };
+  | { isAsync: true; iter: AsyncIterator<Uint8Array | string>; stream?: undefined; nodeReadable?: undefined }
+  | { isAsync: true; iter?: undefined; stream: ReadableStream<Uint8Array | string>; nodeReadable?: undefined }
+  | { isAsync: true; iter?: undefined; stream?: undefined; nodeReadable: NodeReadableLike };
 
 function classifySource(source: CSVStreamInput, callback: boolean, options: CSVOptions): ClassifiedSource {
   if (typeof source === "string" && source.length > ROW_BATCH_SIZE) {
@@ -751,6 +873,12 @@ function classifySource(source: CSVStreamInput, callback: boolean, options: CSVO
     return {
       isAsync: false,
       iter: (source as Iterable<Uint8Array | string>)[Symbol.iterator](),
+    };
+  }
+  if (callback && isNodeReadable(source)) {
+    return {
+      isAsync: true,
+      nodeReadable: source,
     };
   }
   if (
@@ -815,12 +943,97 @@ function* generateSyncRows(
   }
 }
 
-async function runAsyncCallback(
-  source: { iter?: AsyncIterator<Uint8Array | string>; stream?: ReadableStream<Uint8Array | string> },
+function runNodeReadableCallback(
+  readable: NodeReadableLike,
   options: CSVOptions,
   deserialize: CSVDeserializeMap,
   callback: (row: unknown, index: number) => void
 ): Promise<void> {
+  const machine = new ChunkStreamMachine(options, deserialize, callback);
+  if (machine.limitReached) {
+    readable.pause();
+    readable.destroy();
+    return Promise.resolve();
+  }
+  if (readable.readableEnded || readable.destroyed) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      readable.removeListener("data", onData);
+      readable.removeListener("end", onEnd);
+      readable.removeListener("error", onError);
+      readable.removeListener("close", onClose);
+    };
+
+    const onData = (chunk: unknown) => {
+      if (settled) {return;}
+      try {
+        machine.consume({ done: false, value: chunk as Uint8Array | string });
+      } catch (error) {
+        settled = true;
+        cleanup();
+        readable.pause();
+        readable.destroy();
+        reject(error);
+        return;
+      }
+      if (machine.limitReached) {
+        settled = true;
+        cleanup();
+        readable.pause();
+        readable.destroy();
+        resolve();
+      }
+    };
+
+    const onEnd = () => {
+      if (settled) {return;}
+      settled = true;
+      cleanup();
+      try {
+        machine.consume({ done: true, value: undefined });
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      resolve();
+    };
+
+    const onError = (err: unknown) => {
+      if (settled) {return;}
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onClose = () => {
+      if (settled) {return;}
+      onEnd();
+    };
+
+    readable.on("data", onData);
+    readable.once("end", onEnd);
+    readable.once("error", onError);
+    readable.once("close", onClose);
+  });
+}
+
+async function runAsyncCallback(
+  source: {
+    iter?: AsyncIterator<Uint8Array | string>;
+    stream?: ReadableStream<Uint8Array | string>;
+    nodeReadable?: NodeReadableLike;
+  },
+  options: CSVOptions,
+  deserialize: CSVDeserializeMap,
+  callback: (row: unknown, index: number) => void
+): Promise<void> {
+  if (source.nodeReadable !== undefined) {
+    return runNodeReadableCallback(source.nodeReadable, options, deserialize, callback);
+  }
   const machine = new ChunkStreamMachine(options, deserialize, callback);
   const reader = source.stream ? source.stream.getReader() : null;
   const iter = source.iter;

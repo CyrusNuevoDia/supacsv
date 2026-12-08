@@ -17,6 +17,8 @@ import {
   encodeUTF8,
   resolveEncodeOptions,
 } from "../stringify";
+import { parseRowsSlicePacked } from "../parse/bytes";
+import type { PackedRowsSlice } from "../parse/bytes";
 import { getWASMSIMDScanner } from "../parse/wasm-simd";
 import type { CSVOptions, ResolvedEncodeOptions } from "../types";
 import { createFileSlice, parseBytesPackedColumnar } from './string-column';
@@ -726,9 +728,29 @@ export interface MergeF64Request {
   lens: Array<number>;
 }
 
+export interface ParseRowsSliceRequest {
+  id: number;
+  kind: "parse-rows-slice";
+  sab?: SharedArrayBuffer;
+  filePath?: string;
+  start: number;
+  end: number;
+  delimCode: number;
+  cast: boolean;
+  headerLen: number;
+  isHeaderMode: boolean;
+  estimatedRows: number;
+}
+
+export interface ParseRowsSliceResponse extends PackedRowsSlice {
+  id: number;
+  kind: "parse-rows-ok";
+}
+
 export type ThreadWorkerRequest =
   | ParseSliceRequest
   | ParseSharedF64Request
+  | ParseRowsSliceRequest
   | EncodeSliceRequest
   | EncodeWriteRequest
   | EncodeDiscardRequest
@@ -790,6 +812,7 @@ export interface WorkerErrorResponse {
 export type ThreadWorkerResponse =
   | ParseSliceResponse
   | ParseDirectResponse
+  | ParseRowsSliceResponse
   | EncodeSliceResponse
   | EncodeStringResponse
   | EncodePreparedResponse
@@ -856,6 +879,58 @@ if (parentPort) {
   if (initData?.sharedPackerModule) {getCompiledSharedPackerModule(initData.sharedPackerModule);}
   parentPort.on("message", (msg: ThreadWorkerRequest) => {
     try {
+      if (msg.kind === "parse-rows-slice") {
+        let src: Uint8Array;
+        let sliceStart = msg.start;
+        let sliceEnd = msg.end;
+        if (msg.sab !== undefined) {
+          src = new Uint8Array(msg.sab);
+        } else if (msg.filePath !== undefined) {
+          const len = msg.end - msg.start;
+          const buf = Buffer.allocUnsafe(len);
+          const fd = fs.openSync(msg.filePath, "r");
+          try {
+            let copied = 0;
+            while (copied < len) {
+              const n = fs.readSync(fd, buf, copied, len - copied, msg.start + copied);
+              if (n === 0) {break;}
+              copied += n;
+            }
+            src = copied === len ? buf : buf.subarray(0, copied);
+          } finally {
+            fs.closeSync(fd);
+          }
+          sliceStart = 0;
+          sliceEnd = src.length;
+        } else {
+          throw new Error("Missing input source for parse-rows-slice");
+        }
+        const res = parseRowsSlicePacked(
+          src,
+          sliceStart,
+          sliceEnd,
+          msg.delimCode,
+          msg.cast,
+          msg.headerLen,
+          msg.isHeaderMode,
+          msg.estimatedRows
+        );
+        const transfer: Array<ArrayBuffer> = [res.strBuf, res.cellMeta.buffer as ArrayBuffer];
+        if (res.numValues.byteLength > 0) {
+          transfer.push(res.numValues.buffer as ArrayBuffer);
+        }
+        if (res.rowCols !== null) {
+          transfer.push(res.rowCols.buffer as ArrayBuffer);
+        }
+        const response: ParseRowsSliceResponse = {
+          id: msg.id,
+          kind: "parse-rows-ok",
+          ...res,
+        };
+        parentPort!.postMessage(response, transfer);
+        return;
+      }
+
       if (msg.kind === "parse-shared-f64") {
         const laneRes = runSharedF64Lane({
           sharedMem: msg.sharedMem,

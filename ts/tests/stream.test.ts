@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { bytes, parse, stream, stringify } from "../src/sync";
 
 const CSV = { bytes, parse, stream, stringify };
@@ -674,5 +675,162 @@ describe("CSV.stream sync and async compliance", () => {
       ok: objRows.map((r) => r.ok),
     };
     expect([...CSV.stream.stringify(columnar, { newline: "\n" })].join("")).toBe(expectedStr);
+  });
+
+  test("dense UTF-8 stream fast path preserves split sequences, malformed UTF-8, and cell-leading BOM parity", async () => {
+    // 1. Dense UTF-8 (>16 KB) with ASCII header, 2/3/4-byte chars, quotes, and cell-leading BOMs
+    const bodyRow = (i: number) =>
+      i % 40 === 0
+        ? `${i},\uFEFF42,"\uFEFF日本語 ""青"" 👨‍👩‍👧‍👦",\uFEFF\uFEFFcafé`
+        : `${i},ru-RU,"Термокружка 東京 العربية ${i}",café`;
+    const csv =
+      "id,locale,title,tag\r\n" +
+      Array.from({ length: 400 }, (_, i) => bodyRow(i)).join("\r\n") +
+      "\r\n";
+    const bytes = enc.encode(csv);
+    expect(bytes.byteLength).toBeGreaterThan(20_000);
+
+    for (const cast of [false, true]) {
+      const opts = { header: true, cast, delimiter: ",", newline: "\r\n" } as const;
+      const expected = CSV.parse(bytes, opts);
+      // Split at prime chunk size (137 bytes) to force mid-codepoint UTF-8 boundaries
+      const chunks: Array<Uint8Array> = [];
+      for (let off = 0; off < bytes.length; off += 137) {
+        chunks.push(bytes.subarray(off, Math.min(off + 137, bytes.length)));
+      }
+      const syncRows: Array<unknown> = [];
+      CSV.stream.parse(chunks, opts, (row, idx) => {
+        expect(idx).toBe(syncRows.length);
+        syncRows.push(row);
+      });
+      expect(syncRows).toEqual(expected);
+
+      const asyncRows: Array<unknown> = [];
+      await CSV.stream.parse(toReadableStream(chunks), opts, (row, idx) => {
+        expect(idx).toBe(asyncRows.length);
+        asyncRows.push(row);
+      });
+      expect(asyncRows).toEqual(expected);
+    }
+
+    // 2. Malformed/truncated/overlong/surrogate UTF-8 split at 1-byte and 3-byte chunks
+    const header = enc.encode("a,b\n");
+    const densePrefix = enc.encode("日本語,Термокружка\n".repeat(40));
+    const malformed = new Uint8Array([
+      0x61, 0x2c, 0xc3, 0x0a, // truncated 2-byte before LF
+      0x62, 0x2c, 0xe3, 0x81, 0x0a, // truncated 3-byte
+      0x63, 0x2c, 0xf0, 0x9f, 0x98, 0x0a, // truncated 4-byte
+      0x64, 0x2c, 0xe0, 0x80, 0x80, 0x0a, // overlong 3-byte
+      0x65, 0x2c, 0xed, 0xa0, 0x80, 0x0a, // surrogate
+      0x66, 0x2c, 0xf4, 0x90, 0x80, 0x80, 0x0a, // above U+10FFFF
+      0x67, 0x2c, 0xc0, 0xaf, 0xff, 0x80, 0x0a, // invalid leads
+    ]);
+    const combined = new Uint8Array(header.length + densePrefix.length + malformed.length);
+    combined.set(header, 0);
+    combined.set(densePrefix, header.length);
+    combined.set(malformed, header.length + densePrefix.length);
+
+    const refText = new TextDecoder("utf-8", { ignoreBOM: true }).decode(combined);
+    const expectedMalformed = CSV.parse(refText, { header: true, cast: false, delimiter: ",", newline: "\n" });
+    for (const step of [1, 3]) {
+      const tinyChunks: Array<Uint8Array> = [];
+      for (let off = 0; off < combined.length; off += step) {
+        tinyChunks.push(combined.subarray(off, Math.min(off + step, combined.length)));
+      }
+      const got: Array<unknown> = [];
+      CSV.stream.parse(tinyChunks, { header: true, cast: false, delimiter: ",", newline: "\n" }, (row) => {
+        got.push(row);
+      });
+      expect(got).toEqual(expectedMalformed);
+    }
+  });
+
+  test("Node Readable callback fast path handles normal streams, limit teardown, callback errors, and stream errors", async () => {
+    const csv = "id,name,note\n" + Array.from({ length: 600 }, (_, i) => `${i},"User, ${i}",ok`).join("\n") + "\n";
+    const bytes = enc.encode(csv);
+    const expected = CSV.parse(bytes, { header: true, cast: false });
+
+    // 1. Normal multi-chunk Node Readable
+    const chunks: Array<Buffer> = [];
+    for (let off = 0; off < bytes.length; off += 4096) {
+      chunks.push(Buffer.from(bytes.subarray(off, Math.min(off + 4096, bytes.length))));
+    }
+    const received: Array<unknown> = [];
+    await CSV.stream.parse(Readable.from(chunks), { header: true, cast: false }, (row, idx) => {
+      expect(idx).toBe(received.length);
+      received.push(row);
+    });
+    expect(received).toEqual(expected);
+
+    // 2. Early limit stops and destroys the Readable
+    const limitStream = Readable.from(chunks);
+    const limited: Array<unknown> = [];
+    await CSV.stream.parse(limitStream, { header: true, cast: false, limit: 5 }, (row) => {
+      limited.push(row);
+    });
+    expect(limited).toEqual(expected.slice(0, 5));
+    expect(limitStream.destroyed).toBe(true);
+
+    // 3. Callback error destroys the Readable and rejects with the exact error
+    const errStream = Readable.from(chunks);
+    const boom = new Error("callback boom");
+    await expect(
+      CSV.stream.parse(errStream, { header: true, cast: false }, (_row, idx) => {
+        if (idx === 3) {throw boom;}
+      })
+    ).rejects.toThrow("callback boom");
+    expect(errStream.destroyed).toBe(true);
+
+    // 4. Upstream Readable "error" event rejects cleanly
+    const failing = new Readable({
+      read() {
+        this.destroy(new Error("upstream failure"));
+      },
+    });
+    await expect(
+      CSV.stream.parse(failing, { header: true, cast: false }, () => {})
+    ).rejects.toThrow("upstream failure");
+
+    // 5. Empty / already-ended Readable resolves cleanly with 0 rows
+    const emptyRows: Array<unknown> = [];
+    await CSV.stream.parse(Readable.from([]), { header: true, cast: false }, (row) => {
+      emptyRows.push(row);
+    });
+    expect(emptyRows).toEqual([]);
+  });
+
+  test("static quote-aware WASM ASCII raw reader matches CSV.parse before and across 2000-row promotion and canonical bailout", () => {
+    const header = "id,name,quote,tail";
+    const lines: Array<string> = [header];
+    for (let i = 0; i < 2300; i++) {
+      if (i % 97 === 0) {
+        lines.push(`${i},"escaped ""quote"" ${i}","a,b",ok`);
+      } else if (i % 131 === 0) {
+        // Short row
+        lines.push(`${i},"short,row"`);
+      } else if (i % 157 === 0) {
+        // Surplus columns
+        lines.push(`${i},"surplus,row",q,t,extra1,extra2`);
+      } else if (i % 173 === 0) {
+        // Blank line + quoted literal tail
+        lines.push("", `${i},"quoted"tail,mid"quote,ok`);
+      } else {
+        lines.push(`${i},"Normal, Name ${i}",plain,v${i}`);
+      }
+    }
+    const text = lines.join("\r\n") + "\r\n";
+    const bytes = enc.encode(text);
+
+    for (const headerOpt of [true, false] as const) {
+      const opts = { header: headerOpt, cast: false, delimiter: ",", newline: "\r\n" } as const;
+      const expected = CSV.parse(text, opts);
+      expect(CSV.parse(bytes, opts)).toEqual(expected);
+      const streamed: Array<unknown> = [];
+      CSV.stream.parse([bytes], opts, (row, idx) => {
+        expect(idx).toBe(streamed.length);
+        streamed.push(row);
+      });
+      expect(streamed).toEqual(expected);
+    }
   });
 });

@@ -812,4 +812,42 @@ describe("supacsv/parallel/threads", () => {
       coreStringify(widePacked, { newline: "\n" })
     );
   });
+
+  test("parallel row-object parse handles huge multiline quoted cells, escapes, UTF-8, ragged rows, and headerless mode", async () => {
+    const chunk = `<div class=""card"" data-id=""x""><p>Text with ""quotes"", commas,\nand newlines.</p></div>,`;
+    const hugeBody = chunk.repeat(40);
+    const lines: Array<string> = ["id,flag,blob"];
+    for (let i = 0; i < 120; i++) {
+      const flag = i % 3 === 0 ? "true" : i % 3 === 1 ? "false" : "note";
+      const extra = i === 15 ? `,surplus` : "";
+      if (i === 25) {
+        lines.push(`${i},true`); // short ragged row
+      } else if (i === 50) {
+        lines.push("", `${i},${flag},"${hugeBody}café 🚀 ""end"""`);
+      } else {
+        lines.push(`${i},${flag},"${hugeBody}row=${i}"${extra}`);
+      }
+    }
+    const raw = Buffer.from(lines.join("\n"), "utf8");
+    const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+
+    // Header mode, cast: false and cast: true
+    expect(await parallelParse(bytes, { header: true, cast: false, workers: 4 })).toEqual(
+      coreParse(bytes, { header: true, cast: false })
+    );
+    expect(await parallelParse(bytes, { header: true, cast: true, workers: 4 })).toEqual(
+      coreParse(bytes, { header: true, cast: true })
+    );
+
+    // Headerless mode
+    expect(await parallelParse(bytes, { header: false, cast: true, workers: 4 })).toEqual(
+      coreParse(bytes, { header: false, cast: true })
+    );
+
+    // Caller mutation safety after dispatch
+    const mutable = bytes.slice();
+    const pending = parallelParse(mutable, { header: true, cast: true, workers: 4 });
+    mutable.fill(65);
+    expect(await pending).toEqual(coreParse(bytes, { header: true, cast: true }));
+  });
 });
