@@ -295,7 +295,7 @@
 "Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"stream.bytes",true,"","fast-csv",43.1,428.28,158.03
 "Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"columnar",true,true,"supacsv",3883.6,4.756,114.92
 "Bun 1.4.5 (JavaScriptCore)","iot-numeric-dense.csv",19367847,"columnar",true,true,"nodejs-polars",3066,6.024,31.8
-"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"stream.parse",true,false,"supacsv",94.2,0.611,5.45
+"Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"stream.parse",true,false,"supacsv",121.6,0.473,4.11
 "Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"stream.parse",true,false,"PapaParse",31.2,1.845,8.39
 "Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"stream.parse",true,false,"d3-dsv",112.5,0.511,3.98
 "Bun 1.4.5 (JavaScriptCore)","titanic.csv",60302,"stream.parse",true,false,"@std/csv",22.3,2.578,10.63
