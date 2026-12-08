@@ -80,10 +80,14 @@ impl ColumnarSink {
                 (0..chunks.len()).map(|_| None).collect();
             let data_addr = data.as_ptr() as usize;
             let last_idx = chunks.len() - 1;
+            let prefix_rows = columns.first().map_or(1, ColStorage::part_len).max(1);
+            let sample_denom = sample_end.max(1);
             crate::core::pool::run_mut_slice(&mut results, |i, slot| {
                 let bytes = chunks[i];
                 let last = i == last_idx;
-                let rows = (memchr::memchr_iter(b'\n', bytes).count() + 1)
+                let rows = ((bytes.len() as u128 * prefix_rows as u128 / sample_denom as u128)
+                    as usize
+                    + 64)
                     .min(bytes.len().saturating_mul(2) / row_width.max(1));
                 let mut bits = Vec::new();
                 let flags = prescan_block_16b(bytes, &mut bits);
@@ -128,11 +132,29 @@ impl ColumnarSink {
                                             strings.worker =
                                                 Some(Box::new(WorkerStrings::Predecoded(pre)));
                                         }
+                                        WorkerStrings::Small(enc)
+                                            if enc.bailed_out() || !strings.bytes.is_ascii() =>
+                                        {
+                                            let pre = PredecodedUtf8::from_encoder(enc, strings);
+                                            strings.bytes = Vec::new();
+                                            strings.ends = Vec::new();
+                                            strings.worker =
+                                                Some(Box::new(WorkerStrings::Predecoded(pre)));
+                                        }
+                                        WorkerStrings::Repeated(enc)
+                                            if enc.bailed_out() || !strings.bytes.is_ascii() =>
+                                        {
+                                            let pre = PredecodedUtf8::from_encoder(enc, strings);
+                                            strings.bytes = Vec::new();
+                                            strings.ends = Vec::new();
+                                            strings.worker =
+                                                Some(Box::new(WorkerStrings::Predecoded(pre)));
+                                        }
                                         other => {
                                             strings.worker = Some(Box::new(other));
                                         }
                                     },
-                                    None if !strings.bytes.is_ascii() => {
+                                    None if !strings.known_ascii && !strings.bytes.is_ascii() => {
                                         let pre = PredecodedUtf8::from_string_column(strings);
                                         strings.bytes = Vec::new();
                                         strings.ends = Vec::new();
@@ -211,6 +233,7 @@ impl ColumnarSink {
                                         ))),
                                         bytes: Vec::new(),
                                         ends: Vec::new(),
+                                        known_ascii: false,
                                     })
                                 })
                                 .collect();
@@ -661,6 +684,7 @@ impl ColStorage {
                 worker: Some(Box::new(WorkerStrings::new(rows, distinct, partition))),
                 bytes: Vec::new(),
                 ends: Vec::new(),
+                known_ascii: false,
             }),
             Self::Unset | Self::AllNone(_) | Self::Mixed { .. } => Self::Unset,
         }
@@ -1111,11 +1135,29 @@ fn finish_uniform_vec<'py>(
                 }
             }
             ColStorage::Bool(values) => {
-                for b in values {
-                    unsafe {
-                        set_seq_item_unchecked(seq.as_ptr(), index, new_py_bool(b != 0), frozen)
-                    };
-                    index += 1;
+                let seq_ptr = seq.as_ptr();
+                if frozen {
+                    for b in values {
+                        unsafe {
+                            ffi::PyTuple_SET_ITEM(
+                                seq_ptr,
+                                index as ffi::Py_ssize_t,
+                                new_py_bool(b != 0),
+                            );
+                        }
+                        index += 1;
+                    }
+                } else {
+                    for b in values {
+                        unsafe {
+                            ffi::PyList_SET_ITEM(
+                                seq_ptr,
+                                index as ffi::Py_ssize_t,
+                                new_py_bool(b != 0),
+                            );
+                        }
+                        index += 1;
+                    }
                 }
             }
             ColStorage::Str(mut strings) => {
@@ -1286,20 +1328,36 @@ fn finish_promoted_str<'py>(
     source: &[u8],
     frozen: bool,
 ) -> PyResult<*mut ffi::PyObject> {
-    let seq = new_seq(py, len, frozen)?;
+    if frozen {
+        finish_promoted_str_inner::<true>(py, all_parts, len, source)
+    } else {
+        finish_promoted_str_inner::<false>(py, all_parts, len, source)
+    }
+}
+
+fn finish_promoted_str_inner<'py, const FROZEN: bool>(
+    py: Python<'py>,
+    all_parts: Vec<ColStorage>,
+    len: usize,
+    source: &[u8],
+) -> PyResult<*mut ffi::PyObject> {
+    let seq = new_seq(py, len, FROZEN)?;
+    let seq_ptr = seq.as_ptr();
     let mut ibuf = itoa::Buffer::new();
     let mut fbuf = [0u8; 32];
     let true_str =
         unsafe { Bound::<PyAny>::from_owned_ptr_or_err(py, new_compact_ascii_str(py, b"true")?)? };
     let false_str =
         unsafe { Bound::<PyAny>::from_owned_ptr_or_err(py, new_compact_ascii_str(py, b"false")?)? };
+    let true_ptr = true_str.as_ptr();
+    let false_ptr = false_str.as_ptr();
     let mut index = 0;
     for part in all_parts {
         match part {
             ColStorage::Unset => {}
             ColStorage::AllNone(n) => {
                 for _ in 0..n {
-                    unsafe { set_seq_item_unchecked(seq.as_ptr(), index, new_py_none(py), frozen) };
+                    unsafe { set_seq_item_unchecked(seq_ptr, index, new_py_none(py), FROZEN) };
                     index += 1;
                 }
             }
@@ -1307,7 +1365,7 @@ fn finish_promoted_str<'py>(
                 for x in v {
                     let s = ibuf.format(x).as_bytes();
                     let obj = unsafe { new_compact_ascii_str(py, s)? };
-                    unsafe { set_seq_item_unchecked(seq.as_ptr(), index, obj, frozen) };
+                    unsafe { set_seq_item_unchecked(seq_ptr, index, obj, FROZEN) };
                     index += 1;
                 }
             }
@@ -1315,35 +1373,52 @@ fn finish_promoted_str<'py>(
                 for x in v {
                     let s = crate::core::float_fmt::format_f64_py(x, &mut fbuf);
                     let obj = unsafe { new_compact_ascii_str(py, s)? };
-                    unsafe { set_seq_item_unchecked(seq.as_ptr(), index, obj, frozen) };
+                    unsafe { set_seq_item_unchecked(seq_ptr, index, obj, FROZEN) };
                     index += 1;
                 }
             }
             ColStorage::Bool(v) => {
                 for b in v {
-                    let obj = if b != 0 {
-                        true_str.clone().into_ptr()
-                    } else {
-                        false_str.clone().into_ptr()
-                    };
-                    unsafe { set_seq_item_unchecked(seq.as_ptr(), index, obj, frozen) };
+                    let ptr = if b != 0 { true_ptr } else { false_ptr };
+                    unsafe {
+                        ffi::Py_INCREF(ptr);
+                        set_seq_item_unchecked(seq_ptr, index, ptr, FROZEN);
+                    }
                     index += 1;
                 }
             }
             ColStorage::Str(mut strings) => {
                 if let Some(worker) = strings.worker.take() {
-                    index = worker.fill(py, &seq, index, source, &strings, frozen, None)?;
+                    index = worker.fill(py, &seq, index, source, &strings, FROZEN, None)?;
                     continue;
                 }
-                let ascii = strings.bytes.is_ascii();
-                for value in strings.values() {
-                    let obj = match value {
-                        Some(bytes) if ascii => unsafe { new_compact_ascii_str(py, bytes)? },
-                        Some(bytes) => unsafe { new_field_str(py, bytes, false)? },
-                        None => new_py_none(py),
-                    };
-                    unsafe { set_seq_item_unchecked(seq.as_ptr(), index, obj, frozen) };
-                    index += 1;
+                let ascii = strings.known_ascii || strings.bytes.is_ascii();
+                let raw = strings.bytes.as_slice();
+                let mut start = 0usize;
+                if ascii {
+                    for &end in &strings.ends {
+                        let obj = if end == usize::MAX {
+                            new_py_none(py)
+                        } else {
+                            let slice = unsafe { raw.get_unchecked(start..end) };
+                            start = end;
+                            unsafe { new_compact_ascii_str(py, slice)? }
+                        };
+                        unsafe { set_seq_item_unchecked(seq_ptr, index, obj, FROZEN) };
+                        index += 1;
+                    }
+                } else {
+                    for &end in &strings.ends {
+                        let obj = if end == usize::MAX {
+                            new_py_none(py)
+                        } else {
+                            let slice = unsafe { raw.get_unchecked(start..end) };
+                            start = end;
+                            unsafe { new_field_str(py, slice, false)? }
+                        };
+                        unsafe { set_seq_item_unchecked(seq_ptr, index, obj, FROZEN) };
+                        index += 1;
+                    }
                 }
             }
             ColStorage::Mixed { items, .. } => {
@@ -1361,15 +1436,13 @@ fn finish_promoted_str<'py>(
                             )?
                         },
                         ColVal::Bool(b) => {
-                            if b {
-                                true_str.clone().into_ptr()
-                            } else {
-                                false_str.clone().into_ptr()
-                            }
+                            let ptr = if b { true_ptr } else { false_ptr };
+                            unsafe { ffi::Py_INCREF(ptr) };
+                            ptr
                         }
                         ColVal::Str(b) => unsafe { new_py_str(py, &b)? },
                     };
-                    unsafe { set_seq_item_unchecked(seq.as_ptr(), index, obj, frozen) };
+                    unsafe { set_seq_item_unchecked(seq_ptr, index, obj, FROZEN) };
                     index += 1;
                 }
             }

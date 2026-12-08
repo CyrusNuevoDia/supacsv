@@ -306,6 +306,9 @@ pub(crate) struct OwnedBlock {
     kinds: Vec<Kind>,
     values: Vec<u64>,
     escaped: Vec<u8>,
+    pre_u8: Vec<u8>,
+    pre_u16: Vec<u16>,
+    pre_u32: Vec<u32>,
 }
 
 impl OwnedBlock {
@@ -318,6 +321,9 @@ impl OwnedBlock {
             kinds: Vec::with_capacity(PRODUCER_BLOCK_SIZE / 12),
             values: Vec::with_capacity(PRODUCER_BLOCK_SIZE / 12),
             escaped: Vec::new(),
+            pre_u8: Vec::new(),
+            pre_u16: Vec::new(),
+            pre_u32: Vec::new(),
         }
     }
 
@@ -328,6 +334,100 @@ impl OwnedBlock {
         self.kinds.clear();
         self.values.clear();
         self.escaped.clear();
+        self.pre_u8.clear();
+        self.pre_u16.clear();
+        self.pre_u32.clear();
+    }
+
+    /// Pre-decode non-ASCII UTF-8 strings in this block outside the GIL so
+    /// consumer boxing only performs `PyUnicode_New` + `memcpy`.
+    fn predecode_non_ascii(&mut self) {
+        if self.is_ascii {
+            return;
+        }
+        let n = self.kinds.len();
+        for i in 0..n {
+            let kind = self.kinds[i];
+            let (is_escaped, bytes) = match kind {
+                Kind::Source => {
+                    let word = self.values[i];
+                    let len = word as u32 as usize;
+                    if len == 0 {
+                        continue;
+                    }
+                    let off = (word >> 32) as usize;
+                    if is_range_ascii(&self.non_ascii_blocks, off, off + len) {
+                        continue;
+                    }
+                    (false, unsafe { self.raw.get_unchecked(off..off + len) })
+                }
+                Kind::Escaped => {
+                    let word = self.values[i];
+                    let len = word as u32 as usize;
+                    if len == 0 {
+                        continue;
+                    }
+                    let off = (word >> 32) as usize;
+                    let slice = unsafe { self.escaped.get_unchecked(off..off + len) };
+                    if slice.is_ascii() {
+                        continue;
+                    }
+                    (true, slice)
+                }
+                _ => continue,
+            };
+            let _ = is_escaped;
+            let start32 = self.pre_u32.len();
+            let Some((char_len, max_cp)) =
+                crate::core::decode_utf8_to_u32(bytes, &mut self.pre_u32)
+            else {
+                continue;
+            };
+            if char_len <= u32::MAX as usize {
+                if max_cp > 0xFFFF {
+                    if start32 <= u32::MAX as usize {
+                        self.kinds[i] = Kind::PreUcs4;
+                        self.values[i] = ((start32 as u64) << 32) | (char_len as u64);
+                        continue;
+                    }
+                } else if max_cp > 0xFF {
+                    let off = self.pre_u16.len();
+                    if off <= u32::MAX as usize {
+                        self.pre_u16.reserve(char_len);
+                        let mut d16 = unsafe { self.pre_u16.as_mut_ptr().add(off) };
+                        for &cp in &self.pre_u32[start32..] {
+                            unsafe {
+                                d16.write(cp as u16);
+                                d16 = d16.add(1);
+                            }
+                        }
+                        unsafe { self.pre_u16.set_len(off + char_len) };
+                        self.pre_u32.truncate(start32);
+                        self.kinds[i] = Kind::PreUcs2;
+                        self.values[i] = ((off as u64) << 32) | (char_len as u64);
+                        continue;
+                    }
+                } else {
+                    let off = self.pre_u8.len();
+                    if off <= u32::MAX as usize {
+                        self.pre_u8.reserve(char_len);
+                        let mut d8 = unsafe { self.pre_u8.as_mut_ptr().add(off) };
+                        for &cp in &self.pre_u32[start32..] {
+                            unsafe {
+                                d8.write(cp as u8);
+                                d8 = d8.add(1);
+                            }
+                        }
+                        unsafe { self.pre_u8.set_len(off + char_len) };
+                        self.pre_u32.truncate(start32);
+                        self.kinds[i] = Kind::PreUcs1;
+                        self.values[i] = ((off as u64) << 32) | (char_len as u64);
+                        continue;
+                    }
+                }
+            }
+            self.pre_u32.truncate(start32);
+        }
     }
 
     #[inline(always)]
@@ -484,26 +584,11 @@ fn find_record_cut(buf: &[u8], delim0: u8, standard_nl: bool) -> Option<usize> {
     if memchr::memchr(b'"', slice).is_none() {
         return Some(cand);
     }
-    let mut in_quote = false;
-    let mut i = 0usize;
-    while let Some(rel) = memchr::memchr(b'"', &slice[i..]) {
-        let q = i + rel;
-        if in_quote {
-            if slice[q + 1] == b'"' {
-                i = q + 2;
-            } else {
-                in_quote = false;
-                i = q + 1;
-            }
-        } else {
-            if q == 0 || slice[q - 1] == delim0 || matches!(slice[q - 1], b'\n' | b'\r') {
-                in_quote = true;
-            }
-            i = q + 1;
+    if let Some(in_quote) = crate::core::scanner::strict_quote_state_simd(slice, delim0) {
+        if !in_quote {
+            return Some(cand);
         }
-    }
-    if !in_quote {
-        return Some(cand);
+        return find_record_cut_exact(buf, delim0);
     }
     find_record_cut_exact(buf, delim0)
 }
@@ -794,9 +879,9 @@ fn run_producer(
 
         if !schema.header && float_pool.is_some() {
             // Parallelize scanning whenever the file continues past the first block:
-            // unquoted cast-dense files scale with available_parallelism; other multi-block
-            // files with producer-side string dedup use 2 scan workers so scanning + dedup
-            // overlap cleanly and never bottleneck a fast consumer.
+            // unquoted cast-dense files scale with available_parallelism; quoted or
+            // non-ASCII files use up to 4 workers so unescaping and UTF-8 pre-decoding
+            // never bottleneck the GIL consumer.
             let has_quote =
                 !block.escaped.is_empty() || memchr::memchr(b'"', &block.raw[..used]).is_some();
             if !has_quote && cfg.cast_auto && !block.kinds.is_empty() {
@@ -811,16 +896,19 @@ fn run_producer(
                                 | Kind::StoreStr
                                 | Kind::StoreEscapedStr
                                 | Kind::ReuseStr
+                                | Kind::PreUcs1
+                                | Kind::PreUcs2
+                                | Kind::PreUcs4
                         )
                     })
                     .count();
                 if numeric_or_bool * 3 >= block.kinds.len() {
                     workers = crate::core::worker_budget(usize::MAX, usize::MAX);
-                } else if string_pool.active_mask != 0 {
-                    workers = crate::core::worker_budget(2, usize::MAX);
+                } else {
+                    workers = crate::core::worker_budget(4, usize::MAX);
                 }
-            } else if string_pool.active_mask != 0 {
-                workers = crate::core::worker_budget(2, usize::MAX);
+            } else {
+                workers = crate::core::worker_budget(4, usize::MAX);
             }
         }
 
@@ -926,6 +1014,7 @@ fn run_producer(
         #[cfg(not(target_arch = "wasm32"))]
         {
             // 3. Parallel multi-worker block scanning with round-robin exact ordering.
+            #[allow(clippy::large_enum_variant)]
             enum WorkMsg {
                 Block {
                     block: OwnedBlock,
@@ -964,7 +1053,7 @@ fn run_producer(
                                     cut,
                                     final_block,
                                 } => {
-                                    let (scanned_block, _, _, _) = scan_owned_block(
+                                    let (mut scanned_block, _, _, _) = scan_owned_block(
                                         block,
                                         cut,
                                         final_block,
@@ -973,6 +1062,9 @@ fn run_producer(
                                         None,
                                         worker_proj.clone(),
                                     );
+                                    if !scanned_block.is_ascii {
+                                        scanned_block.predecode_non_ascii();
+                                    }
                                     if d_tx.send(Ok(scanned_block)).is_err() {
                                         break;
                                     }
@@ -1395,6 +1487,57 @@ impl BlockStreamConsumer {
                 false,
             )),
             Kind::BigInt => Ok((unsafe { new_py_bigint(py, block.bytes(kind, word))? }, true)),
+            Kind::PreUcs1 => {
+                let len = word as u32 as usize;
+                let off = (word >> 32) as usize;
+                let obj = unsafe {
+                    let o = ffi::PyUnicode_New(len as ffi::Py_ssize_t, 255);
+                    if o.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        block.pre_u8.as_ptr().add(off),
+                        ffi::PyUnicode_1BYTE_DATA(o),
+                        len,
+                    );
+                    o
+                };
+                Ok((obj, true))
+            }
+            Kind::PreUcs2 => {
+                let len = word as u32 as usize;
+                let off = (word >> 32) as usize;
+                let obj = unsafe {
+                    let o = ffi::PyUnicode_New(len as ffi::Py_ssize_t, 0xFFFF);
+                    if o.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        block.pre_u16.as_ptr().add(off),
+                        ffi::PyUnicode_2BYTE_DATA(o),
+                        len,
+                    );
+                    o
+                };
+                Ok((obj, true))
+            }
+            Kind::PreUcs4 => {
+                let len = word as u32 as usize;
+                let off = (word >> 32) as usize;
+                let obj = unsafe {
+                    let o = ffi::PyUnicode_New(len as ffi::Py_ssize_t, 0x10_FFFF);
+                    if o.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        block.pre_u32.as_ptr().add(off),
+                        ffi::PyUnicode_4BYTE_DATA(o),
+                        len,
+                    );
+                    o
+                };
+                Ok((obj, true))
+            }
         }
     }
 
@@ -1521,6 +1664,54 @@ impl BlockStreamConsumer {
                 .into_ptr()),
             Kind::Bool => Ok(unsafe { new_py_bool(word != 0) }),
             Kind::BigInt => unsafe { new_py_bigint(py, block.bytes(kind, word)) },
+            Kind::PreUcs1 => {
+                let len = word as u32 as usize;
+                let off = (word >> 32) as usize;
+                unsafe {
+                    let o = ffi::PyUnicode_New(len as ffi::Py_ssize_t, 255);
+                    if o.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        block.pre_u8.as_ptr().add(off),
+                        ffi::PyUnicode_1BYTE_DATA(o),
+                        len,
+                    );
+                    Ok(o)
+                }
+            }
+            Kind::PreUcs2 => {
+                let len = word as u32 as usize;
+                let off = (word >> 32) as usize;
+                unsafe {
+                    let o = ffi::PyUnicode_New(len as ffi::Py_ssize_t, 0xFFFF);
+                    if o.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        block.pre_u16.as_ptr().add(off),
+                        ffi::PyUnicode_2BYTE_DATA(o),
+                        len,
+                    );
+                    Ok(o)
+                }
+            }
+            Kind::PreUcs4 => {
+                let len = word as u32 as usize;
+                let off = (word >> 32) as usize;
+                unsafe {
+                    let o = ffi::PyUnicode_New(len as ffi::Py_ssize_t, 0x10_FFFF);
+                    if o.is_null() {
+                        return Err(PyErr::fetch(py));
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        block.pre_u32.as_ptr().add(off),
+                        ffi::PyUnicode_4BYTE_DATA(o),
+                        len,
+                    );
+                    Ok(o)
+                }
+            }
         }
     }
 

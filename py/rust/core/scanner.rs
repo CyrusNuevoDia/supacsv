@@ -145,6 +145,97 @@ pub(crate) fn quote_parity_odd(data: &[u8]) -> bool {
     parity != 0
 }
 
+/// Returns `Some(in_quote_at_end)` if every `"` in `data` obeys strict RFC 4180
+/// adjacency (opening quotes follow start/delim/newline/quote; closing quotes precede
+/// end/delim/newline/quote), using 64-byte SIMD `classify_window` + `prefix_xor`.
+/// Returns `None` if a permissive mid-field unquoted quote is detected so the caller
+/// can fall back to the exact byte-level scanner.
+#[inline]
+pub(crate) fn strict_quote_state_simd(data: &[u8], delim: u8) -> Option<bool> {
+    #[cfg(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
+    {
+        let len = data.len();
+        let mut pos = 0usize;
+        let mut in_quote = false;
+        let mut prev_special = true; // start of slice is a valid field boundary
+
+        while pos + 64 <= len {
+            let block = unsafe { &*(data.as_ptr().add(pos) as *const [u8; 64]) };
+            let (quotes, seps) = classify_window(block, delim);
+            let special = quotes | seps;
+            if quotes != 0 {
+                let inside = prefix_xor(quotes) ^ if in_quote { !0u64 } else { 0 };
+                let open = quotes & inside;
+                let close = quotes & !inside;
+                let prev_ok = (special << 1) | u64::from(prev_special);
+                let next_byte_special = if pos + 64 < len {
+                    let b = data[pos + 64];
+                    b == delim || b == b'\n' || b == b'\r' || b == b'"'
+                } else {
+                    true
+                };
+                let next_ok = (special >> 1) | (u64::from(next_byte_special) << 63);
+                if ((open & !prev_ok) | (close & !next_ok)) != 0 {
+                    return None;
+                }
+                in_quote = (inside >> 63) != 0;
+            }
+            prev_special = (special >> 63) != 0;
+            pos += 64;
+        }
+
+        // Scalar tail (< 64 bytes)
+        while pos < len {
+            let b = data[pos];
+            if b == b'"' {
+                if in_quote {
+                    let next_ok = if pos + 1 < len {
+                        let nb = data[pos + 1];
+                        nb == delim || nb == b'\n' || nb == b'\r' || nb == b'"'
+                    } else {
+                        true
+                    };
+                    if !next_ok {
+                        return None;
+                    }
+                    in_quote = false;
+                } else {
+                    if !prev_special {
+                        return None;
+                    }
+                    in_quote = true;
+                }
+                prev_special = true;
+            } else {
+                prev_special = b == delim || b == b'\n' || b == b'\r';
+            }
+            pos += 1;
+        }
+        Some(in_quote)
+    }
+    #[cfg(not(any(
+        all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ),
+        target_arch = "x86_64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    )))]
+    {
+        let _ = (data, delim);
+        None
+    }
+}
+
 pub fn embedded_lines(record: &[u8]) -> usize {
     // CRLF is one physical break. A final terminator already counts in end_row,
     // including the last newline of an unterminated quote accepted by csv.reader.
@@ -593,7 +684,7 @@ impl CanonicalFields {
         }
         if ends == 0 {
             if quotes != 0 {
-                self.cooldown = 64;
+                self.cooldown = 255;
             }
             return None;
         }
@@ -610,6 +701,14 @@ struct QuoteMask {
 }
 
 impl QuoteMask {
+    #[inline(always)]
+    fn skip_if_at(&mut self, pos: usize) {
+        let off = pos.wrapping_sub(self.base);
+        if off < 64 {
+            self.mask &= !(1u64 << off);
+        }
+    }
+
     #[inline(always)]
     fn next(&mut self, data: &[u8], pos: usize) -> Option<usize> {
         #[cfg(any(
@@ -1187,15 +1286,42 @@ fn scan_general<S: RowSink, const KEEP_EMPTY: bool>(
                         Some(q) => {
                             if q + 1 < len && data[q + 1] == b'"' {
                                 if keep {
-                                    scratch.extend_from_slice(&data[seg_start..q + 1]);
+                                    let seg = &data[seg_start..q + 1];
+                                    let seg_len = seg.len();
+                                    let cur = scratch.len();
+                                    if scratch.capacity() - cur < seg_len {
+                                        scratch.reserve(seg_len.max(64));
+                                    }
+                                    unsafe {
+                                        std::ptr::copy_nonoverlapping(
+                                            seg.as_ptr(),
+                                            scratch.as_mut_ptr().add(cur),
+                                            seg_len,
+                                        );
+                                        scratch.set_len(cur + seg_len);
+                                    }
                                 }
+                                quotes.skip_if_at(q + 1);
                                 has_escaped = true;
                                 pos = q + 2;
                                 seg_start = pos;
                             } else {
                                 content_end = q;
                                 if has_escaped && keep {
-                                    scratch.extend_from_slice(&data[seg_start..q]);
+                                    let seg = &data[seg_start..q];
+                                    let seg_len = seg.len();
+                                    let cur = scratch.len();
+                                    if scratch.capacity() - cur < seg_len {
+                                        scratch.reserve(seg_len);
+                                    }
+                                    unsafe {
+                                        std::ptr::copy_nonoverlapping(
+                                            seg.as_ptr(),
+                                            scratch.as_mut_ptr().add(cur),
+                                            seg_len,
+                                        );
+                                        scratch.set_len(cur + seg_len);
+                                    }
                                 }
                                 pos = q + 1;
                                 break;

@@ -43,6 +43,9 @@ pub(super) enum Kind {
     ReuseFloat,
     Bool,
     BigInt,
+    PreUcs1,
+    PreUcs2,
+    PreUcs4,
 }
 
 #[derive(Clone)]
@@ -466,7 +469,9 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                 };
                 Ok((ptr, true))
             }
-            Kind::ReuseStr => unreachable!("ReuseStr is only emitted by stream_blocks"),
+            Kind::ReuseStr | Kind::PreUcs1 | Kind::PreUcs2 | Kind::PreUcs4 => {
+                unreachable!("stream_blocks-only Kind")
+            }
             Kind::Null => Ok((unsafe { ffi::Py_None() }, false)),
             Kind::Int => {
                 let idx = word.wrapping_add(5);
@@ -589,7 +594,9 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                     Ok((ptr, true))
                 }
             }
-            Kind::ReuseStr => unreachable!("ReuseStr is only emitted by stream_blocks"),
+            Kind::ReuseStr | Kind::PreUcs1 | Kind::PreUcs2 | Kind::PreUcs4 => {
+                unreachable!("stream_blocks-only Kind")
+            }
             Kind::Null => Ok((unsafe { ffi::Py_None() }, false)),
             Kind::Int => {
                 let idx = word.wrapping_add(5);
@@ -718,7 +725,9 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                     unsafe { new_field_str(py, bytes, false) }
                 }
             }
-            Kind::ReuseStr => unreachable!("ReuseStr is only emitted by stream_blocks"),
+            Kind::ReuseStr | Kind::PreUcs1 | Kind::PreUcs2 | Kind::PreUcs4 => {
+                unreachable!("stream_blocks-only Kind")
+            }
             Kind::Null => Ok(py.None().into_ptr()),
             Kind::Int => {
                 let idx = word.wrapping_add(5);

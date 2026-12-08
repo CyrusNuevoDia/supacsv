@@ -96,6 +96,7 @@ impl Drop for ShortAsciiCache {
 /// Pre-decoded UTF-8 strings prepared in parallel outside the GIL so GIL
 /// materialization only performs `PyUnicode_New` + `memcpy`.
 pub(super) struct PredecodedUtf8 {
+    partition_offset: usize,
     meta: Vec<u64>,
     u8_buf: Vec<u8>,
     u16_buf: Vec<u16>,
@@ -115,14 +116,16 @@ impl PredecodedUtf8 {
     const KIND_UCS2: u64 = 3;
     const KIND_UCS4: u64 = 4;
     const KIND_FALLBACK: u64 = 5;
+    const KIND_SOURCE_ASCII: u64 = 6;
 
     #[inline(always)]
     fn pack_meta(kind: u64, len: usize, off: usize) -> u64 {
         (kind << Self::KIND_SHIFT) | ((len as u64) << Self::LEN_SHIFT) | (off as u64)
     }
 
-    fn with_capacity(rows: usize) -> Self {
+    fn with_capacity(rows: usize, partition_offset: usize) -> Self {
         Self {
+            partition_offset,
             meta: Vec::with_capacity(rows),
             u8_buf: Vec::new(),
             u16_buf: Vec::new(),
@@ -153,19 +156,20 @@ impl PredecodedUtf8 {
                     .push(Self::pack_meta(Self::KIND_ASCII, bytes.len(), off));
                 return;
             }
-        } else if let Ok(s) = std::str::from_utf8(bytes) {
-            // Decode directly into `u32_buf` (zero intermediate copy for UCS4 / emoji);
-            // if all codepoints fit in UCS1/UCS2, downcast and truncate `u32_buf`.
-            let start32 = self.u32_buf.len();
-            let mut max_cp = 0u32;
-            for ch in s.chars() {
-                let cp = ch as u32;
-                if cp > max_cp {
-                    max_cp = cp;
-                }
-                self.u32_buf.push(cp);
-            }
-            let char_len = self.u32_buf.len() - start32;
+        } else {
+            self.push_non_ascii(bytes);
+            return;
+        }
+        let idx = self.fallback.len();
+        self.fallback.push(bytes.to_vec());
+        self.meta.push(Self::pack_meta(Self::KIND_FALLBACK, 0, idx));
+    }
+
+    #[inline]
+    fn push_non_ascii(&mut self, bytes: &[u8]) {
+        let start32 = self.u32_buf.len();
+        if let Some((char_len, max_cp)) = crate::core::decode_utf8_to_u32(bytes, &mut self.u32_buf)
+        {
             if char_len <= Self::LEN_MASK as usize {
                 if max_cp > 0xFFFF {
                     if start32 <= u32::MAX as usize {
@@ -177,9 +181,14 @@ impl PredecodedUtf8 {
                     let off = self.u16_buf.len();
                     if off <= u32::MAX as usize {
                         self.u16_buf.reserve(char_len);
+                        let mut d16 = unsafe { self.u16_buf.as_mut_ptr().add(off) };
                         for &cp in &self.u32_buf[start32..] {
-                            self.u16_buf.push(cp as u16);
+                            unsafe {
+                                d16.write(cp as u16);
+                                d16 = d16.add(1);
+                            }
                         }
+                        unsafe { self.u16_buf.set_len(off + char_len) };
                         self.u32_buf.truncate(start32);
                         self.meta
                             .push(Self::pack_meta(Self::KIND_UCS2, char_len, off));
@@ -189,9 +198,14 @@ impl PredecodedUtf8 {
                     let off = self.u8_buf.len();
                     if off <= u32::MAX as usize {
                         self.u8_buf.reserve(char_len);
+                        let mut d8 = unsafe { self.u8_buf.as_mut_ptr().add(off) };
                         for &cp in &self.u32_buf[start32..] {
-                            self.u8_buf.push(cp as u8);
+                            unsafe {
+                                d8.write(cp as u8);
+                                d8 = d8.add(1);
+                            }
                         }
+                        unsafe { self.u8_buf.set_len(off + char_len) };
                         self.u32_buf.truncate(start32);
                         self.meta
                             .push(Self::pack_meta(Self::KIND_UCS1, char_len, off));
@@ -206,12 +220,17 @@ impl PredecodedUtf8 {
         self.meta.push(Self::pack_meta(Self::KIND_FALLBACK, 0, idx));
     }
 
+    /// Pre-decode fields from `sf` + `spills` in parallel outside the GIL.
+    /// Packs short ASCII fields contiguously into `u8_buf` for L2-resident GIL boxing
+    /// instead of striding across large `mmap` pages.
     pub(super) fn from_source(
         sf: SourceFields,
         partition_bytes: &[u8],
         spills: &StringColumn,
     ) -> Self {
-        let mut out = Self::with_capacity(sf.codes.len());
+        let non_ascii_blocks = sf.partition.non_ascii_blocks.as_deref();
+        let spills_ascii = spills.bytes.is_ascii();
+        let mut out = Self::with_capacity(sf.codes.len(), sf.partition.offset);
         if !spills.bytes.is_empty() {
             out.u32_buf.reserve(spills.bytes.len() / 2);
         } else {
@@ -224,7 +243,19 @@ impl PredecodedUtf8 {
             match code {
                 SourceFields::MISSING => out.push_opt(None),
                 SourceFields::SPILL => {
-                    out.push_bytes(spills_iter.next().unwrap().unwrap());
+                    let b = spills_iter.next().unwrap().unwrap();
+                    if spills_ascii {
+                        let off = out.u8_buf.len();
+                        if off <= u32::MAX as usize && b.len() <= Self::LEN_MASK as usize {
+                            out.u8_buf.extend_from_slice(b);
+                            out.meta
+                                .push(Self::pack_meta(Self::KIND_ASCII, b.len(), off));
+                        } else {
+                            out.push_bytes(b);
+                        }
+                    } else {
+                        out.push_bytes(b);
+                    }
                 }
                 _ => {
                     let (start, length) = if code == SourceFields::WIDE {
@@ -236,15 +267,52 @@ impl PredecodedUtf8 {
                         )
                     };
                     end = start + length;
-                    out.push_bytes(&partition_bytes[start..end]);
+                    if length == 0 {
+                        out.meta.push(Self::pack_meta(Self::KIND_ASCII, 0, 0));
+                    } else if non_ascii_blocks.is_some_and(|bits| is_range_ascii(bits, start, end))
+                    {
+                        let off = out.u8_buf.len();
+                        if off <= u32::MAX as usize && length <= Self::LEN_MASK as usize {
+                            out.u8_buf.extend_from_slice(&partition_bytes[start..end]);
+                            out.meta
+                                .push(Self::pack_meta(Self::KIND_ASCII, length, off));
+                        } else {
+                            out.push_bytes(&partition_bytes[start..end]);
+                        }
+                    } else {
+                        out.push_bytes(&partition_bytes[start..end]);
+                    }
                 }
             }
         }
         out
     }
 
+    pub(super) fn from_encoder(enc: StringEncoder, spills: &StringColumn) -> Self {
+        let mut keys: Vec<Option<Box<[u8]>>> = vec![None; enc.dictionary.len()];
+        for (key, code) in enc.dictionary {
+            keys[usize::from(code) - 1] = Some(key);
+        }
+        let mut out = Self::with_capacity(enc.codes.len(), 0);
+        if !spills.bytes.is_empty() {
+            out.u32_buf.reserve(spills.bytes.len() / 2);
+        }
+        let mut spills_iter = spills.values();
+        for code in enc.codes {
+            if code == 0 {
+                out.push_opt(None);
+            } else if code == SPILL {
+                out.push_bytes(spills_iter.next().unwrap().unwrap());
+            } else {
+                let bytes = keys[usize::from(code) - 1].as_deref().unwrap();
+                out.push_bytes(bytes);
+            }
+        }
+        out
+    }
+
     pub(super) fn from_string_column(sc: &StringColumn) -> Self {
-        let mut out = Self::with_capacity(sc.ends.len());
+        let mut out = Self::with_capacity(sc.ends.len(), 0);
         for value in sc.values() {
             out.push_opt(value);
         }
@@ -260,12 +328,13 @@ impl PredecodedUtf8 {
         py: Python<'_>,
         seq: &Bound<'_, PyAny>,
         index: usize,
+        source: &[u8],
         frozen: bool,
     ) -> PyResult<usize> {
         if frozen {
-            self.fill_inner::<true>(py, seq.as_ptr(), index)
+            self.fill_inner::<true>(py, seq.as_ptr(), index, source)
         } else {
-            self.fill_inner::<false>(py, seq.as_ptr(), index)
+            self.fill_inner::<false>(py, seq.as_ptr(), index, source)
         }
     }
 
@@ -274,7 +343,9 @@ impl PredecodedUtf8 {
         py: Python<'_>,
         seq_ptr: *mut ffi::PyObject,
         mut index: usize,
+        source: &[u8],
     ) -> PyResult<usize> {
+        let src_base = self.partition_offset;
         for entry in self.meta {
             let kind = entry >> Self::KIND_SHIFT;
             let len = ((entry >> Self::LEN_SHIFT) & Self::LEN_MASK) as usize;
@@ -283,6 +354,12 @@ impl PredecodedUtf8 {
                 Self::KIND_NONE => new_py_none(py),
                 Self::KIND_ASCII => unsafe {
                     new_compact_ascii_str(py, self.u8_buf.get_unchecked(off..off + len))?
+                },
+                Self::KIND_SOURCE_ASCII => unsafe {
+                    new_compact_ascii_str(
+                        py,
+                        source.get_unchecked(src_base + off..src_base + off + len),
+                    )?
                 },
                 Self::KIND_UCS1 => unsafe {
                     let obj = ffi::PyUnicode_New(len as ffi::Py_ssize_t, 255);
@@ -386,7 +463,7 @@ impl WorkerStrings {
         match self {
             Self::Small(s) | Self::Repeated(s) => s.fill(py, seq, index, spills, frozen),
             Self::Source(s) => s.fill(py, seq, index, source, spills, frozen, short_cache),
-            Self::Predecoded(p) => p.fill(py, seq, index, frozen),
+            Self::Predecoded(p) => p.fill(py, seq, index, source, frozen),
         }
     }
 }
@@ -613,6 +690,22 @@ impl SourceFields {
     ) -> PyResult<usize> {
         let part = self.partition;
         let bytes = &source[part.offset..part.offset + part.length];
+        if spills.ends.is_empty() && self.wide.is_empty() {
+            let mut end = 0usize;
+            for code in self.codes {
+                let obj = if code == Self::MISSING {
+                    new_py_none(py)
+                } else {
+                    let start = end + (code as usize & Self::DELTA_MASK);
+                    let length = (code >> 24) as usize;
+                    end = start + length;
+                    cache.get_or_insert(py, unsafe { bytes.get_unchecked(start..end) })?
+                };
+                unsafe { set_seq_item_unchecked(seq_ptr, index, obj, FROZEN) };
+                index += 1;
+            }
+            return Ok(index);
+        }
         let mut end = 0usize;
         let mut wide = self.wide.into_iter();
         let mut spills_iter = spills.values();
@@ -721,6 +814,7 @@ pub(super) struct StringEncoder {
     codes: Vec<u16>,
     dictionary: std::collections::HashMap<Box<[u8]>, u16>,
     misses: u8,
+    hits: u32,
     short: Vec<ShortSpelling>,
 }
 
@@ -730,12 +824,18 @@ impl StringEncoder {
             codes: Vec::with_capacity(rows),
             dictionary: std::collections::HashMap::with_capacity(distinct),
             misses: 0,
+            hits: 0,
             short: if distinct <= 16 {
                 vec![ShortSpelling::default(); (distinct * 16).clamp(64, 256).next_power_of_two()]
             } else {
                 Vec::new()
             },
         }
+    }
+
+    #[inline]
+    pub(super) fn bailed_out(&self) -> bool {
+        self.misses >= 64
     }
 
     // A false return tells the collector to append this cell to its spill arena.
@@ -753,6 +853,7 @@ impl StringEncoder {
                     && slot.tail == tail
                 {
                     self.misses = 0;
+                    self.hits = self.hits.saturating_add(1);
                     self.codes.push(slot.code);
                     return true;
                 }
@@ -762,10 +863,17 @@ impl StringEncoder {
             };
             if let Some(&id) = self.dictionary.get(bytes) {
                 self.misses = 0;
+                self.hits = self.hits.saturating_add(1);
                 code = id;
             } else if self.dictionary.len() < 2048 {
-                code = self.dictionary.len() as u16 + 1;
-                self.dictionary.insert(bytes.into(), code);
+                if self.dictionary.len() >= 64 && self.hits < 16 {
+                    // Late cardinality drift (e.g. prefix was repeated, tail is unique):
+                    // stop allocating dictionary entries and spill directly.
+                    self.misses = 64;
+                } else {
+                    code = self.dictionary.len() as u16 + 1;
+                    self.dictionary.insert(bytes.into(), code);
+                }
             } else {
                 self.misses += 1;
             }
@@ -792,13 +900,51 @@ impl StringEncoder {
         self,
         py: Python<'_>,
         seq: &Bound<'_, PyAny>,
-        mut index: usize,
+        index: usize,
         spills: &StringColumn,
         frozen: bool,
+    ) -> PyResult<usize> {
+        if frozen {
+            self.fill_inner::<true>(py, seq.as_ptr(), index, spills)
+        } else {
+            self.fill_inner::<false>(py, seq.as_ptr(), index, spills)
+        }
+    }
+
+    fn fill_inner<const FROZEN: bool>(
+        self,
+        py: Python<'_>,
+        seq_ptr: *mut ffi::PyObject,
+        mut index: usize,
+        spills: &StringColumn,
     ) -> PyResult<usize> {
         let mut keys = vec![None; self.dictionary.len()];
         for (key, code) in self.dictionary {
             keys[usize::from(code) - 1] = Some(key);
+        }
+        if spills.ends.is_empty() {
+            // No spills: dictionary codes 1..=len were encountered in exact order,
+            // so eager decoding preserves first-error order and enables a branchless loop.
+            let mut pool: Vec<Bound<'_, PyAny>> = Vec::with_capacity(keys.len() + 1);
+            let mut ptrs: Vec<*mut ffi::PyObject> = Vec::with_capacity(keys.len() + 1);
+            let none = py.None().into_bound(py);
+            ptrs.push(none.as_ptr());
+            pool.push(none);
+            for key in &keys {
+                let bytes = key.as_deref().unwrap();
+                let obj = unsafe { new_field_str(py, bytes, false)? };
+                ptrs.push(obj);
+                pool.push(unsafe { Bound::from_owned_ptr(py, obj) });
+            }
+            for code in self.codes {
+                let ptr = unsafe { *ptrs.get_unchecked(usize::from(code)) };
+                unsafe {
+                    ffi::Py_INCREF(ptr);
+                    set_seq_item_unchecked(seq_ptr, index, ptr, FROZEN);
+                }
+                index += 1;
+            }
+            return Ok(index);
         }
         let mut pool = Vec::with_capacity(keys.len() + 1);
         pool.push(py.None().into_bound(py));
@@ -819,7 +965,7 @@ impl StringEncoder {
                 }
                 pool[id].clone().into_ptr()
             };
-            unsafe { set_seq_item_unchecked(seq.as_ptr(), index, obj, frozen) };
+            unsafe { set_seq_item_unchecked(seq_ptr, index, obj, FROZEN) };
             index += 1;
         }
         Ok(index)

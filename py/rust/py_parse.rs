@@ -1363,16 +1363,27 @@ struct StringColumn {
     // Each start is the previous nonmissing end. A missing cell stores usize::MAX;
     // a present empty string repeats the previous end.
     ends: Vec<usize>,
+    known_ascii: bool,
 }
 
 impl StringColumn {
     #[inline]
     fn push(&mut self, bytes: &[u8]) {
-        if let Some(worker) = &mut self.worker
-            && worker.push(bytes)
-        {
-            return;
+        if let Some(worker) = &mut self.worker {
+            if worker.push(bytes) {
+                return;
+            }
+            if self.ends.is_empty() {
+                self.ends.reserve(512);
+                self.bytes.reserve(16 * 1024);
+            }
         }
+        self.bytes.extend_from_slice(bytes);
+        self.ends.push(self.bytes.len());
+    }
+
+    #[inline(always)]
+    fn push_owned_bytes(&mut self, bytes: &[u8]) {
         self.bytes.extend_from_slice(bytes);
         self.ends.push(self.bytes.len());
     }
@@ -1432,24 +1443,26 @@ impl ColStorage {
             ColStorage::Int(v) => {
                 strings.ends.reserve(v.len() + 16);
                 strings.bytes.reserve(v.len().saturating_mul(8));
+                strings.known_ascii = true;
                 for x in v {
-                    let s = ibuf.format(x).as_bytes();
-                    strings.push(s);
+                    strings.push_owned_bytes(ibuf.format(x).as_bytes());
                 }
             }
             ColStorage::Float(v) => {
                 strings.ends.reserve(v.len() + 16);
                 strings.bytes.reserve(v.len().saturating_mul(12));
+                strings.known_ascii = true;
                 let mut fbuf = [0u8; 32];
                 for x in v {
-                    strings.push(crate::core::float_fmt::format_f64_py(x, &mut fbuf));
+                    strings.push_owned_bytes(crate::core::float_fmt::format_f64_py(x, &mut fbuf));
                 }
             }
             ColStorage::Bool(v) => {
                 strings.ends.reserve(v.len() + 16);
+                strings.known_ascii = true;
                 for b in v {
                     let s: &[u8] = if b != 0 { b"true" } else { b"false" };
-                    strings.push(s);
+                    strings.push_owned_bytes(s);
                 }
             }
             ColStorage::Str(existing) => {
@@ -1462,16 +1475,18 @@ impl ColStorage {
                 for item in items {
                     match item {
                         ColVal::None => strings.ends.push(usize::MAX),
-                        ColVal::Int(x) => strings.push(ibuf.format(x).as_bytes()),
-                        ColVal::BigInt(b) => strings.push(&b),
+                        ColVal::Int(x) => strings.push_owned_bytes(ibuf.format(x).as_bytes()),
+                        ColVal::BigInt(b) => strings.push_owned_bytes(&b),
                         ColVal::Float(x) => {
-                            strings.push(crate::core::float_fmt::format_f64_py(x, &mut fbuf));
+                            strings.push_owned_bytes(crate::core::float_fmt::format_f64_py(
+                                x, &mut fbuf,
+                            ));
                         }
                         ColVal::Bool(b) => {
                             let s: &[u8] = if b { b"true" } else { b"false" };
-                            strings.push(s);
+                            strings.push_owned_bytes(s);
                         }
-                        ColVal::Str(b) => strings.push(&b),
+                        ColVal::Str(b) => strings.push_owned_bytes(&b),
                     }
                 }
             }
@@ -1548,6 +1563,7 @@ impl ColStorage {
                     worker: None,
                     bytes: Vec::with_capacity(bytes.len().max(64)),
                     ends: Vec::with_capacity(64),
+                    known_ascii: false,
                 };
                 strings.push(bytes);
                 *self = ColStorage::Str(strings);
