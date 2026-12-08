@@ -4,7 +4,11 @@ import {
   encodeHeaderRow,
   escapeTemplateText,
   writeInt32,
+  writeUtf8Quoted,
   createF64ByteWriter,
+  acquireF64Cache,
+  releaseF64Cache,
+  writeF64Cached,
 } from "./encode-fields";
 import { createWASMEncodeBytes } from "./wasm-encode-bytes";
 import { STATIC_ENCODE_MODULE, STATIC_WASM_ENCODE } from "./wasm-encode-module";
@@ -34,7 +38,7 @@ export function isColumnarInput<T>(data: T): data is Extract<T, CSVColumnarEncod
 }
 
 const SAFE_IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
-const JIT_MAX_KEYS = 256;
+const JIT_MAX_KEYS = 1024;
 const JIT_TILE_COLS = 64;
 const JIT_CACHE_MAX = 64;
 const TREE_BATCH_SIZE = 256;
@@ -79,8 +83,8 @@ function encodeRangeToBytes<Data, Extra extends Array<unknown>>(
   if (firstEnd >= end) {return firstBytes;}
 
   const estPerRow = Math.ceil((firstBytes.byteLength / BYTES_BATCH_ROWS) * 1.15);
-  let cap = Math.max(firstBytes.byteLength * 2, estPerRow * rowCount + 4096);
-  let out = USE_NODE_BUFFER ? Buffer.allocUnsafe(cap) : new Uint8Array(cap);
+  let cap = Math.max(firstBytes.byteLength + 4096, estPerRow * rowCount + 4096);
+  let out: Uint8Array = USE_NODE_BUFFER ? Buffer.allocUnsafe(cap) : new Uint8Array(cap);
   out.set(firstBytes, 0);
   let offset = firstBytes.byteLength;
   const encoder = USE_NODE_BUFFER ? null : (utf8Encoder ??= new TextEncoder());
@@ -90,10 +94,8 @@ function encodeRangeToBytes<Data, Extra extends Array<unknown>>(
     const chunkStr = write(data, r, stop, "", true, formatDecimal, ...extra);
     const maxBytes = chunkStr.length * 3;
     if (offset + maxBytes > cap) {
-      while (offset + maxBytes > cap) {cap = Math.max(cap * 2, offset + maxBytes + 4096);}
-      const grown = USE_NODE_BUFFER ? Buffer.allocUnsafe(cap) : new Uint8Array(cap);
-      grown.set(out.subarray(0, offset), 0);
-      out = grown;
+      out = growUint8Array(out, offset, offset + maxBytes, 4096);
+      cap = out.byteLength;
     }
     if (USE_NODE_BUFFER) {
       offset += (out as Buffer).write(chunkStr, offset, "utf8");
@@ -1146,10 +1148,31 @@ function createTextPageEncoder() {
       if (range === null) {return null;}
       return output.slice(range[0], range[1]);
     },
+    encodeRange(raw: string, sizes: Int32Array, rows: number, width: number, delim: string, nl: string, prefix: boolean): Uint8Array | null {
+      const range = encodeRaw(raw, sizes, rows, width, delim, nl, prefix);
+      if (range === null) {return null;}
+      return output.subarray(range[0], range[1]);
+    },
   };
 }
 
 let encodeTextPage: ReturnType<typeof createTextPageEncoder> | null | undefined;
+
+function getWASMEncoder(): ReturnType<typeof createTextPageEncoder> | null {
+  if (encodeTextPage === undefined) {
+    try {
+      encodeTextPage = createTextPageEncoder();
+    } catch {
+      encodeTextPage = null;
+    }
+  }
+  return encodeTextPage;
+}
+
+function calcPageRows(avgRowChars: number, kLen: number): number {
+  const maxPageRows = Math.min(PAGE_ROWS, Math.floor(8192 / kLen));
+  return Math.max(16, Math.min(maxPageRows, Math.floor(110_000 / Math.max(1, avgRowChars))));
+}
 
 function sampleTextPageStats(
   data: ReadonlyArray<Record<string, unknown>>,
@@ -1163,6 +1186,8 @@ function sampleTextPageStats(
   let nonAsciiRows = 0;
   let nonLatin1Rows = 0;
   let totalChars = 0;
+  let strCells = 0;
+  let strChars = 0;
   for (let s = 0; s < samples; s++) {
     const row = data[s === samples - 1 ? end - 1 : start + s * step];
     if (!row) {continue;}
@@ -1177,6 +1202,8 @@ function sampleTextPageStats(
       }
       const v: unknown = desc && "value" in desc ? desc.value : undefined;
       if (typeof v === "string") {
+        strCells++;
+        strChars += v.length;
         totalChars += v.length;
         if (!foundNonLatin1) {
           for (let i = 0; i < v.length; i++) {
@@ -1199,7 +1226,14 @@ function sampleTextPageStats(
     if (foundNonAscii) {nonAsciiRows++;}
     if (foundNonLatin1) {nonLatin1Rows++;}
   }
-  return { nonAsciiRows, nonLatin1Rows, avgRowChars: Math.ceil(totalChars / Math.max(1, samples)) };
+  const denom = Math.max(1, samples);
+  return {
+    nonAsciiRows,
+    nonLatin1Rows,
+    avgRowChars: Math.ceil(totalChars / denom),
+    avgStrLen: strCells > 0 ? strChars / strCells : 0,
+    strRatio: strCells / Math.max(1, denom * keys.length),
+  };
 }
 
 function writeLatin1QuotedStr(buf: Uint8Array, p: number, s: string, delimCode: number): number {
@@ -1210,26 +1244,6 @@ function writeLatin1QuotedStr(buf: Uint8Array, p: number, s: string, delimCode: 
     if (c > 255) {return -1;}
     buf[p++] = c;
     if (c === 34) {buf[p++] = 34;}
-  }
-  buf[p++] = 34;
-  buf[p++] = delimCode;
-  return p;
-}
-
-function writeUtf8QuotedStr(buf: Uint8Array, p: number, s: string, delimCode: number): number {
-  const len = s.length;
-  buf[p++] = 34;
-  for (let i = 0; i < len; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 128) {
-      buf[p++] = c;
-      if (c === 34) {buf[p++] = 34;}
-    } else if (c < 2048) {
-      buf[p++] = 0xc0 | (c >> 6);
-      buf[p++] = 0x80 | (c & 0x3f);
-    } else {
-      return -1;
-    }
   }
   buf[p++] = 34;
   buf[p++] = delimCode;
@@ -1251,7 +1265,7 @@ function createLatin1BufferEncoder(
   const cellLines = keys.map((key, i) =>
     `v=${propAccessExpr(key)};` +
     `if(typeof v==="string"){` +
-    `n=(v.length<<1)+4;` +
+    `n=v.length*3+4;` +
     `if(p+n>${bufSize}){if(rs>0){fl(rs);b.copyWithin(0,rs,p);p-=rs;rs=0;}if(p+n>${bufSize})break row;}` +
     `p=ws(b,p,v,${delimCode});if(p<0)break row;` +
     `}else if(typeof v==="number"){p=(v|0)===v?wi(b,p,v,${delimCode}):wn(b,vw,p,v,${i});` +
@@ -1299,11 +1313,11 @@ function createLatin1BufferEncoder(
 
   try {
     return (new Function("wi", "wn", "wl", "wu", "er", "keys", "delim", "nl", "fb", "toU", "cat", "toB", body) as (
-      wi: typeof writeInt32, wn: typeof writeFloat, wl: typeof writeLatin1QuotedStr, wu: typeof writeUtf8QuotedStr,
+      wi: typeof writeInt32, wn: typeof writeFloat, wl: typeof writeLatin1QuotedStr, wu: typeof writeUtf8Quoted,
       er: typeof encodeObjectRowDefault, k: ReadonlyArray<string>, d: string, n: string,
       fb: CompiledObjectTreeFn, toU: typeof encodeUTF8, cat: typeof concatUint8Arrays, toB: typeof encodeRangeToBytes
     ) => CompiledObjectTreeFn)(
-      writeInt32, writeFloat, writeLatin1QuotedStr, writeUtf8QuotedStr, encodeObjectRowDefault,
+      writeInt32, writeFloat, writeLatin1QuotedStr, writeUtf8Quoted, encodeObjectRowDefault,
       keys, delim, nl, fallback, encodeUTF8, concatUint8Arrays, encodeRangeToBytes
     );
   } catch {
@@ -1335,6 +1349,50 @@ function renderTextPage(
   return parts.join("");
 }
 
+function collectWasmPage(
+  data: ReadonlyArray<Record<string, unknown>>,
+  keys: ReadonlyArray<string>,
+  intCols: Uint8Array,
+  first: number,
+  stop: number,
+  sizes: Int32Array,
+  parts: Array<string>
+): string {
+  const kLen = keys.length;
+  let n = 0;
+  let t = 0;
+  for (let r = first; r < stop; r++) {
+    const o = data[r]!;
+    for (let c = 0; c < kLen; c++) {
+      const v = o[keys[c]!];
+      if (typeof v === "string") {
+        parts[n++] = v;
+        sizes[t + c] = ~v.length;
+      } else if (intCols[c] && typeof v === "number" && (v >>> 0) === v && v <= 2_147_483_615) {
+        sizes[t + c] = v + 32;
+      } else {
+        const isNull = v === null || v === undefined;
+        const s = isNull ? "" : String(v);
+        parts[n++] = s;
+        sizes[t + c] = !isNull && typeof v !== "number" && typeof v !== "boolean" ? ~s.length : s.length;
+      }
+    }
+    t += kLen;
+  }
+  parts.length = n;
+  const raw = parts.join("");
+  parts.length = 0;
+  return raw;
+}
+
+function growUint8Array(buf: Uint8Array, used: number, minCap: number, pad: number): Uint8Array {
+  let cap = buf.byteLength;
+  while (cap < minCap) {cap = Math.max(cap * 2, minCap + pad);}
+  const next = USE_NODE_BUFFER ? Buffer.allocUnsafe(cap) : new Uint8Array(cap);
+  next.set(buf.subarray(0, used), 0);
+  return next;
+}
+
 function withInterpretedTextPages(
   fallback: SessionWriter<ReadonlyArray<Record<string, unknown>>>,
   keys: ReadonlyArray<string>,
@@ -1342,75 +1400,437 @@ function withInterpretedTextPages(
   delim: string,
   nl: string
 ): SessionWriter<ReadonlyArray<Record<string, unknown>>> {
-  if (keys.length < 4 || keys.length > JIT_TILE_COLS || tags.includes("q") || tags.split("s").length - 1 < keys.length / 2 ||
-      delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) {return fallback;}
+  let strColCount = 0;
+  for (let i = 0; i < tags.length; i++) {
+    if (tags[i] === "s" || tags[i] === "q") {strColCount++;}
+  }
+  if (
+    keys.length < 4 ||
+    keys.length > JIT_TILE_COLS ||
+    (USE_ROPE_CONCAT && tags.includes("q")) ||
+    strColCount < keys.length / 2 ||
+    delim.length !== 1 ||
+    delim.charCodeAt(0) > 127 ||
+    (nl !== "\n" && nl !== "\r\n")
+  ) {
+    return fallback;
+  }
   const kLen = keys.length;
-  const pageRows = Math.min(PAGE_ROWS, Math.floor(8192 / kLen));
+  const maxPageRows = Math.min(PAGE_ROWS, Math.floor(8192 / kLen));
   const intCols = new Uint8Array(kLen);
   for (let i = 0; i < kLen; i++) {
     const t = tags[i];
     if (t === "n" || t === "p" || t === "i") {intCols[i] = 1;}
   }
-  const sharedSizes = new Int32Array(pageRows * kLen);
+  const sharedSizes = new Int32Array(maxPageRows * kLen);
   const sharedParts: Array<string> = [];
+  let inUse = false;
   return (data, start, end, hdr, hasHdr, fmt, esc, arrFallback, d) => {
-    if (end - start >= 1024 && encodeTextPage !== null && sampleTextPageStats(data, keys, start, end).nonAsciiRows < 2) {
-      if (encodeTextPage === undefined) {
-        try {
-          encodeTextPage = createTextPageEncoder();
-        } catch {
-          encodeTextPage = null;
-        }
-      }
-      if (encodeTextPage) {
-        let out = hdr;
-        let consecMisses = 0;
-        let misses = 0;
-        for (let r = start; r < end;) {
-          const first = r;
-          const stop = Math.min(r + pageRows, end);
-          const prefix = hasHdr || first !== start;
-          let n = 0;
-          let t = 0;
-          for (; r < stop; r++) {
-            const o = data[r]!;
-            for (let c = 0; c < kLen; c++) {
-              const v = o[keys[c]!];
-              if (intCols[c] && typeof v === "number" && (v >>> 0) === v && v <= 2_147_483_615) {
-                sharedSizes[t + c] = v + 32;
-              } else if (typeof v === "string") {
-                sharedParts[n++] = v;
-                sharedSizes[t + c] = ~v.length;
-              } else {
-                const isNullish = v === null || v === undefined;
-                const s = isNullish ? "" : String(v);
-                sharedParts[n++] = s;
-                sharedSizes[t + c] = !isNullish && typeof v !== "number" && typeof v !== "boolean" ? ~s.length : s.length;
+    if (end - start >= 1024 && encodeTextPage !== null) {
+      const stats = sampleTextPageStats(data, keys, start, end);
+      if (stats.nonAsciiRows < 2) {
+        const page = getWASMEncoder();
+        if (page !== null) {
+          const curPageRows = calcPageRows(stats.avgRowChars, kLen);
+          const local = inUse;
+          const sizes = local ? new Int32Array(curPageRows * kLen) : sharedSizes;
+          const parts = local ? [] : sharedParts;
+          if (!local) {inUse = true;}
+          try {
+            let out = hdr;
+            let consecMisses = 0;
+            let misses = 0;
+            for (let r = start; r < end;) {
+              const first = r;
+              const stop = Math.min(r + curPageRows, end);
+              const prefix = hasHdr || first !== start;
+              const raw = collectWasmPage(data, keys, intCols, first, stop, sizes, parts);
+              r = stop;
+              const block = page.encodeString(raw, sizes, stop - first, kLen, delim, nl, prefix);
+              if (block === null) {
+                out += renderTextPage(raw, sizes, stop - first, kLen, delim, nl, prefix);
+                consecMisses++;
+                misses++;
+                if (consecMisses >= 2 || misses >= 4) {
+                  return r < end ? fallback(data, r, end, out, true, fmt, esc, arrFallback, d) : out;
+                }
+                continue;
               }
+              consecMisses = 0;
+              out += block;
             }
-            t += kLen;
+            return out;
+          } finally {
+            parts.length = 0;
+            if (!local) {inUse = false;}
           }
-          sharedParts.length = n;
-          const raw = sharedParts.join("");
-          sharedParts.length = 0;
-          const block = encodeTextPage.encodeString(raw, sharedSizes, r - first, kLen, delim, nl, prefix);
-          if (block === null) {
-            out += renderTextPage(raw, sharedSizes, r - first, kLen, delim, nl, prefix);
-            consecMisses++;
-            misses++;
-            if (consecMisses >= 2 || misses >= 4) {
-              return r < end ? fallback(data, r, end, out, true, fmt, esc, arrFallback, d) : out;
-            }
-            continue;
-          }
-          consecMisses = 0;
-          out += block;
         }
-        return out;
       }
     }
     return fallback(data, start, end, hdr, hasHdr, fmt, esc, arrFallback, d);
   };
+}
+
+const FLAT_BYTES_BATCH = 512;
+
+function encodeFlatObjectRange(
+  data: ReadonlyArray<Record<string, unknown>>,
+  keys: ReadonlyArray<string>,
+  start: number,
+  end: number,
+  headerBytes: Uint8Array | null,
+  hasHeader: boolean,
+  delim: string,
+  nl: string,
+  estRowBytes: number
+): Uint8Array {
+  const kLen = keys.length;
+  const qDelim = '"' + delim;
+  const delimQ = delim + '"';
+  const qDelimQ = '"' + delim + '"';
+  const encoder = USE_NODE_BUFFER ? null : (utf8Encoder ??= new TextEncoder());
+  const hdrLen = headerBytes !== null ? headerBytes.byteLength : 0;
+  const initCap = hdrLen + (end - start) * estRowBytes + 4096;
+  let out: Uint8Array = USE_NODE_BUFFER ? Buffer.allocUnsafe(initCap) : new Uint8Array(initCap);
+  let offset = 0;
+  if (hdrLen > 0) {
+    out.set(headerBytes!, 0);
+    offset = hdrLen;
+  }
+
+  const flatBatch = Math.max(16, Math.min(FLAT_BYTES_BATCH, Math.floor(262_144 / Math.max(1, estRowBytes))));
+  const rowStrs = new Array<string>(flatBatch);
+  let needLeadingNl = hasHeader;
+  for (let r = start; r < end;) {
+    const stop = Math.min(end, r + flatBatch);
+    let n = 0;
+    for (; r < stop; r++) {
+      const o = data[r]!;
+      let line = "";
+      let prevQ = false;
+      for (let c = 0; c < kLen; c++) {
+        const v = o[keys[c]!];
+        if (typeof v === "number" || typeof v === "boolean") {
+          line += (c === 0 ? "" : (prevQ ? qDelim : delim)) + v;
+          prevQ = false;
+        } else if (v === null || v === undefined) {
+          if (c > 0) {line += prevQ ? qDelim : delim;}
+          prevQ = false;
+        } else {
+          const sv = typeof v === "string" ? v : String(v);
+          line += (c === 0 ? '"' : (prevQ ? qDelimQ : delimQ)) + escapeQuotes(sv);
+          prevQ = true;
+        }
+      }
+      if (prevQ) {line += '"';}
+      rowStrs[n++] = line;
+    }
+    rowStrs.length = n;
+    const chunkStr = needLeadingNl ? nl + rowStrs.join(nl) : rowStrs.join(nl);
+    needLeadingNl = true;
+    const need = chunkStr.length * 3;
+    if (offset + need > out.byteLength) {out = growUint8Array(out, offset, offset + need, 4096);}
+    if (USE_NODE_BUFFER) {
+      offset += (out as Buffer).write(chunkStr, offset, "utf8");
+    } else {
+      offset += encoder!.encodeInto(chunkStr, out.subarray(offset)).written;
+    }
+  }
+  return new Uint8Array(out.buffer, out.byteOffset, offset);
+}
+
+interface DirectBufState {
+  buf: Uint8Array;
+  view: DataView | null;
+  p: number;
+}
+
+function growDirectState(
+  state: DirectBufState,
+  p: number,
+  need: number,
+  rowMargin: number,
+  needView: boolean
+): Uint8Array {
+  const buf = growUint8Array(state.buf, p, p + need + rowMargin, 32_768);
+  state.buf = buf;
+  if (needView) {state.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);}
+  return buf;
+}
+
+function writeDirectOtherCell(
+  state: DirectBufState,
+  p: number,
+  v: unknown,
+  delimCode: number,
+  rowMargin: number,
+  needView: boolean
+): number {
+  const s = String(v);
+  const need = s.length * 3 + 4;
+  const buf = p + need > state.buf.byteLength
+    ? growDirectState(state, p, need, rowMargin, needView)
+    : state.buf;
+  return writeUtf8Quoted(buf, p, s, delimCode);
+}
+
+function encodeDirectBatch(
+  data: ReadonlyArray<Record<string, unknown>>,
+  keys: ReadonlyArray<string>,
+  kLen: number,
+  start: number,
+  stop: number,
+  state: DirectBufState,
+  delimCode: number,
+  crlf: boolean,
+  rowMargin: number,
+  f64Cache: ReturnType<typeof acquireF64Cache> | null,
+  firstRow: boolean
+): void {
+  let buf = state.buf;
+  let p = state.p;
+  const needView = f64Cache !== null;
+
+  for (let r = start; r < stop; r++) {
+    if (p + rowMargin > buf.byteLength) {
+      buf = growDirectState(state, p, rowMargin, rowMargin, needView);
+    }
+    if (firstRow) {
+      firstRow = false;
+    } else {
+      if (crlf) {buf[p++] = 13;}
+      buf[p++] = 10;
+    }
+    const o = data[r]!;
+    for (let c = 0; c < kLen; c++) {
+      const v = o[keys[c]!];
+      if (typeof v === "string") {
+        const need = v.length * 3 + 4;
+        if (p + need > buf.byteLength) {
+          buf = growDirectState(state, p, need, rowMargin, needView);
+        }
+        p = writeUtf8Quoted(buf, p, v, delimCode);
+      } else if (typeof v === "number") {
+        if ((v | 0) === v) {
+          p = writeInt32(buf, p, v, delimCode);
+        } else if (f64Cache !== null) {
+          p = writeF64Cached(f64Cache, buf, state.view!, p, v, c);
+        } else {
+          const s = String(v);
+          for (let i = 0; i < s.length; i++) {buf[p++] = s.charCodeAt(i);}
+          buf[p++] = delimCode;
+        }
+      } else if (v === null || v === undefined) {
+        buf[p++] = delimCode;
+      } else if (typeof v === "boolean") {
+        const s = v ? "true" : "false";
+        for (let i = 0; i < s.length; i++) {buf[p++] = s.charCodeAt(i);}
+        buf[p++] = delimCode;
+      } else {
+        p = writeDirectOtherCell(state, p, v, delimCode, rowMargin, needView);
+        buf = state.buf;
+      }
+    }
+    p--; // Drop trailing delimiter.
+  }
+  state.p = p;
+}
+
+function encodeDirectObjectRange(
+  data: ReadonlyArray<Record<string, unknown>>,
+  keys: ReadonlyArray<string>,
+  start: number,
+  end: number,
+  headerBytes: Uint8Array | null,
+  hasHeader: boolean,
+  delimCode: number,
+  crlf: boolean,
+  estRowBytes: number,
+  useFloatCache: boolean
+): Uint8Array {
+  const kLen = keys.length;
+  const hdrLen = headerBytes !== null ? headerBytes.byteLength : 0;
+  const rowMargin = kLen * 32 + 64;
+  const pad = end - start < 256 ? 512 : 4096;
+  const initCap = Math.max(hdrLen + (end - start) * estRowBytes + pad, hdrLen + rowMargin + pad);
+  const initBuf: Uint8Array = USE_NODE_BUFFER ? Buffer.allocUnsafe(initCap) : new Uint8Array(initCap);
+  const f64Cache = useFloatCache ? acquireF64Cache(delimCode, kLen) : null;
+  const state: DirectBufState = {
+    buf: initBuf,
+    view: f64Cache !== null ? new DataView(initBuf.buffer, initBuf.byteOffset, initBuf.byteLength) : null,
+    p: 0,
+  };
+  if (hdrLen > 0) {
+    initBuf.set(headerBytes!, 0);
+    state.p = hdrLen;
+  }
+
+  const batchRows = kLen > 64 ? 64 : 256;
+  try {
+    let firstRow = !hasHeader;
+    for (let r = start; r < end; r += batchRows) {
+      const stop = r + batchRows < end ? r + batchRows : end;
+      encodeDirectBatch(data, keys, kLen, r, stop, state, delimCode, crlf, rowMargin, f64Cache, firstRow);
+      firstRow = false;
+    }
+    return new Uint8Array(state.buf.buffer, state.buf.byteOffset, state.p);
+  } finally {
+    if (f64Cache !== null) {releaseF64Cache(f64Cache);}
+  }
+}
+
+function withInterpretedBytesEncoder(
+  base: SessionWriter<ReadonlyArray<Record<string, unknown>>>,
+  keys: ReadonlyArray<string>,
+  tags: string | null,
+  delim: string,
+  nl: string,
+  totalRows: number
+): SessionWriter<ReadonlyArray<Record<string, unknown>>> {
+  const kLen = keys.length;
+  const asciiDelimNl =
+    delim.length === 1 && delim.charCodeAt(0) <= 127 && (nl === "\n" || nl === "\r\n");
+  const delimCode = asciiDelimNl ? delim.charCodeAt(0) : 0;
+  const crlf = nl === "\r\n";
+
+  let initialized = false;
+  let engine: 1 | 2 | 3 = 3;
+  let estRowBytes = Math.max(16, kLen * 8 + 4);
+  let wasmPage: ReturnType<typeof createTextPageEncoder> | null = null;
+  let pageRows = 0;
+  let intCols: Uint8Array | null = null;
+  let sharedWasmSizes: Int32Array | null = null;
+  let sharedWasmParts: Array<string> | null = null;
+  let wasmInUse = false;
+  let useFloatCache = false;
+
+  const initEngine = (
+    data: ReadonlyArray<Record<string, unknown>>,
+    start: number,
+    end: number
+  ) => {
+    initialized = true;
+    const nRows = Math.max(totalRows, end - start);
+    if (nRows < 256) {
+      estRowBytes = Math.max(16, kLen * 16 + 4);
+      engine = asciiDelimNl ? 2 : 3;
+      return;
+    }
+    const stats = sampleTextPageStats(data, keys, start, end);
+    estRowBytes = Math.max(
+      16,
+      Math.ceil(stats.avgRowChars * (stats.nonAsciiRows > 0 ? 2 : 1.25)) + kLen * 3 + 4
+    );
+
+    const allowWasmQ = !USE_ROPE_CONCAT || tags === null || !tags.includes("q");
+    if (
+      asciiDelimNl &&
+      allowWasmQ &&
+      nRows >= 1024 &&
+      kLen >= 4 &&
+      kLen <= JIT_TILE_COLS &&
+      stats.strRatio >= 0.5 &&
+      stats.nonAsciiRows === 0 &&
+      stats.avgStrLen > 12
+    ) {
+      const page = getWASMEncoder();
+      if (page !== null) {
+        engine = 1;
+        wasmPage = page;
+        pageRows = calcPageRows(stats.avgRowChars, kLen);
+        sharedWasmSizes = new Int32Array(pageRows * kLen);
+        sharedWasmParts = new Array<string>(pageRows * kLen);
+        intCols = new Uint8Array(kLen);
+        if (tags !== null) {
+          for (let c = 0; c < kLen; c++) {
+            const t = tags[c];
+            if (t === "n" || t === "p" || t === "i") {intCols[c] = 1;}
+          }
+        }
+        return;
+      }
+    }
+
+    if (asciiDelimNl && (stats.avgStrLen <= 12 || stats.strRatio < 0.5)) {
+      engine = 2;
+      useFloatCache = nRows >= 1024 && stats.strRatio < 0.6;
+      return;
+    }
+
+    engine = 3;
+  };
+
+  const encodeWasmRange = (
+    data: ReadonlyArray<Record<string, unknown>>,
+    start: number,
+    end: number,
+    headerBytes: Uint8Array | null,
+    hasHeader: boolean
+  ): Uint8Array => {
+    const hdrLen = headerBytes !== null ? headerBytes.byteLength : 0;
+    let out: Uint8Array = new Uint8Array(hdrLen + (end - start) * estRowBytes + 4096);
+    let offset = 0;
+    if (hdrLen > 0) {
+      out.set(headerBytes!, 0);
+      offset = hdrLen;
+    }
+
+    const page = wasmPage!;
+    const ic = intCols!;
+    const local = wasmInUse;
+    const sizes = local ? new Int32Array(pageRows * kLen) : sharedWasmSizes!;
+    const parts = local ? new Array<string>(pageRows * kLen) : sharedWasmParts!;
+    if (!local) {wasmInUse = true;}
+    try {
+      for (let r = start; r < end;) {
+        const first = r;
+        const stop = Math.min(end, r + pageRows);
+        const prefix = hasHeader || first !== start;
+        const raw = collectWasmPage(data, keys, ic, first, stop, sizes, parts);
+        r = stop;
+        const block = page.encodeRange(raw, sizes, stop - first, kLen, delim, nl, prefix);
+        const chunk = block ?? encodeFlatObjectRange(data, keys, first, end, null, prefix, delim, nl, estRowBytes);
+        if (offset + chunk.byteLength > out.byteLength) {
+          out = growUint8Array(out, offset, offset + chunk.byteLength, 32_768);
+        }
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+        if (block === null) {return out.subarray(0, offset);}
+      }
+      return out.subarray(0, offset);
+    } finally {
+      parts.length = 0;
+      if (!local) {wasmInUse = false;}
+    }
+  };
+
+  const wrapped: SessionWriter<ReadonlyArray<Record<string, unknown>>> = (
+    data, start, end, hdr, hasHdr, fmt, esc, arrFallback, d
+  ) => {
+    if (USE_NODE_BUFFER && !USE_ROPE_CONCAT && end - start >= 1024) {
+      if (!initialized) {initEngine(data, start, end);}
+      if (engine === 2) {
+        const raw = encodeDirectObjectRange(data, keys, start, end, null, hasHdr, delimCode, crlf, estRowBytes, useFloatCache);
+        const text = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
+        // UTF-8 round-trip replaces unpaired UTF-16 surrogates with U+FFFD; fall back to preserve them.
+        if (text.indexOf("\uFFFD") === -1) {
+          return hdr.length > 0 ? hdr + text : text;
+        }
+      }
+    }
+    return base(data, start, end, hdr, hasHdr, fmt, esc, arrFallback, d);
+  };
+
+  wrapped.encodeBytes = (data, start, end, headerBytes, hasHeader) => {
+    if (!initialized) {initEngine(data, start, end);}
+    if (engine === 1) {return encodeWasmRange(data, start, end, headerBytes, hasHeader);}
+    if (engine === 2) {
+      return encodeDirectObjectRange(data, keys, start, end, headerBytes, hasHeader, delimCode, crlf, estRowBytes, useFloatCache);
+    }
+    return encodeFlatObjectRange(data, keys, start, end, headerBytes, hasHeader, delim, nl, estRowBytes);
+  };
+
+  return wrapped;
 }
 
 function withTextPages(
@@ -1588,15 +2008,12 @@ function withTextPages(
     }
     return packed;
   };
-  const calcPageRows = (avgRowChars: number): number =>
-    Math.max(16, Math.min(maxPageRows, Math.floor(110_000 / Math.max(1, avgRowChars))));
-
   const wrapped: CompiledObjectTreeFn = (data, start, end, hdr, hasHdr, fmt, esc) => {
     if (end - start >= 1024) {
       const stats = sampleTextPageStats(data, keys, start, end);
       if (allowWasmText && stats.nonAsciiRows === 0) {
         const fn = ensurePacked();
-        if (fn) {return fn(data, start, end, hdr, hasHdr, fmt, esc, calcPageRows(stats.avgRowChars));}
+        if (fn) {return fn(data, start, end, hdr, hasHdr, fmt, esc, calcPageRows(stats.avgRowChars, keys.length));}
       }
       if (!USE_ROPE_CONCAT && USE_NODE_BUFFER && stats.nonLatin1Rows < 2) {
         const fn = ensureLatin1();
@@ -1610,7 +2027,7 @@ function withTextPages(
       const stats = sampleTextPageStats(data, keys, start, end);
       if (allowWasmText && stats.nonAsciiRows === 0) {
         const fn = ensurePacked();
-        if (fn?.encodeBytes) {return fn.encodeBytes(data, start, end, hdrBytes, hasHdr, fmt, esc, calcPageRows(stats.avgRowChars));}
+        if (fn?.encodeBytes) {return fn.encodeBytes(data, start, end, hdrBytes, hasHdr, fmt, esc, calcPageRows(stats.avgRowChars, keys.length));}
       }
       if (!USE_ROPE_CONCAT && USE_NODE_BUFFER && stats.nonLatin1Rows < 2) {
         const fn = ensureLatin1();
@@ -1778,6 +2195,32 @@ function encodeObjectRowDefault(
     line += delim + encodeCellDefault(obj[keys[c]!]);
   }
   return line;
+}
+
+function encodeWideObjectRowsV8(
+  rows: ReadonlyArray<Record<string, unknown>>, keys: ReadonlyArray<string>, start: number, end: number,
+  header: string, hasHeader: boolean, delim: string, nl: string
+): string {
+  const kLen = keys.length;
+  const cells = new Array<string | number | boolean>(kLen);
+  const out = new Array<string>(end - start + (hasHeader ? 1 : 0));
+  let oi = 0;
+  if (hasHeader) {out[oi++] = header;}
+  for (let r = start; r < end; r++) {
+    const obj = rows[r]!;
+    for (let c = 0; c < kLen; c++) {
+      const v = obj[keys[c]!];
+      if (typeof v === "number" || typeof v === "boolean") {
+        cells[c] = v;
+      } else if (v === null || v === undefined) {
+        cells[c] = "";
+      } else {
+        cells[c] = '"' + escapeQuotes(typeof v === "string" ? v : String(v)) + '"';
+      }
+    }
+    out[oi++] = cells.join(delim);
+  }
+  return out.join(nl);
 }
 
 function encodeFlatObjectRows(
@@ -1960,6 +2403,63 @@ function encodeBlankRows(count: number, hdr: string, useHeader: boolean, nl: str
   return count <= 1 ? "" : nl.repeat(count - 1);
 }
 
+function createFallbackArrayWriter(
+  compiledCasts: ReadonlyArray<CompiledEncodeFn> | null,
+  delim: string,
+  nl: string
+): SessionWriter<ReadonlyArray<ReadonlyArray<unknown>>> {
+  return (rows, start, end, hdr, useHdr) => {
+    if (compiledCasts === null) {
+      return joinRows(start, end, hdr, useHdr, nl, (r) => encodeArrayRowDefault(rows[r]!, delim));
+    }
+    const castLen = compiledCasts.length;
+    return joinRows(start, end, hdr, useHdr, nl, (r) =>
+      encodeArrayRowCasts(rows[r]!, delim, compiledCasts, castLen)
+    );
+  };
+}
+
+function createFallbackObjectWriter(
+  keys: ReadonlyArray<string>,
+  compiledCasts: ReadonlyArray<CompiledEncodeFn> | null,
+  delim: string,
+  nl: string
+): SessionWriter<ReadonlyArray<Record<string, unknown>>> {
+  const kLen = keys.length;
+  return (rows, start, end, hdr, useHdr) => {
+    if (kLen === 0) {return encodeBlankRows(end - start, hdr, useHdr, nl);}
+    if (compiledCasts === null) {
+      if (kLen > 64) {
+        return USE_ROPE_CONCAT
+          ? encodeFlatObjectRows(rows, keys, start, end, hdr, useHdr, delim, nl)
+          : encodeWideObjectRowsV8(rows, keys, start, end, hdr, useHdr, delim, nl);
+      }
+      return joinRows(start, end, hdr, useHdr, nl, (r) =>
+        encodeObjectRowDefault(rows[r]!, keys, kLen, delim)
+      );
+    }
+    const castLen = compiledCasts.length;
+    return joinRows(start, end, hdr, useHdr, nl, (r) =>
+      encodeObjectRowCasts(rows[r]!, keys, kLen, delim, compiledCasts, castLen)
+    );
+  };
+}
+
+function wrapInterpretedObjectWriter(
+  fallbackWrite: SessionWriter<ReadonlyArray<Record<string, unknown>>>,
+  keys: ReadonlyArray<string>,
+  schemaTags: string | null,
+  delim: string,
+  nl: string,
+  rowCount: number
+): SessionWriter<ReadonlyArray<Record<string, unknown>>> {
+  const textWrite =
+    schemaTags !== null && rowCount >= 1024
+      ? withInterpretedTextPages(fallbackWrite, keys, schemaTags, delim, nl)
+      : fallbackWrite;
+  return withInterpretedBytesEncoder(textWrite, keys, schemaTags, delim, nl, rowCount);
+}
+
 /**
  * Prepares a reusable zero-copy range encoder for time-sliced main-thread or chunked
  * worker encoding without slicing the input array or re-sampling the schema per chunk.
@@ -1998,17 +2498,8 @@ export function createEncodeSession(
         ? getArrayTreeEncoder(cols, inferSchemaTags(arrData, arrData.length, cols, "array"), delim, nl)
         : null;
 
-    const write: SessionWriter<typeof arrData> = arrayTreeFn ?? ((rows, start, end, hdr, useHdr) => {
-      if (compiledCasts === null) {
-        return joinRows(start, end, hdr, useHdr, nl, (r) =>
-          encodeArrayRowDefault(rows[r]!, delim)
-        );
-      }
-      const castLen = compiledCasts.length;
-      return joinRows(start, end, hdr, useHdr, nl, (r) =>
-        encodeArrayRowCasts(rows[r]!, delim, compiledCasts, castLen)
-      );
-    });
+    const write: SessionWriter<typeof arrData> =
+      arrayTreeFn ?? createFallbackArrayWriter(compiledCasts, delim, nl);
     const asciiBoundary = compiledCasts === null && isAsciiStr(delim) && isAsciiStr(nl);
     return createRangeSession(len, nl, null, header, arrData, delim, write, asciiBoundary);
   }
@@ -2018,7 +2509,7 @@ export function createEncodeSession(
     const keys = objectKeys;
     const kLen = keys.length;
     const schemaTags =
-      compiledCasts === null && kLen > 0 && kLen <= JIT_MAX_KEYS
+      compiledCasts === null && kLen > 0 && kLen <= JIT_MAX_KEYS && (!jitDisabled || len >= 1024)
         ? inferSchemaTags(objData, objData.length, keys.length, "object", keys)
         : null;
     const objTreeFn =
@@ -2026,26 +2517,12 @@ export function createEncodeSession(
         ? getObjectTreeEncoder(keys, schemaTags, delim, nl, len >= 1024)
         : null;
 
-    const fallbackWrite: SessionWriter<typeof objData> = (rows, start, end, hdr, useHdr) => {
-      if (kLen === 0) {return encodeBlankRows(end - start, hdr, useHdr, nl);}
-      if (compiledCasts === null) {
-        if (USE_ROPE_CONCAT && kLen > JIT_MAX_KEYS) {
-          return encodeFlatObjectRows(rows, keys, start, end, hdr, useHdr, delim, nl);
-        }
-        return joinRows(start, end, hdr, useHdr, nl, (r) =>
-          encodeObjectRowDefault(rows[r]!, keys, kLen, delim)
-        );
-      }
-      const castLen = compiledCasts.length;
-      return joinRows(start, end, hdr, useHdr, nl, (r) =>
-        encodeObjectRowCasts(rows[r]!, keys, kLen, delim, compiledCasts, castLen)
-      );
-    };
+    const fallbackWrite = createFallbackObjectWriter(keys, compiledCasts, delim, nl);
 
     const write: SessionWriter<typeof objData> =
       objTreeFn ??
-      (STATIC_WASM_ENCODE && schemaTags !== null && len >= 1024
-        ? withInterpretedTextPages(fallbackWrite, keys, schemaTags, delim, nl)
+      (compiledCasts === null && kLen > 0
+        ? wrapInterpretedObjectWriter(fallbackWrite, keys, schemaTags, delim, nl, len)
         : fallbackWrite);
     const asciiBoundary = compiledCasts === null && isAsciiStr(delim) && isAsciiStr(nl);
     return createRangeSession(len, nl, keys, header, objData, delim, write, asciiBoundary);
@@ -2459,18 +2936,8 @@ export function createStreamEncodeSession(
         compiledCasts === null && cols > 0 && cols <= JIT_MAX_KEYS
           ? getArrayTreeEncoder(cols, inferSchemaTags(arrData, arrData.length, cols, "array"), delim, lineDelimiter)
           : null;
-      const arrWrite: SessionWriter<typeof arrData> = arrayTreeFn ?? ((rows, start, end, hdr, useHdr) => {
-        if (compiledCasts === null) {
-          return joinRows(start, end, hdr, useHdr, lineDelimiter, (r) =>
-            encodeArrayRowDefault(rows[r]!, delim)
-          );
-        }
-        const castLen = compiledCasts.length;
-        return joinRows(start, end, hdr, useHdr, lineDelimiter, (r) =>
-          encodeArrayRowCasts(rows[r]!, delim, compiledCasts, castLen)
-        );
-      });
-      write = arrWrite as SessionWriter<ReadonlyArray<unknown>>;
+      write = (arrayTreeFn ??
+        createFallbackArrayWriter(compiledCasts, delim, lineDelimiter)) as SessionWriter<ReadonlyArray<unknown>>;
       return;
     }
 
@@ -2479,7 +2946,7 @@ export function createStreamEncodeSession(
       const keys = objectKeys;
       const kLen = keys.length;
       const schemaTags =
-        compiledCasts === null && kLen > 0 && kLen <= JIT_MAX_KEYS
+        compiledCasts === null && kLen > 0 && kLen <= JIT_MAX_KEYS && (!jitDisabled || batch.length >= 1024)
           ? inferSchemaTags(objData, objData.length, kLen, "object", keys)
           : null;
       // Streaming iterables routinely produce many batches; enable large-table writers
@@ -2488,24 +2955,10 @@ export function createStreamEncodeSession(
         schemaTags !== null
           ? getObjectTreeEncoder(keys, schemaTags, delim, lineDelimiter, batch.length >= 1024)
           : null;
-      const fallbackWrite: SessionWriter<ReadonlyArray<Record<string, unknown>>> = (rows, start, end, hdr, useHdr) => {
-        if (kLen === 0) {return encodeBlankRows(end - start, hdr, useHdr, lineDelimiter);}
-        if (compiledCasts === null) {
-          if (USE_ROPE_CONCAT && kLen > JIT_MAX_KEYS) {
-            return encodeFlatObjectRows(rows, keys, start, end, hdr, useHdr, delim, lineDelimiter);
-          }
-          return joinRows(start, end, hdr, useHdr, lineDelimiter, (r) =>
-            encodeObjectRowDefault(rows[r]!, keys, kLen, delim)
-          );
-        }
-        const castLen = compiledCasts.length;
-        return joinRows(start, end, hdr, useHdr, lineDelimiter, (r) =>
-          encodeObjectRowCasts(rows[r]!, keys, kLen, delim, compiledCasts, castLen)
-        );
-      };
+      const fallbackWrite = createFallbackObjectWriter(keys, compiledCasts, delim, lineDelimiter);
       write = (objTreeFn ??
-        (STATIC_WASM_ENCODE && schemaTags !== null && batch.length >= 1024
-          ? withInterpretedTextPages(fallbackWrite, keys, schemaTags, delim, lineDelimiter)
+        (compiledCasts === null && kLen > 0
+          ? wrapInterpretedObjectWriter(fallbackWrite, keys, schemaTags, delim, lineDelimiter, batch.length)
           : fallbackWrite)) as SessionWriter<ReadonlyArray<unknown>>;
     }
   };
