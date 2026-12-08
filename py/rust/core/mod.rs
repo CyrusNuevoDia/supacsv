@@ -1,3 +1,4 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
 pub mod cast;
@@ -10,16 +11,20 @@ pub mod skip;
 
 /// Choose a worker budget that leaves headroom for the OS/caller and avoids
 /// efficiency-core stragglers on >=12-core hybrid CPUs (mirrors ts/ parallel).
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(crate) fn worker_budget(_cap: usize, _max_by_work: usize) -> usize {
+    1
+}
+
+/// Choose a worker budget up to `cpus - 1` so the main thread / OS retains headroom.
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 pub(crate) fn worker_budget(cap: usize, max_by_work: usize) -> usize {
     static DEFAULT_WORKERS: OnceLock<usize> = OnceLock::new();
     let default = *DEFAULT_WORKERS.get_or_init(|| {
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-        if cpus >= 12 {
-            (cpus * 3) / 4
-        } else {
-            cpus.saturating_sub(1).max(1)
-        }
+        cpus.saturating_sub(1).max(1)
     });
     default.min(cap).min(max_by_work).max(1)
 }

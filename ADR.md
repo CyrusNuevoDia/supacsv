@@ -62,3 +62,15 @@ Key design and performance decisions for `supacsv` (`1.0.0`, formerly `comma-sep
 - **Decision:** Ship a zero-dependency `./client` subpath (`src/client.ts`, `src/client-worker.ts`) with `worker: "auto"` defaulting to a `3 MB` threshold:
   - Inputs `< 3 MB` parse inline on the main thread (`0.3–17.7 ms`, zero worker startup cost or `postMessage` clone overhead, `<= 16.7 ms` `rAF`).
   - Inputs `>= 3 MB` transfer `ArrayBuffer` zero-copy to a warm singleton module worker with `2,000`-row streaming batches (`16.7 ms` max `rAF`), `AbortSignal` cancellation, and a 10s idle teardown timer.
+
+---
+
+## ADR-007: Cap default parallelism at `OS cores - 1` across all runtimes
+
+- **Status:** Accepted
+- **Context:** Different parallel engines had drifted on their default worker budgets: Node/Bun parse (`ts/src/parallel/threads.ts`) and CPython's Rust thread pool (`py/rust/core/mod.rs`) capped `>= 12`-core machines at `floor(cpus * 3 / 4)`, browser parse (`ts/src/client/parse.ts`) used all `hardwareConcurrency` cores, and numeric columnar briefly used all `cpus` cores. Capping at `3/4` left throughput on the table on high-core machines, while saturating all `cpus` cores starved the main thread and OS scheduler (e.g., on a 16-core machine, `iot-numeric-dense.csv` columnar on Bun ran faster at 15 lanes than 16 lanes: `3,883.6 MB/s` vs `3,603.8 MB/s`, with lower RSS).
+- **Decision:** Standardize the default automatic parallelism cap to `max(1, cpus - 1)` everywhere:
+  - Node/Bun `worker_threads` parse, numeric columnar, and encode (`ts/src/parallel/threads.ts`)
+  - Browser Web Worker parse and encode (`ts/src/client/parse.ts`, `ts/src/client/encode.ts`)
+  - CPython native Rust thread pool (`py/rust/core/mod.rs`)
+  - Always reserve at least 1 core for the main thread / OS event loop and compositor.

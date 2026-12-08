@@ -9,7 +9,7 @@ import {
   scheduleIdleTerminate,
   pendingRequests,
   createAbortError,
-  terminateWorker,
+  terminatePool,
   allocateRequestId,
   throwIfAborted,
   mainThreadUtf8Encoder,
@@ -185,7 +185,7 @@ function runWorkerEncode(
     };
     const abort = () => {
       fail(createAbortError(signal));
-      if (poolIsIdle()) {terminateWorker();}
+      if (poolIsIdle()) {terminatePool();}
     };
     const checkActive = () => {
       if (stopped) {throw failure;}

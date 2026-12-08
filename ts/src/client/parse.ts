@@ -19,7 +19,7 @@ import {
   yieldMacrotask,
   pendingRequests,
   createAbortError,
-  terminateWorker,
+  terminatePool,
   scheduleIdleTerminate,
   getOrCreateWorkerPool,
   WorkerStartupError,
@@ -56,7 +56,7 @@ function getTargetPoolSize(): number {
     typeof navigator !== "undefined" && typeof navigator.hardwareConcurrency === "number"
       ? navigator.hardwareConcurrency
       : 4;
-  return Math.max(2, hw);
+  return Math.max(1, hw - 1);
 }
 
 function sliceCount(bodySize: number): number {
@@ -704,13 +704,13 @@ function requestWorkerParse<T>(
     const { id } = message;
     const release = () => {
       pendingRequests.delete(id);
-      signal?.removeEventListener("abort", terminateWorker);
+      signal?.removeEventListener("abort", terminatePool);
       scheduleIdleTerminate();
     };
     const fail = (error: unknown) => { release(); reject(error); };
     const abort = () => {
       fail(createAbortError(signal));
-      terminateWorker();
+      terminatePool();
     };
     pendingRequests.set(id, {
       receive(reply) {
@@ -754,7 +754,7 @@ async function parseColumnsInWorkerPool(
   const ids: Array<number> = [];
   // The original abort reason must reach the caller before termination rejects sibling requests.
   let aborted = false;
-  const abort = () => { aborted = true; terminateWorker(); };
+  const abort = () => { aborted = true; terminatePool(); };
   signal?.addEventListener("abort", abort, { once: true });
   try {
     const parts = await Promise.all(slices.map(([start, end], i) => {
@@ -779,7 +779,7 @@ async function parseColumnsInWorkerPool(
     if (error === SLICE_UNSAFE_SENTINEL) {return error;}
     throw error;
   } finally {
-    signal?.removeEventListener("abort", terminateWorker);
+    signal?.removeEventListener("abort", terminatePool);
     scheduleIdleTerminate();
   }
 }
@@ -1172,7 +1172,7 @@ async function* readWorkerSlices<T>(
     wake(-1);
   };
   activeStreams.add(fail);
-  signal?.addEventListener("abort", terminateWorker, { once: true });
+  signal?.addEventListener("abort", terminatePool, { once: true });
 
   let retry = -1;
   try {
@@ -1269,7 +1269,7 @@ async function* readWorkerSlices<T>(
   } finally {
     activeStreams.delete(fail);
     cancelRange(0);
-    signal?.removeEventListener("abort", terminateWorker);
+    signal?.removeEventListener("abort", terminatePool);
     scheduleIdleTerminate();
   }
   if (retry >= 0) {
