@@ -8,6 +8,7 @@
       "release-type": "node",
       "package-name": "supacsv",
       "component": "ts",
+      "initial-version": "0.1.0",
       "changelog-path": "CHANGELOG.md"
     }
   }
