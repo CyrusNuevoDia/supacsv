@@ -24,18 +24,10 @@ use crate::core::detect::{detect_delimiter, detect_newline, is_blank_ws};
 use crate::core::scanner::ScanConfig;
 use crate::core::skip::skip_rows;
 use crate::py_util::{
-    OwnedPyVec, new_compact_ascii_str, new_field_str, new_py_str, py_from_owned_ptr,
+    OwnedPyVec, dict_set_item_known_hash, new_compact_ascii_str, new_field_str, new_py_str,
+    py_from_owned_ptr,
 };
 use crate::py_writer::dict::dense;
-
-unsafe extern "C" {
-    fn _PyDict_SetItem_KnownHash(
-        dict: *mut ffi::PyObject,
-        key: *mut ffi::PyObject,
-        value: *mut ffi::PyObject,
-        hash: ffi::Py_hash_t,
-    ) -> std::ffi::c_int;
-}
 
 const FIRST_BLOCK_SIZE: usize = 128 * 1024;
 const PRODUCER_BLOCK_SIZE: usize = 512 * 1024;
@@ -1817,7 +1809,7 @@ impl BlockStreamConsumer {
                 str_pools,
             )?;
             let rc = unsafe {
-                _PyDict_SetItem_KnownHash(
+                dict_set_item_known_hash(
                     scratch_ptr,
                     header_keys[col].as_ptr(),
                     val,
@@ -1833,7 +1825,7 @@ impl BlockStreamConsumer {
         }
         for col in width..ncols {
             if unsafe {
-                _PyDict_SetItem_KnownHash(
+                dict_set_item_known_hash(
                     scratch_ptr,
                     header_keys[col].as_ptr(),
                     ffi::Py_None(),
@@ -1928,7 +1920,7 @@ impl BlockStreamConsumer {
                 str_pools,
             )?;
             let rc = unsafe {
-                _PyDict_SetItem_KnownHash(d, header_keys[col].as_ptr(), val, header_hashes[col])
+                dict_set_item_known_hash(d, header_keys[col].as_ptr(), val, header_hashes[col])
             };
             if owned {
                 unsafe { ffi::Py_DECREF(val) };
@@ -1939,7 +1931,7 @@ impl BlockStreamConsumer {
         }
         for col in width..ncols {
             if unsafe {
-                _PyDict_SetItem_KnownHash(
+                dict_set_item_known_hash(
                     d,
                     header_keys[col].as_ptr(),
                     ffi::Py_None(),

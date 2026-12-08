@@ -9,17 +9,7 @@ use pyo3::sync::critical_section::with_critical_section;
 use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple, PyType};
 
 use crate::py_csv_reader::CsvReader;
-use crate::py_util::OwnedPyVec;
-
-unsafe extern "C" {
-    fn _PyDict_NewPresized(minused: ffi::Py_ssize_t) -> *mut ffi::PyObject;
-    fn _PyDict_SetItem_KnownHash(
-        dict: *mut ffi::PyObject,
-        key: *mut ffi::PyObject,
-        value: *mut ffi::PyObject,
-        hash: ffi::Py_hash_t,
-    ) -> std::ffi::c_int;
-}
+use crate::py_util::{OwnedPyVec, dict_new_presized, dict_set_item_known_hash};
 
 /// Shared by the Python method so ordinary DictReader instances keep the same
 /// layout and argument handling as their standard-library base.
@@ -388,7 +378,7 @@ impl DictReaderMethods {
             if row_len > 0
                 && unsafe { ffi::PySequence_Fast_GET_SIZE(names.as_ptr()) } as usize == row_len
             {
-                let dict_ptr = unsafe { _PyDict_NewPresized(row_len as ffi::Py_ssize_t) };
+                let dict_ptr = unsafe { dict_new_presized(row_len as ffi::Py_ssize_t) };
                 if dict_ptr.is_null() {
                     return Err(PyErr::fetch(py));
                 }
@@ -605,7 +595,7 @@ impl<'cache, 'py: 'cache> RegularDictRow<'cache, 'py> {
             return Ok(());
         }
         let rc = unsafe {
-            _PyDict_SetItem_KnownHash(self.dict.as_ptr(), self.keys[i], value, self.hashes[i])
+            dict_set_item_known_hash(self.dict.as_ptr(), self.keys[i], value, self.hashes[i])
         };
         unsafe { ffi::Py_DECREF(value) };
         if rc < 0 {
@@ -672,7 +662,7 @@ pub(crate) fn map_fields(
             Some(&ptr) => ptr,
             None => missing.as_ref().unwrap().as_ptr(),
         };
-        if unsafe { _PyDict_SetItem_KnownHash(dict.as_ptr(), key, value, header.hashes[i]) } < 0 {
+        if unsafe { dict_set_item_known_hash(dict.as_ptr(), key, value, header.hashes[i]) } < 0 {
             return Err(PyErr::fetch(py));
         }
     }

@@ -1,10 +1,77 @@
-use std::ffi::c_char;
+use std::ffi::{c_char, c_int};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
+
+#[cfg(not(windows))]
+unsafe extern "C" {
+    fn _PyDict_NewPresized(minused: ffi::Py_ssize_t) -> *mut ffi::PyObject;
+    fn _PyDict_SetItem_KnownHash(
+        dict: *mut ffi::PyObject,
+        key: *mut ffi::PyObject,
+        value: *mut ffi::PyObject,
+        hash: ffi::Py_hash_t,
+    ) -> c_int;
+    fn _PyDict_GetItem_KnownHash(
+        dict: *mut ffi::PyObject,
+        key: *mut ffi::PyObject,
+        hash: ffi::Py_hash_t,
+    ) -> *mut ffi::PyObject;
+}
+
+/// Allocate a dict presized for `minused` entries.
+/// On Windows MSVC, `pyo3-ffi` links via `raw-dylib` without exposing private `_PyDict_*`
+/// symbols, so we fall back to the public `pyo3::ffi::PyDict_*` API.
+#[inline(always)]
+pub unsafe fn dict_new_presized(minused: ffi::Py_ssize_t) -> *mut ffi::PyObject {
+    #[cfg(not(windows))]
+    {
+        unsafe { _PyDict_NewPresized(minused) }
+    }
+    #[cfg(windows)]
+    {
+        let _ = minused;
+        unsafe { ffi::PyDict_New() }
+    }
+}
+
+#[inline(always)]
+pub unsafe fn dict_set_item_known_hash(
+    dict: *mut ffi::PyObject,
+    key: *mut ffi::PyObject,
+    value: *mut ffi::PyObject,
+    hash: ffi::Py_hash_t,
+) -> c_int {
+    #[cfg(not(windows))]
+    {
+        unsafe { _PyDict_SetItem_KnownHash(dict, key, value, hash) }
+    }
+    #[cfg(windows)]
+    {
+        let _ = hash;
+        unsafe { ffi::PyDict_SetItem(dict, key, value) }
+    }
+}
+
+#[inline(always)]
+pub unsafe fn dict_get_item_known_hash(
+    dict: *mut ffi::PyObject,
+    key: *mut ffi::PyObject,
+    hash: ffi::Py_hash_t,
+) -> *mut ffi::PyObject {
+    #[cfg(not(windows))]
+    {
+        unsafe { _PyDict_GetItem_KnownHash(dict, key, hash) }
+    }
+    #[cfg(windows)]
+    {
+        let _ = hash;
+        unsafe { ffi::PyDict_GetItemWithError(dict, key) }
+    }
+}
 
 #[inline(always)]
 pub unsafe fn py_from_owned_ptr(py: Python<'_>, ptr: *mut ffi::PyObject) -> Py<PyAny> {

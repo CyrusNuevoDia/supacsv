@@ -2,6 +2,7 @@ pub(crate) mod dense;
 mod settings;
 
 use super::{MinimalWriter, WideRecord, append_field};
+use crate::py_util::dict_get_item_known_hash;
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
@@ -11,15 +12,36 @@ use settings::Settings;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-// These full-API CPython functions are available on 3.10–3.14.
+#[cfg(not(windows))]
 unsafe extern "C" {
-    fn _PyDict_GetItem_KnownHash(
-        row: *mut ffi::PyObject,
-        name: *mut ffi::PyObject,
-        hash: ffi::Py_hash_t,
-    ) -> *mut ffi::PyObject;
     fn PyMethod_Function(method: *mut ffi::PyObject) -> *mut ffi::PyObject;
     fn PyMethod_Self(method: *mut ffi::PyObject) -> *mut ffi::PyObject;
+}
+
+#[inline]
+fn is_bound_method_for(
+    py: Python<'_>,
+    method: &Bound<'_, PyAny>,
+    expected_func: *mut ffi::PyObject,
+    expected_self: *mut ffi::PyObject,
+) -> bool {
+    #[cfg(not(windows))]
+    {
+        let _ = py;
+        unsafe {
+            PyMethod_Function(method.as_ptr()) == expected_func
+                && PyMethod_Self(method.as_ptr()) == expected_self
+        }
+    }
+    #[cfg(windows)]
+    {
+        method
+            .getattr(pyo3::intern!(py, "__func__"))
+            .is_ok_and(|f| f.as_ptr() == expected_func)
+            && method
+                .getattr(pyo3::intern!(py, "__self__"))
+                .is_ok_and(|s| s.as_ptr() == expected_self)
+    }
 }
 
 // A bound method's function identity survives assignments to __code__.
@@ -117,10 +139,12 @@ impl DictWriterDispatch {
             // when bound, including returning a method on a different owner.
             let convert = owner.getattr(pyo3::intern!(py, "_dict_to_list"))?;
             let regular = convert.get_type_ptr().cast() == self.method_type.as_ptr()
-                && unsafe {
-                    PyMethod_Function(convert.as_ptr()) == self.converter.function.as_ptr()
-                        && PyMethod_Self(convert.as_ptr()) == owner.as_ptr()
-                };
+                && is_bound_method_for(
+                    py,
+                    &convert,
+                    self.converter.function.as_ptr(),
+                    owner.as_ptr(),
+                );
             let values = if regular && native.is_none_or(|w| w.get().quote_strings.is_some()) {
                 self.values(owner, &convert, &rowdict)?
             } else {
@@ -543,7 +567,7 @@ impl MinimalWriter {
                 let mut seen = [0u64; 4];
                 for (i, &name) in names.iter().enumerate() {
                     let hash = ffi::PyObject_Hash(name);
-                    let mut value = _PyDict_GetItem_KnownHash(row, name, hash);
+                    let mut value = dict_get_item_known_hash(row, name, hash);
                     if value.is_null() {
                         if !ffi::PyErr_Occurred().is_null() {
                             return Err(PyErr::fetch(py));

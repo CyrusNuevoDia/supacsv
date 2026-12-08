@@ -12,19 +12,11 @@ use crate::core::scanner::{
     Control, RowSink, ScanConfig, scan_csv, scan_csv_keep_empty_with_flags,
 };
 use crate::py_util::{
-    OwnedPyVec, new_compact_ascii_str, new_field_str, new_py_str, py_from_owned_ptr,
+    OwnedPyVec, dict_set_item_known_hash, new_compact_ascii_str, new_field_str, new_py_str,
+    py_from_owned_ptr,
 };
 use crate::py_writer::dict::dense;
 use pyo3::{ffi, prelude::*};
-
-unsafe extern "C" {
-    fn _PyDict_SetItem_KnownHash(
-        dict: *mut ffi::PyObject,
-        key: *mut ffi::PyObject,
-        value: *mut ffi::PyObject,
-        hash: ffi::Py_hash_t,
-    ) -> std::ffi::c_int;
-}
 
 const BLOCK_SIZE: usize = 256 * 1024;
 
@@ -901,7 +893,7 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                                 state,
                             )?;
                             let rc = unsafe {
-                                _PyDict_SetItem_KnownHash(
+                                dict_set_item_known_hash(
                                     scratch_ptr,
                                     sink.header_keys.items[col],
                                     val,
@@ -917,7 +909,7 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                         }
                         for col in w..ncols {
                             if unsafe {
-                                _PyDict_SetItem_KnownHash(
+                                dict_set_item_known_hash(
                                     scratch_ptr,
                                     sink.header_keys.items[col],
                                     ffi::Py_None(),
@@ -991,7 +983,7 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                                 state,
                             )?;
                             let rc = unsafe {
-                                _PyDict_SetItem_KnownHash(
+                                dict_set_item_known_hash(
                                     d,
                                     sink.header_keys.items[col],
                                     val,
@@ -1007,7 +999,7 @@ impl<'a, const LINES: bool> Block<'a, LINES> {
                         }
                         for col in w..ncols {
                             if unsafe {
-                                _PyDict_SetItem_KnownHash(
+                                dict_set_item_known_hash(
                                     d,
                                     sink.header_keys.items[col],
                                     ffi::Py_None(),
