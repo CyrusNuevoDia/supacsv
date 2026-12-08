@@ -6,14 +6,14 @@ import {
   stream,
   StringColumn,
   stringify,
-  terminateWorker,
+  terminatePool,
 } from "../src/client";
 import {
   bytes as coreBytes,
   parse as coreParse,
   stream as coreStream,
   stringify as coreStringify,
-} from "../src/index";
+} from "../src/sync";
 
 const CSV = { bytes: coreBytes, parse: coreParse, stream: coreStream, stringify: coreStringify };
 
@@ -24,7 +24,7 @@ interface ClientModule {
   stream: typeof stream;
   StringColumn: typeof StringColumn;
   stringify: typeof stringify;
-  terminateWorker: typeof terminateWorker;
+  terminatePool: typeof terminatePool;
 }
 
 const WORKER_URL = new URL("../src/client/worker.ts", import.meta.url);
@@ -65,7 +65,7 @@ function unpackColumns(cols: unknown): unknown {
 }
 
 afterEach(() => {
-  terminateWorker();
+  terminatePool();
 });
 
 describe("client parse & stream inputs", () => {
@@ -111,7 +111,7 @@ describe("client parse & stream inputs", () => {
   });
 
   test("keeps explicit stream headers fixed across bundled worker batches", async () => {
-    const client: ClientModule = await import(new URL("../dist/client.mjs", import.meta.url).href);
+    const client: ClientModule = await import(new URL("../dist/browser.mjs", import.meta.url).href);
     const header = ["id", "text"];
     const bytes = new TextEncoder().encode(("1," + "x".repeat(400) + "\n").repeat(8192));
     const options = { header, cast: false };
@@ -126,7 +126,7 @@ describe("client parse & stream inputs", () => {
       expect(count).toBe(8192);
       expect(last).toEqual(expected);
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
@@ -369,7 +369,7 @@ describe("worker streaming, lifecycle, and AbortSignal", () => {
     expect(b).toEqual(CSV.parse(SAMPLE_TSV, { header: true }));
   });
 
-  test("terminateWorker() and idleTimeoutMs auto-terminate cleanly", async () => {
+  test("terminatePool() and idleTimeoutMs auto-terminate cleanly", async () => {
     let spawned = 0;
     let terminated = 0;
     const OrigWorker = globalThis.Worker;
@@ -398,7 +398,7 @@ describe("worker streaming, lifecycle, and AbortSignal", () => {
       await Bun.sleep(100);
       expect(terminated).toBe(1);
 
-      // 2. Spawns fresh worker after auto-terminate, then explicit terminateWorker()
+      // 2. Spawns fresh worker after auto-terminate, then explicit terminatePool()
       await parse(SAMPLE_CSV, {
         worker: true,
         workerUrl: WORKER_URL,
@@ -407,7 +407,7 @@ describe("worker streaming, lifecycle, and AbortSignal", () => {
       expect(spawned).toBe(2);
       expect(terminated).toBe(1);
 
-      terminateWorker();
+      terminatePool();
       expect(terminated).toBe(2);
     } finally {
       (globalThis as Record<string, unknown>).Worker = OrigWorker;
@@ -630,7 +630,7 @@ describe("multi-worker File.slice() pool", () => {
     );
   });
 
-  test("skip/limit, AbortSignal, and terminateWorker() behave cleanly on >3 MB payloads", async () => {
+  test("skip/limit, AbortSignal, and terminatePool() behave cleanly on >3 MB payloads", async () => {
     const text = generateIndexedLargeCSV(3.1 * 1024 * 1024);
     const bytes = new TextEncoder().encode(text);
     const blob = new Blob([bytes], { type: "text/csv" });
@@ -663,7 +663,7 @@ describe("multi-worker File.slice() pool", () => {
     controller.abort();
     await expect(abortedParse).rejects.toMatchObject({ name: "AbortError" });
 
-    // terminateWorker() terminates every spawned worker in the pool
+    // terminatePool() terminates every spawned worker in the pool
     let spawned = 0;
     let terminated = 0;
     const OrigWorker = globalThis.Worker;
@@ -687,7 +687,7 @@ describe("multi-worker File.slice() pool", () => {
       expect(spawned).toBeGreaterThanOrEqual(2);
       expect(terminated).toBe(0);
 
-      terminateWorker();
+      terminatePool();
       expect(terminated).toBe(spawned);
     } finally {
       (globalThis as Record<string, unknown>).Worker = OrigWorker;
@@ -1248,7 +1248,7 @@ describe("client stringify, bytes, stream.stringify, and stream.bytes", () => {
 });
 
 test("the bundled row pool preserves strings, casts, and exceptional batches in file order", async () => {
-  const client: ClientModule = await import(new URL("../dist/client.mjs", import.meta.url).href);
+  const client: ClientModule = await import(new URL("../dist/browser.mjs", import.meta.url).href);
   const padding = "x".repeat(256);
   const lines = ["\uFEFFid,name,name,#40,active,text"];
   for (let i = 0; i < 13_000; i++) {
@@ -1275,7 +1275,7 @@ test("the bundled row pool preserves strings, casts, and exceptional batches in 
       }
     }
   } finally {
-    client.terminateWorker();
+    client.terminatePool();
   }
 });
 
@@ -1443,7 +1443,7 @@ describe("client worker encode byte parity", () => {
   });
 
   test("auto workers encode projected object cells with the same bytes as CSV.stringify", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     const mixed = [Number.NaN, -0, null, undefined, true, 7n, Symbol("cell"), { toString: () => 'a;"b' }];
     const rows = Array.from({ length: 4300 }, (_, i) => ({
@@ -1460,12 +1460,12 @@ describe("client worker encode byte parity", () => {
       }
       await expect(client.bytes(rows, { ...options, worker: true })).rejects.toMatchObject({ name: "DataCloneError" });
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("auto workers preserve rectangular and ragged array widths independently of header labels", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     const rows: Array<Array<unknown>> = Array.from({ length: 4300 }, (_, i) => [i, "value", i % 2 === 0]);
     rows[4200] = [];
@@ -1476,12 +1476,12 @@ describe("client worker encode byte parity", () => {
         expectBytesEqual(await client.bytes(rows, options), CSV.stringify(rows, options));
       }
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("auto workers preserve selected property reads and coercion order", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     const options = { header: ["a", "b"] };
     const makeRows = (length: number) => Array.from({ length }, () => {
@@ -1503,12 +1503,12 @@ describe("client worker encode byte parity", () => {
         expectBytesEqual(await client.bytes(makeRows(count), options), CSV.stringify(makeRows(count), options));
       }
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("encodes named columns in the built client with its bundled worker", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     const rowCount = 4300;
     const backing = Float64Array.from({ length: rowCount + 2 }, (_, i) => i - 0.5);
@@ -1539,7 +1539,7 @@ describe("client worker encode byte parity", () => {
       expect(backing.byteLength).toBe(before.byteLength);
       expect(backing.findIndex((value, i) => value !== before[i])).toBe(-1);
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 });
@@ -1571,7 +1571,7 @@ describe("bundled worker fast-path parity regressions", () => {
   });
 
   test("bundled SpanBatch streaming preserves nums, booleans, UTF-8, long cells, __proto__, and earlyLaunch fallbacks", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     const hdr = "id,flag,float17,city,__proto__,note";
     const lines: Array<string> = [hdr];
@@ -1624,12 +1624,12 @@ describe("bundled worker fast-path parity regressions", () => {
         })
       ).rejects.toThrow("stop early");
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("worker TSV batches resume at a split CRLF and replay a partial quoted record once", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     const options = { header: false, cast: true, delimiter: "\t", newline: "\r\n", worker: true } as const;
     const block = 256 * 1024;
@@ -1650,12 +1650,12 @@ describe("bundled worker fast-path parity regressions", () => {
       });
       expect(rows).toEqual(expected);
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("bundled encode configId cache handles late non-numeric demotion and sequential option switches", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     const rows = Array.from({ length: 7500 }, (_, i) => ({
       id: i,
@@ -1679,12 +1679,12 @@ describe("bundled worker fast-path parity regressions", () => {
         new TextEncoder().encode(CSV.stringify(rows, opts2))
       );
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("inline >=1.5MB splitting and heterogeneous SpanBatch UTF-8/mask transitions preserve parity", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
 
     // 1. >=1.5MB quoted + multiline quoted field crossing midpoint cut (tests fallback + clean split)
@@ -1741,12 +1741,12 @@ describe("bundled worker fast-path parity regressions", () => {
       }
       expect(gotIter).toEqual(expectedStream);
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("parallel multiline CRLF quoted CSV with BOM and pure-numeric SpanBatch match CSV.parse", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     try {
       // 1. >=3.5 MB BOM + CRLF + multiline quoted fields + escaped quotes (exercises findBoundaryCut)
@@ -1776,12 +1776,12 @@ describe("bundled worker fast-path parity regressions", () => {
         CSV.parse(numBytes, { header: true, cast: true, delimiter: "," })
       );
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("WorkerStringPool SPAN_DICT interning and direct-to-Uint8Array / PackedStrings worker encoding preserve parity", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     try {
       // 1. >=3.2 MB mixed low-cardinality (quoted + unquoted -> SPAN_DICT) + high-cardinality (early disable) + bool/num
@@ -1843,12 +1843,12 @@ describe("bundled worker fast-path parity regressions", () => {
         CSV.bytes(objRows, { header: true })
       );
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 
   test("Wave 5: zero-copy worker StringColumn/BooleanColumn chunks, direct stringify text, and 120-col tiled unpack", async () => {
-    const url = new URL("../dist/client.mjs", import.meta.url);
+    const url = new URL("../dist/browser.mjs", import.meta.url);
     const client: ClientModule = await import(url.href);
     try {
       // 1. >=3.2 MB columnar parse with strings (ASCII, UTF-8, escaped quotes), booleans, floats, and cross-slice mixed promotion
@@ -1930,7 +1930,7 @@ describe("bundled worker fast-path parity regressions", () => {
       expect(actualWideArr[0]).toEqual(expectedWideArr[0]);
       expect(actualWideArr[rowCount]).toEqual(expectedWideArr[rowCount]);
     } finally {
-      client.terminateWorker();
+      client.terminatePool();
     }
   });
 });

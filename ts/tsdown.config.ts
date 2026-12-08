@@ -1,10 +1,10 @@
 import { copyFileSync } from "node:fs";
 import path from "node:path";
-import { defineConfig } from 'tsdown';
-import type { UserConfig } from 'tsdown';
+import { defineConfig } from "tsdown";
+import type { UserConfig } from "tsdown";
 
-const core = {
-  index: "src/index.ts",
+const syncCore = {
+  sync: "src/sync.ts",
   parse: "src/parse/index.ts",
   stringify: "src/stringify.ts",
   bytes: "src/bytes.ts",
@@ -21,11 +21,10 @@ export default defineConfig([
   {
     ...common,
     entry: {
-      ...core,
-      client: "src/client/index.ts",
+      index: "src/index.ts",
+      browser: "src/client/index.ts",
       "client-stream": "src/client/stream.ts",
-      "parallel-web": "src/parallel/web.ts",
-      "parallel-threads": "src/parallel/threads.ts",
+      ...syncCore,
     },
     format: "esm",
     platform: "neutral",
@@ -36,7 +35,7 @@ export default defineConfig([
       resolveId(id, importer) {
         if (id !== "./stream") {return;}
         if (importer?.endsWith("/src/client/index.ts")) {return { id: "./client-stream.mjs", external: true };}
-        if (importer?.endsWith("/src/index.ts")) {return { id: "./stream.mjs", external: true };}
+        if (importer?.endsWith("/src/sync.ts")) {return { id: "./stream.mjs", external: true };}
       },
     }],
     dts: true,
@@ -49,7 +48,10 @@ export default defineConfig([
   // Cloudflare Workers ("workerd") ESM build using static .wasm imports (no runtime WebAssembly.Module compilation).
   {
     ...common,
-    entry: core,
+    entry: {
+      index: "src/async-inline.ts",
+      ...syncCore,
+    },
     outDir: "dist/workerd",
     format: "esm",
     platform: "neutral",
@@ -57,7 +59,10 @@ export default defineConfig([
     plugins: [{
       name: "workerd-wasm",
       resolveId(id, importer) {
-        if (id === "./stream" && importer?.endsWith("/src/index.ts")) {
+        if (
+          id === "./stream" &&
+          (importer?.endsWith("/src/sync.ts") || importer?.endsWith("/src/async-inline.ts"))
+        ) {
           return { id: "./stream.mjs", external: true };
         }
         if (id === "./wasm-scanner-module" && importer?.endsWith("/src/parse/wasm-simd.ts")) {
@@ -74,11 +79,14 @@ export default defineConfig([
         }
       },
     }],
-    dts: false,
+    dts: true,
   },
   {
     ...common,
-    entry: core,
+    entry: {
+      index: "src/index.ts",
+      ...syncCore,
+    },
     format: "cjs",
     platform: "node",
     dts: true,

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { bytes, parse, stream, stringify } from "../src/index";
+import { bytes, parse, stream, stringify } from "../src/sync";
 
 const CSV = { bytes, parse, stream, stringify };
 

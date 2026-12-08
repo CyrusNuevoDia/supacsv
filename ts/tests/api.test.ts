@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { bytes, parse, stream, stringify } from "../src/index";
+import { bytes, parse, stream, stringify } from "../src/sync";
 import { detectDelimiter, detectNewline, parseBytes, parseString } from "../src/parse/index";
 import { createColumnarEncodeSession, createEncodeSession } from "../src/stringify";
 

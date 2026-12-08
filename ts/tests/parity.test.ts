@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { bytes, parse, stream, stringify } from "../src/index";
+import { bytes, parse, stream, stringify } from "../src/sync";
 const CSV = { bytes, parse, stream, stringify };
 import { parseBytesJS } from "../src/parse/bytes";
 import { DEFAULT_DESERIALIZE } from "../src/parse/cast";

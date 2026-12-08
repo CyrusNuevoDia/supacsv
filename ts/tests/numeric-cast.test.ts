@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parse } from "../src/index";
+import { parse } from "../src/sync";
 
 test("byte autocast rounds decimal exponents once and keeps unsafe integer IDs", () => {
   const numeric = [

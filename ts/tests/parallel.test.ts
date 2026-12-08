@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
-import { bytes as coreBytes, parse as coreParse, stringify as coreStringify } from "../src/index";
+import { bytes as coreBytes, parse as coreParse, stringify as coreStringify } from "../src/sync";
 import {
   BooleanColumn,
   bytes as parallelBytes,
@@ -10,7 +10,7 @@ import {
   stream as parallelStream,
   stringify as parallelStringify,
   StringColumn,
-  terminateWorkers,
+  terminatePool,
 } from '../src/parallel/threads';
 import type { ParallelColumnarResult } from '../src/parallel/threads';
 
@@ -27,7 +27,7 @@ function makeLargeCSV(rowCount: number): Uint8Array {
 }
 
 afterAll(async () => {
-  await terminateWorkers();
+  await terminatePool();
 });
 
 describe("supacsv/parallel/threads", () => {
@@ -41,7 +41,7 @@ describe("supacsv/parallel/threads", () => {
 
     const packed = (await parallelParse(csv, {
       layout: "columns",
-    })) as ParallelColumnarResult;
+    }));
 
     const expected = coreParse(csv, { layout: "columns" }) as Record<string, unknown>;
 
@@ -102,7 +102,7 @@ describe("supacsv/parallel/threads", () => {
       const fromFile = (await parallelParse(tmpFile, {
         layout: "columns",
         workers: 4,
-      })) as ParallelColumnarResult;
+      }));
 
       expect(fromFile.id).toBeInstanceOf(Float64Array);
       expect(fromFile.score).toBeInstanceOf(Float64Array);
@@ -133,7 +133,7 @@ describe("supacsv/parallel/threads", () => {
         layout: "columns",
         columns: ["score", "active", "city"],
         workers: 4,
-      })) as ParallelColumnarResult;
+      }));
 
       expect(Object.keys(projected)).toEqual(["score", "active", "city"]);
       expect(Array.from(projected.score as Float64Array)).toEqual(
@@ -159,7 +159,7 @@ describe("supacsv/parallel/threads", () => {
     try {
       const result = (await parallelParse(file, {
         layout: "columns", workers: 2,
-      })) as ParallelColumnarResult;
+      }));
       expect(Array.from(result.id as Float64Array)).toEqual([1, 2]);
       expect((result.text as StringColumn).toArray()).toEqual([padding + '"edge', tail]);
     } finally {
@@ -185,8 +185,8 @@ describe("supacsv/parallel/threads", () => {
       }),
     ]);
     view.fill(0);
-    const [first, second] = await pending as [ParallelColumnarResult, ParallelColumnarResult];
-    await terminateWorkers();
+    const [first, second] = await pending;
+    await terminatePool();
 
     const firstIds = first.id as Float64Array;
     const secondIds = second.id as Float64Array;
@@ -229,7 +229,7 @@ describe("supacsv/parallel/threads", () => {
     const input = encoder.encode(csv);
     const pending = parallelParse(input, { layout: "columns" });
     input.fill(0x21);
-    const result = (await pending) as ParallelColumnarResult;
+    const result = (await pending);
 
     for (const key of ["name", "note", "score", "active"] as const) {
       const column = result[key]!;
@@ -271,7 +271,7 @@ describe("supacsv/parallel/threads", () => {
     expect(coreCols.flag).toEqual([true, false, true]);
     expect(coreCols.mixedFlag).toEqual(["true", "false", "maybe"]);
 
-    const parCols = (await parallelParse(csv, { layout: "columns" })) as ParallelColumnarResult;
+    const parCols = (await parallelParse(csv, { layout: "columns" }));
     expect(parCols.phone).toBeInstanceOf(StringColumn);
     expect((parCols.phone as StringColumn).toArray()).toEqual(["555-0100", "5550101", "555-0102"]);
     expect(parCols.flag).toBeInstanceOf(BooleanColumn);
@@ -292,7 +292,7 @@ describe("supacsv/parallel/threads", () => {
     const bigPacked = (await parallelParse(bigMixed, {
       layout: "columns",
       workers: 2,
-    })) as ParallelColumnarResult;
+    }));
     expect(bigPacked.flag).toBeInstanceOf(StringColumn);
     expect((bigPacked.flag as StringColumn).toArray()).toEqual(bigExpected.flag as Array<string>);
 
@@ -335,7 +335,7 @@ describe("supacsv/parallel/threads", () => {
     const actual = (await parallelParse(payload, {
       layout: "columns",
       workers: 2,
-    })) as ParallelColumnarResult;
+    }));
 
     expect(Array.from(actual.id as Float64Array)).toEqual(Array.from(expected.id as Float64Array));
     expect(Array.from(actual.negZero as Float64Array)).toEqual(
@@ -392,7 +392,7 @@ describe("supacsv/parallel/threads", () => {
     const actual = (await parallelParse(payload, {
       layout: "columns",
       workers: 2,
-    })) as ParallelColumnarResult;
+    }));
 
     for (const key of ["id", "lat", "lon", "sci", "signDot"]) {
       expect(actual[key]).toBeInstanceOf(Float64Array);
@@ -413,7 +413,7 @@ describe("supacsv/parallel/threads", () => {
       layout: "columns",
       columns: ["lat", "quotedEsc", "missingCol"],
       workers: 2,
-    })) as ParallelColumnarResult;
+    }));
     expect(Object.keys(proj)).toEqual(["lat", "quotedEsc", "missingCol"]);
     expect(Array.from(proj.lat as Float64Array)).toEqual(Array.from(expected.lat as Float64Array));
     expect((proj.quotedEsc as StringColumn).toArray()).toEqual(expected.quotedEsc as Array<string>);
@@ -435,10 +435,10 @@ describe("supacsv/parallel/threads", () => {
     const payload = new TextEncoder().encode(lines.join("\n") + "\n");
     const expected = coreParse(payload, { layout: "columns" }) as Record<string, unknown>;
 
-    const [r1, r2] = (await Promise.all([
+    const [r1, r2] = await Promise.all([
       parallelParse(payload, { layout: "columns", workers: 2 }),
       parallelParse(payload.slice(), { layout: "columns", workers: 2 }),
-    ])) as [ParallelColumnarResult, ParallelColumnarResult];
+    ]);
 
     expect(Object.keys(r1)).toHaveLength(colCount);
     expect(Array.from(r1.c0 as Float64Array)).toEqual(Array.from(expected.c0 as Float64Array));
@@ -469,7 +469,7 @@ describe("supacsv/parallel/threads", () => {
     const actPure = (await parallelParse(pureNumeric, {
       layout: "columns",
       workers: 2,
-    })) as ParallelColumnarResult;
+    }));
     expect(actPure.a).toBeInstanceOf(Float64Array);
     expect(Object.is((actPure.a as Float64Array)[0], 0)).toBe(true);
     expect(Array.from(actPure.a as Float64Array)).toEqual(Array.from(expPure.a as Float64Array));
@@ -482,7 +482,7 @@ describe("supacsv/parallel/threads", () => {
     const actDem = (await parallelParse(withDemotion, {
       layout: "columns",
       workers: 2,
-    })) as ParallelColumnarResult;
+    }));
     expect(actDem.a).toBeInstanceOf(Float64Array);
     expect(actDem.b).toBeInstanceOf(StringColumn);
     expect((actDem.b as StringColumn).toArray()).toEqual(expDem.b as Array<string>);
@@ -497,7 +497,7 @@ describe("supacsv/parallel/threads", () => {
       const bytes = encode(n);
       const pending = parallelParse(bytes, { layout: "columns" });
       bytes.fill(0);
-      return pending as Promise<ParallelColumnarResult>;
+      return pending;
     };
 
     const [first, second] = await Promise.all([parse(1_000_000), parse(2_000_000)]);
@@ -516,7 +516,7 @@ describe("supacsv/parallel/threads", () => {
     const act = (await parallelParse(payload, {
       layout: "columns",
       workers: 4,
-    })) as ParallelColumnarResult;
+    }));
     expect((act.c0 as Float64Array).length).toBe(rowCount);
     expect((act.c0 as Float64Array)[0]).toBe(1);
     expect((act.c1 as Float64Array)[rowCount - 1]).toBe(2.5);
@@ -537,7 +537,7 @@ describe("supacsv/parallel/threads", () => {
     const mutableBlank = new Uint8Array(withBlank);
     const blankPromise = parallelParse(mutableBlank, { layout: "columns", header: true, cast: true });
     mutableBlank.fill(0);
-    const actualBlank = (await blankPromise) as ParallelColumnarResult;
+    const actualBlank = (await blankPromise);
     expect((actualBlank.a as Float64Array).length).toBe(expectedBlank.a!.length);
     expect(Array.from(actualBlank.b as Float64Array)).toEqual(Array.from(expectedBlank.b!));
 
@@ -551,7 +551,7 @@ describe("supacsv/parallel/threads", () => {
       layout: "columns",
       header: true,
       cast: true,
-    })) as ParallelColumnarResult;
+    }));
     expect(actualDemote.a).toBeInstanceOf(Float64Array);
     expect(actualDemote.b).toBeInstanceOf(StringColumn);
     expect((actualDemote.b as StringColumn).toArray()).toEqual(expectedDemote.b as Array<string>);
@@ -581,7 +581,7 @@ describe("supacsv/parallel/threads", () => {
       // 1. Parallel file-path read directly into shared WebAssembly.Memory (auto workers)
       const fromFile = (await parallelParse(tmpFile, {
         layout: "columns",
-      })) as ParallelColumnarResult;
+      }));
       for (const k of ["a", "b", "c", "d"] as const) {
         expect(fromFile[k]).toBeInstanceOf(Float64Array);
         expect((fromFile[k] as Float64Array).buffer).toBeInstanceOf(SharedArrayBuffer);
@@ -594,7 +594,7 @@ describe("supacsv/parallel/threads", () => {
         layout: "columns",
         columns: ["d", "b"],
         workers: 4,
-      })) as ParallelColumnarResult;
+      }));
       expect(Object.keys(projected)).toEqual(["d", "b"]);
       expect(Array.from(projected.d as Float64Array)).toEqual(Array.from(expected.d!));
       expect(Array.from(projected.b as Float64Array)).toEqual(Array.from(expected.b!));
@@ -605,7 +605,7 @@ describe("supacsv/parallel/threads", () => {
       const fromSab = (await parallelParse(sab, {
         layout: "columns",
         columns: ["c", "a"],
-      })) as ParallelColumnarResult;
+      }));
       expect(Object.keys(fromSab)).toEqual(["c", "a"]);
       expect(Array.from(fromSab.c as Float64Array)).toEqual(Array.from(expected.c!));
       expect(Array.from(fromSab.a as Float64Array)).toEqual(Array.from(expected.a!));
@@ -624,7 +624,7 @@ describe("supacsv/parallel/threads", () => {
     expect(densePayload.byteLength).toBeGreaterThan(2 * 1024 * 1024);
     const denseRes = (await parallelParse(densePayload, {
       layout: "columns",
-    })) as ParallelColumnarResult;
+    }));
     const totalDense = 80 + 280_000;
     expect((denseRes.a as Float64Array).length).toBe(totalDense);
     expect((denseRes.a as Float64Array)[0]).toBe(123_456_789_012_345);
@@ -642,7 +642,7 @@ describe("supacsv/parallel/threads", () => {
       const expQuote = coreParse(lateQuotePayload, { layout: "columns" }) as Record<string, unknown>;
       const actQuote = (await parallelParse(lateQuoteFile, {
         layout: "columns",
-      })) as ParallelColumnarResult;
+      }));
       expect(actQuote.a).toBeInstanceOf(Float64Array);
       expect(actQuote.b).toBeInstanceOf(StringColumn);
       expect((actQuote.b as StringColumn).get(90_000)).toBe("42");
@@ -659,7 +659,7 @@ describe("supacsv/parallel/threads", () => {
     const expRagged = coreParse(raggedPayload, { layout: "columns" }) as Record<string, unknown>;
     const actRagged = (await parallelParse(raggedPayload, {
       layout: "columns",
-    })) as ParallelColumnarResult;
+    }));
     expect(actRagged.a).toBeInstanceOf(Float64Array);
     expect(Array.isArray(actRagged.d)).toBe(true);
     expect((actRagged.d as Array<unknown>)[90_000]).toBeUndefined();
@@ -699,6 +699,117 @@ describe("supacsv/parallel/threads", () => {
     );
     expect(await parallelStringify(rows.slice(0, 5), { newline: "\n" })).toBe(
       coreStringify(rows.slice(0, 5), { newline: "\n" })
+    );
+  });
+
+  test("projected parallel stringify() and bytes() preserve parity for numeric, mixed/promoted, Unicode, and wide object rows", async () => {
+    // 1. Pure-numeric object rows (takes projected columnar + direct-bytes path)
+    const numRows = Array.from({ length: 6000 }, (_, i) => ({
+      seq: i,
+      x: (i % 97) * 0.125,
+      y: -i * 0.01,
+      z: i % 2 === 0 ? 0 : 1,
+    }));
+    expect(await parallelStringify(numRows, { newline: "\n", workers: 4 })).toBe(
+      coreStringify(numRows, { newline: "\n" })
+    );
+    expect(new Uint8Array(await parallelBytes(numRows, { newline: "\n", workers: 4 }))).toEqual(
+      new Uint8Array(coreBytes(numRows, { newline: "\n" }))
+    );
+
+    // 2. Mixed string/numeric/boolean with late column promotion, Latin-1, UTF-8, and quotes
+    const mixedRows = Array.from({ length: 5000 }, (_, i) => ({
+      id: i,
+      city: i % 11 === 0 ? "München" : i % 23 === 0 ? "東京🗼" : `city_${i}`,
+      elev: i === 3333 ? "N/A" : i % 5 === 0 ? "" : i * 3,
+      note: i % 9 === 0 ? `line1\n"quoted" ${i}` : `plain_${i}`,
+      active: i % 2 === 0,
+    }));
+    expect(await parallelStringify(mixedRows, { newline: "\n", workers: 4 })).toBe(
+      coreStringify(mixedRows, { newline: "\n" })
+    );
+    expect(new Uint8Array(await parallelBytes(mixedRows, { newline: "\n", workers: 4 }))).toEqual(
+      new Uint8Array(coreBytes(mixedRows, { newline: "\n" }))
+    );
+
+    // 3. Wide >64-column tiled projection
+    const wideRows = Array.from({ length: 4500 }, (_, r) => {
+      const obj: Record<string, unknown> = {};
+      for (let c = 0; c < 72; c++) {
+        obj[`c${c}`] = c % 3 === 0 ? r + c * 0.5 : c % 3 === 1 ? `v${r}_${c}` : (r + c) % 2 === 0;
+      }
+      return obj;
+    });
+    expect(await parallelStringify(wideRows, { newline: "\n", workers: 4 })).toBe(
+      coreStringify(wideRows, { newline: "\n" })
+    );
+    expect(new Uint8Array(await parallelBytes(wideRows, { newline: "\n", workers: 4 }))).toEqual(
+      new Uint8Array(coreBytes(wideRows, { newline: "\n" }))
+    );
+  });
+
+  test("packed flat-string worker encoding preserves parity across quotes, UTF-8, nulls/mixed fallbacks, wide schemas, and stream.bytes", async () => {
+    const collectStreamBytes = async (
+      data: Parameters<typeof parallelStream.bytes>[0],
+      opts?: Parameters<typeof parallelStream.bytes>[1]
+    ) => {
+      const chunks: Array<Uint8Array> = [];
+      for await (const c of parallelStream.bytes(data, opts)) {chunks.push(c);}
+      return new Uint8Array(Buffer.concat(chunks));
+    };
+
+    // 1. String-dominant rows (>= 10,000 string cells -> packed path), quote-free slices + quoted slices,
+    //    UTF-8 surrogates, empty strings vs null/undefined, late number/boolean/object fallbacks, and promoted numeric col.
+    const richRows = Array.from({ length: 4500 }, (_, i) => ({
+      id: i === 2222 ? "late-str" : i,
+      first: i % 10 === 0 ? "" : i % 17 === 0 ? null : i % 29 === 0 ? undefined : `Alice_${i}`,
+      city: i % 13 === 0 ? "München" : i % 19 === 0 ? "東京🗼🎉" : `City_${i}`,
+      bio: i >= 2000 && i % 7 === 0 ? `Line1\r\n"quoted, ""bio"" ${i}"` : `plain_bio_${i}`,
+      tag: i === 3100 ? 42.5 : i === 3101 ? true : i === 3102 ? false : i === 3103 ? { toString: () => 'obj"val' } : `t_${i}`,
+      flag: i === 4000 ? "maybe" : i === 4001 ? null : i % 2 === 0,
+    }));
+    const expRichBytes = new Uint8Array(coreBytes(richRows, { newline: "\r\n" }));
+    const expRichStr = coreStringify(richRows, { newline: "\r\n" });
+
+    // Auto workers (tests Bun unlocked auto-parallel bytes & stream.bytes) + explicit workers: 4
+    expect(new Uint8Array(await parallelBytes(richRows, { newline: "\r\n" }))).toEqual(expRichBytes);
+    expect(await collectStreamBytes(richRows, { newline: "\r\n" })).toEqual(expRichBytes);
+    expect(new Uint8Array(await parallelBytes(richRows, { newline: "\r\n", workers: 4 }))).toEqual(expRichBytes);
+    expect(await collectStreamBytes(richRows, { newline: "\r\n", workers: 4 })).toEqual(expRichBytes);
+    expect(await parallelStringify(richRows, { newline: "\r\n", workers: 4 })).toBe(expRichStr);
+
+    // 2. Single string column with >= 10,000 rows (triggers 1-col packed path)
+    const singleStrRows = Array.from({ length: 10_500 }, (_, i) => ({
+      a: i,
+      b: i * 0.5,
+      label: i % 100 === 0 ? "" : i % 250 === 0 ? `q"${i}"` : `lbl_${i}`,
+    }));
+    const expSingle = new Uint8Array(coreBytes(singleStrRows, { newline: "\n" }));
+    expect(new Uint8Array(await parallelBytes(singleStrRows, { newline: "\n", workers: 4 }))).toEqual(expSingle);
+    expect(await collectStreamBytes(singleStrRows, { newline: "\n", workers: 4 })).toEqual(expSingle);
+    expect(await parallelStringify(singleStrRows, { newline: "\n", workers: 4 })).toBe(
+      coreStringify(singleStrRows, { newline: "\n" })
+    );
+
+    // 3. Wide >64-column schema with >= 10,000 packed string/bool cells, quotes, nulls, and UTF-8
+    const widePacked = Array.from({ length: 4200 }, (_, r) => {
+      const obj: Record<string, unknown> = {};
+      for (let c = 0; c < 72; c++) {
+        if (c % 3 === 0) {
+          obj[`c${c}`] = r + c * 0.25;
+        } else if (c % 3 === 1) {
+          obj[`c${c}`] = r % 50 === 0 && c === 1 ? `w"${r}",é` : r % 75 === 0 && c === 4 ? null : `s${r}_${c}`;
+        } else {
+          obj[`c${c}`] = (r + c) % 2 === 0;
+        }
+      }
+      return obj;
+    });
+    const expWide = new Uint8Array(coreBytes(widePacked, { newline: "\n" }));
+    expect(new Uint8Array(await parallelBytes(widePacked, { newline: "\n", workers: 4 }))).toEqual(expWide);
+    expect(await collectStreamBytes(widePacked, { newline: "\n", workers: 4 })).toEqual(expWide);
+    expect(await parallelStringify(widePacked, { newline: "\n", workers: 4 })).toBe(
+      coreStringify(widePacked, { newline: "\n" })
     );
   });
 });

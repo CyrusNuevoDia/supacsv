@@ -78,13 +78,13 @@ export function scheduleIdleTerminate(timeoutMs = lastIdleTimeoutMs): void {
   clearIdleTimer();
   if (!poolIsIdle() || workerPool.length === 0) {return;}
   if (timeoutMs <= 0) {
-    terminateWorker();
+    terminatePool();
     return;
   }
   idleTimer = setTimeout(() => {
     idleTimer = undefined;
     if (poolIsIdle()) {
-      terminateWorker();
+      terminatePool();
     }
   }, timeoutMs);
   const timer: unknown = idleTimer;
@@ -145,7 +145,7 @@ export function getOrCreateWorkerPool(
   lastIdleTimeoutMs = idleTimeoutMs;
   clearIdleTimer();
 
-  if (workerPool.length && workerPoolUrl !== urlStr && poolIsIdle()) {terminateWorker();}
+  if (workerPool.length && workerPoolUrl !== urlStr && poolIsIdle()) {terminatePool();}
 
   while (workerPool.length < targetSize) {
     workerPool.push(spawnWorker(workerUrl));
@@ -154,7 +154,7 @@ export function getOrCreateWorkerPool(
   return workerPool.slice(0, targetSize);
 }
 
-export function terminateWorker(): void {
+export function terminatePool(): void {
   closePool(createAbortError());
 }
 

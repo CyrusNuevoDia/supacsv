@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parse, stream, stringify } from "../src/index";
+import { parse, stream, stringify } from "../src/sync";
 
 const CSV = { parse, stream, stringify };
 

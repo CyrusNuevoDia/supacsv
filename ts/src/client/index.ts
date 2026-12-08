@@ -2,7 +2,8 @@ export { parse } from "./parse";
 export { stringify } from "./stringify";
 export { bytes } from "./bytes";
 export * as stream from "./stream";
-export { terminateWorker } from "./pool";
+export { terminatePool } from "./pool";
+export { detectDelimiter, detectNewline } from "../parse/index";
 export {
   type ClientCSVInput,
   type ClientCSVEncodeRow,

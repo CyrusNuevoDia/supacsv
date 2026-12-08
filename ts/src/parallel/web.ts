@@ -1,10 +1,11 @@
 export {
   bytes,
+  detectDelimiter,
+  detectNewline,
   parse,
   stream,
   stringify,
-  terminateWorker,
-  terminateWorker as terminateWorkers,
+  terminatePool,
   type ClientCSVEncodeInput,
   type ClientCSVEncodeProgress,
   type ClientCSVEncodeRow,
