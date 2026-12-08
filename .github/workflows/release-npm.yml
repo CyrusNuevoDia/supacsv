@@ -1,0 +1,83 @@
+name: release-npm
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "ts/**"
+      - "release-please-npm.json"
+      - ".release-please-npm-manifest.json"
+      - ".github/workflows/release-npm.yml"
+  workflow_dispatch:
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  release-please:
+    name: release-please[npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs['ts--release_created'] }}
+      tag_name: ${{ steps.release.outputs['ts--tag_name'] }}
+    steps:
+      - name: release-please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          config-file: release-please-npm.json
+          manifest-file: .release-please-npm-manifest.json
+
+  publish-npm:
+    name: publish[npm]
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/supacsv
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - parallel:
+          - name: install[node]
+            uses: actions/setup-node@v4
+            with:
+              node-version: 24
+
+          - name: install[bun]
+            uses: oven-sh/setup-bun@v2
+
+          - name: install[just]
+            uses: extractions/setup-just@v2
+
+      - name: install[ts]
+        working-directory: ts
+        run: bun install --frozen-lockfile
+
+      - parallel:
+          - name: check[ts]
+            run: just ts lint
+
+          - name: build[ts]
+            run: just ts build
+
+      - name: test[ts]
+        run: just ts test
+
+      - name: prepare[ts]
+        run: cp LICENSE ts/LICENSE
+
+      - name: publish[npm]
+        working-directory: ts
+        run: npm publish --provenance --access public

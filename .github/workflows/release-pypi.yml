@@ -1,88 +1,41 @@
-name: release
+name: release-pypi
 
 on:
   push:
     branches:
       - master
+    paths:
+      - "py/**"
+      - "release-please-pypi.json"
+      - ".release-please-pypi-manifest.json"
+      - ".github/workflows/release-pypi.yml"
   workflow_dispatch:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
   release-please:
-    name: release-please
+    name: release-please[pypi]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       pull-requests: write
     outputs:
-      ts_release_created: ${{ steps.release.outputs['ts--release_created'] }}
-      ts_tag_name: ${{ steps.release.outputs['ts--tag_name'] }}
-      py_release_created: ${{ steps.release.outputs['py--release_created'] }}
-      py_tag_name: ${{ steps.release.outputs['py--tag_name'] }}
+      release_created: ${{ steps.release.outputs['py--release_created'] }}
+      tag_name: ${{ steps.release.outputs['py--tag_name'] }}
     steps:
       - name: release-please
         id: release
         uses: googleapis/release-please-action@v4
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-
-  publish-ts:
-    name: publish[ts]
-    needs: release-please
-    if: ${{ needs.release-please.outputs.ts_release_created == 'true' }}
-    runs-on: ubuntu-latest
-    environment:
-      name: npm
-      url: https://www.npmjs.com/package/supacsv
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.release-please.outputs.ts_tag_name }}
-
-      - parallel:
-          - name: install[node]
-            uses: actions/setup-node@v4
-            with:
-              node-version: 24
-
-          - name: install[bun]
-            uses: oven-sh/setup-bun@v2
-
-          - name: install[just]
-            uses: extractions/setup-just@v2
-
-      - name: install[ts]
-        working-directory: ts
-        run: bun install --frozen-lockfile
-
-      - parallel:
-          - name: check[ts]
-            run: just ts lint
-
-          - name: build[ts]
-            run: just ts build
-
-      - name: test[ts]
-        run: just ts test
-
-      - name: prepare[ts]
-        run: cp LICENSE ts/LICENSE
-
-      - name: publish[ts]
-        working-directory: ts
-        run: npm publish --provenance --access public
+          config-file: release-please-pypi.json
+          manifest-file: .release-please-pypi-manifest.json
 
   build-py-wheels:
     name: build[py] (${{ matrix.label }})
     needs: release-please
-    if: ${{ needs.release-please.outputs.py_release_created == 'true' }}
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -117,7 +70,7 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release-please.outputs.py_tag_name }}
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - name: install[py]
         if: ${{ !startsWith(matrix.os, 'ubuntu') }}
@@ -150,13 +103,13 @@ jobs:
   build-py-sdist:
     name: build[sdist]
     needs: release-please
-    if: ${{ needs.release-please.outputs.py_release_created == 'true' }}
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ needs.release-please.outputs.py_tag_name }}
+          ref: ${{ needs.release-please.outputs.tag_name }}
 
       - name: build[sdist]
         uses: PyO3/maturin-action@v1
@@ -171,8 +124,54 @@ jobs:
           name: wheels-sdist
           path: py/dist
 
-  publish-py:
-    name: publish[py]
+  build-py-pyodide:
+    name: build[pyodide]
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+
+      - parallel:
+          - name: install[rs]
+            uses: dtolnay/rust-toolchain@stable
+            with:
+              toolchain: stable
+              targets: wasm32-unknown-emscripten
+
+          - name: install[uv]
+            uses: astral-sh/setup-uv@v4
+            with:
+              version: "latest"
+
+      - name: install[py]
+        run: uv python install 3.14
+        working-directory: py
+
+      - name: install[emsdk]
+        run: uvx --python 3.14 --from pyodide-build pyodide xbuildenv install-emscripten
+        working-directory: py
+
+      - name: build[pyodide]
+        working-directory: py
+        run: |
+          EMSDK_DIR=$(uvx --python 3.14 --from pyodide-build pyodide config get emsdk_dir)
+          source "$EMSDK_DIR/emsdk_env.sh"
+          BASE_RUSTFLAGS=$(uvx --python 3.14 --from pyodide-build pyodide config get rustflags)
+          export RUSTFLAGS="$BASE_RUSTFLAGS -C target-feature=+simd128"
+          uvx --python 3.14 --from pyodide-build pyodide build --outdir dist-pyodide
+
+      - name: upload[pyodide]
+        uses: actions/upload-artifact@v4
+        with:
+          name: pyodide-wheel
+          path: py/dist-pyodide/*.whl
+
+  publish-pypi:
+    name: publish[pypi]
     needs: [build-py-wheels, build-py-sdist]
     runs-on: ubuntu-latest
     environment:
@@ -188,7 +187,7 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: publish[py]
+      - name: publish[pypi]
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist

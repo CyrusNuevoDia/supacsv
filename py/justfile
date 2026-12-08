@@ -1,5 +1,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+cargo := `command -v cargo-gc >/dev/null 2>&1 && printf 'cargo gc' || printf 'cargo'`
+
 default:
   @just --list
 
@@ -8,6 +10,25 @@ run *args:
 
 build:
   uv build
+
+build-pyodide out="dist-pyodide":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  uvx --python 3.14 --from pyodide-build pyodide xbuildenv install-emscripten
+  EMSDK_DIR=$(uvx --python 3.14 --from pyodide-build pyodide config get emsdk_dir)
+  source "$EMSDK_DIR/emsdk_env.sh"
+  BASE_RUSTFLAGS=$(uvx --python 3.14 --from pyodide-build pyodide config get rustflags)
+  export RUSTFLAGS="$BASE_RUSTFLAGS -C target-feature=+simd128"
+  uvx --python 3.14 --from pyodide-build pyodide build --outdir "{{out}}"
+
+test-pyodide out="dist-pyodide":
+  #!/usr/bin/env bash
+  set -euo pipefail
+  just build-pyodide "{{out}}"
+  rm -rf .pyodide-venv
+  uvx --python 3.14 --from pyodide-build pyodide venv .pyodide-venv
+  .pyodide-venv/bin/pip install "{{out}}"/supacsv-*.whl pytest pytest-asyncio
+  .pyodide-venv/bin/pytest -q
 
 fmt:
   uv run ruff format src tests scripts
@@ -19,11 +40,14 @@ lint:
   uv run ty check src tests
   uv run pyright src tests
   cargo fmt --check
-  PYO3_PYTHON="$PWD/.venv/bin/python" cargo clippy -- -D warnings
+  PYO3_PYTHON="$PWD/.venv/bin/python" {{cargo}} clippy -- -D warnings
 
 test:
-  PYO3_PYTHON="$PWD/.venv/bin/python" cargo test
+  PYO3_PYTHON="$PWD/.venv/bin/python" {{cargo}} test
   uv run pytest -n auto
+
+gc *args="":
+  cargo gc {{args}}
 
 check:
   uv sync --reinstall-package supacsv
@@ -34,6 +58,96 @@ benchmark *args="":
   #!/usr/bin/env bash
   set -euo pipefail
   bun run ../datasets/prepare.ts
-  uv sync --reinstall-package supacsv >/dev/null
-  uv run --with pyperf --with pandas --with polars --with pyarrow \
-    python scripts/benchmark/export_csv.py {{args}}
+
+  # Parse optional args: [cpython|pyodide|all] [filter] [--lib a,b,c|all|*] [--fast] [--fresh|--no-cache]
+  RUNTIME="all"
+  LIB_FILTER="supacsv"
+  FLT=""
+  FAST_FLAG=""
+  FRESH_FLAG=""
+  set -f
+  ARGS=({{args}})
+  set +f
+  i=0
+  if [[ ${#ARGS[@]} -gt 0 ]]; then
+    case "${ARGS[0]}" in
+      cpython|pyodide|all)
+        RUNTIME="${ARGS[0]}"
+        i=1
+        ;;
+    esac
+  fi
+  while [[ $i -lt ${#ARGS[@]} ]]; do
+    a="${ARGS[$i]}"
+    if [[ "$a" == "--lib" && $((i + 1)) -lt ${#ARGS[@]} ]]; then
+      i=$((i + 1))
+      LIB_FILTER="${ARGS[$i]}"
+    elif [[ "$a" == --lib=* ]]; then
+      LIB_FILTER="${a#--lib=}"
+    elif [[ "$a" == "--fast" ]]; then
+      FAST_FLAG="--fast"
+    elif [[ "$a" == "--fresh" || "$a" == "--no-cache" ]]; then
+      FRESH_FLAG="--fresh"
+    elif [[ "$a" != -* && -z "$FLT" ]]; then
+      FLT="$a"
+    fi
+    i=$((i + 1))
+  done
+
+  regen_charts() {
+    local target="$1"
+    if [[ ! -f "benchmarks/${target}.csv" ]]; then
+      return 0
+    fi
+    if uv run python scripts/benchmark/charts.py --help 2>/dev/null | grep -q -- "--runtime"; then
+      uv run python scripts/benchmark/charts.py --runtime "$target" || true
+    elif [[ "$target" == "cpython" ]]; then
+      uv run python scripts/benchmark/charts.py || true
+    fi
+  }
+
+  run_cpython() {
+    uv sync --reinstall-package supacsv >/dev/null
+    local bench_args=(--lib "$LIB_FILTER")
+    [[ -n "$FAST_FLAG" ]] && bench_args+=("$FAST_FLAG")
+    [[ -n "$FRESH_FLAG" ]] && bench_args+=("$FRESH_FLAG")
+    [[ -n "$FLT" ]] && bench_args+=("$FLT")
+    uv run --with pyperf --with pandas --with polars --with pyarrow \
+      python scripts/benchmark/export_csv.py "${bench_args[@]}"
+    regen_charts cpython
+  }
+
+  run_pyodide() {
+    if ! compgen -G "dist-pyodide/supacsv-*.whl" >/dev/null; then
+      just build-pyodide
+    fi
+    if [[ ! -x .pyodide-venv/bin/python ]]; then
+      uvx --python 3.14 --from pyodide-build pyodide venv .pyodide-venv
+      .pyodide-venv/bin/pip install dist-pyodide/supacsv-*.whl
+      .pyodide-venv/bin/pip install pandas || true
+    fi
+    local bench_args=(--lib "$LIB_FILTER")
+    [[ -n "$FAST_FLAG" ]] && bench_args+=("$FAST_FLAG")
+    [[ -n "$FRESH_FLAG" ]] && bench_args+=("$FRESH_FLAG")
+    [[ -n "$FLT" ]] && bench_args+=("$FLT")
+    uv run python scripts/benchmark/pyodide.py "${bench_args[@]}"
+    regen_charts pyodide
+  }
+
+  case "$RUNTIME" in
+    cpython)
+      run_cpython
+      ;;
+    pyodide)
+      run_pyodide
+      ;;
+    all)
+      run_cpython
+      echo ""
+      run_pyodide
+      ;;
+    *)
+      echo "Usage: just py benchmark [cpython|pyodide|all] [filter] [--lib a,b,c|all|*] [--fast] [--fresh|--no-cache]" >&2
+      exit 1
+      ;;
+  esac

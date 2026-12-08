@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "include-component-in-tag": true,
+  "packages": {
+    "ts": {
+      "release-type": "node",
+      "package-name": "supacsv",
+      "component": "ts",
+      "changelog-path": "CHANGELOG.md"
+    }
+  }
+}

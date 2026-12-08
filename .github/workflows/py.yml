@@ -62,3 +62,60 @@ jobs:
 
           - name: test[py]
             run: just py test
+
+  pyodide:
+    name: test[pyodide]
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - parallel:
+          - name: install[rs]
+            uses: dtolnay/rust-toolchain@stable
+            with:
+              toolchain: stable
+              targets: wasm32-unknown-emscripten
+
+          - name: cache[rs]
+            uses: actions/cache@v4
+            with:
+              path: |
+                ~/.cargo/registry
+                ~/.cargo/git
+                py/target
+              key: ${{ runner.os }}-pyodide-cargo-${{ hashFiles('py/Cargo.lock') }}
+
+          - name: install[uv]
+            uses: astral-sh/setup-uv@v4
+            with:
+              version: "latest"
+
+          - name: install[node]
+            uses: actions/setup-node@v4
+            with:
+              node-version: 24
+
+      - name: install[py]
+        run: uv python install 3.14
+        working-directory: py
+
+      - name: install[emsdk]
+        run: uvx --python 3.14 --from pyodide-build pyodide xbuildenv install-emscripten
+        working-directory: py
+
+      - name: build[pyodide]
+        working-directory: py
+        run: |
+          EMSDK_DIR=$(uvx --python 3.14 --from pyodide-build pyodide config get emsdk_dir)
+          source "$EMSDK_DIR/emsdk_env.sh"
+          BASE_RUSTFLAGS=$(uvx --python 3.14 --from pyodide-build pyodide config get rustflags)
+          export RUSTFLAGS="$BASE_RUSTFLAGS -C target-feature=+simd128"
+          uvx --python 3.14 --from pyodide-build pyodide build --outdir dist-pyodide
+
+      - name: test[pyodide]
+        working-directory: py
+        run: |
+          uvx --python 3.14 --from pyodide-build pyodide venv .pyodide-venv
+          .pyodide-venv/bin/pip install dist-pyodide/supacsv-*.whl pytest pytest-asyncio
+          .pyodide-venv/bin/pytest -q
