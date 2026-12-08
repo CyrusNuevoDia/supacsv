@@ -891,18 +891,27 @@ function findMultilineRecordBoundary(
 }
 
 function shouldParallelizeRowParse(headBytes: Uint8Array, headerInfo: HeaderInfo): boolean {
-  if (headerInfo.hasMultilineQuotes) {return true;}
   const dataStart = headerInfo.dataStart;
+  const scanEnd = Math.min(headBytes.length, dataStart + 4096);
+  const scanLen = scanEnd - dataStart;
+  if (scanLen <= 0) {return false;}
+  // Dense UTF-8 is faster on the single-pass TextDecoder + parseString path
+  // than per-cell UTF-8 decoding in unpackPackedRowsSlices.
+  let nonAscii = 0;
+  let escapedQuotes = 0;
+  for (let i = dataStart; i < scanEnd; i++) {
+    const b = headBytes[i]!;
+    if (b >= 0x80) {nonAscii++;}
+    else if (b === 34 && i + 1 < scanEnd && headBytes[i + 1] === 34) {
+      escapedQuotes++;
+      i++;
+    }
+  }
+  if (nonAscii * 4 >= scanLen) {return false;}
+  if (headerInfo.hasMultilineQuotes) {return true;}
   if (headBytes.indexOf(34, dataStart) === -1) {return false;}
   const avgRow = estimateAvgRowBytes(headBytes, dataStart, headerInfo.colCount);
-  if (avgRow >= 256) {return true;}
-  // Check quote density in first 4 KB of data (e.g. quote-escape-storm)
-  const scanEnd = Math.min(headBytes.length, dataStart + 4096);
-  let quotes = 0;
-  for (let i = dataStart; i < scanEnd; i++) {
-    if (headBytes[i] === 34) {quotes++;}
-  }
-  return quotes >= 64;
+  return avgRow >= 512 || escapedQuotes >= 32;
 }
 
 function unpackPackedRowsSlices(
