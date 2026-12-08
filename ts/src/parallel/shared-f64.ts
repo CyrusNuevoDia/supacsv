@@ -9,7 +9,7 @@ const HAS_NODE_BUFFER = typeof Buffer !== "undefined";
 export const SHARED_CTRL_PHASE1_DONE = 0;
 export const SHARED_CTRL_PHASE1_GO = 1;
 export const SHARED_CTRL_TOTAL_ROWS = 2;
-export const SHARED_CTRL_OUTPUT_BASE = 3;
+export const SHARED_CTRL_OUT_CAP_ROWS = 3;
 export const SHARED_CTRL_NUM_LANES = 4;
 export const SHARED_CTRL_COL_COUNT = 5;
 export const SHARED_CTRL_OUT_COL_COUNT = 6;
@@ -22,6 +22,10 @@ export const SHARED_CTRL_LEN = 136;
 
 export interface SharedF64LaneParams {
   sharedMem: WebAssembly.Memory;
+  outSab: SharedArrayBuffer;
+  laneScratchOff: number;
+  rowsOutPtr: number;
+  chunkRows: number;
   laneIdx: number;
   delimCode: number;
   colCount: number;
@@ -41,13 +45,17 @@ export type SharedF64LaneResult =
   | { kind: "fallback"; slice: PackedSliceResult };
 
 /**
- * Executes one lane of the single-pass shared WebAssembly.Memory numeric path:
+ * Executes one lane of the pooled shared-scratch numeric path:
  * optional parallel file/SAB load -> SIMD128 line/quote/blank check -> Atomics
- * barrier -> zero-copy direct `packAllF64Shared` (with automatic per-lane fallback).
+ * barrier -> chunked `packAllF64SharedChunk` streaming into `outSab` (with per-lane fallback).
  */
 export function runSharedF64Lane(params: SharedF64LaneParams): SharedF64LaneResult {
   const {
     sharedMem,
+    outSab,
+    laneScratchOff,
+    rowsOutPtr,
+    chunkRows,
     laneIdx,
     delimCode,
     colCount,
@@ -117,8 +125,7 @@ export function runSharedF64Lane(params: SharedF64LaneParams): SharedF64LaneResu
     phase1Counted = true;
 
     if (done === numLanes) {
-      const outputBase = ctrl[SHARED_CTRL_OUTPUT_BASE]!;
-      const outColCount = ctrl[SHARED_CTRL_OUT_COL_COUNT]!;
+      const outCapRows = ctrl[SHARED_CTRL_OUT_CAP_ROWS]!;
       let valid = Atomics.load(ctrl, SHARED_CTRL_ABORT) === 0;
       let acc = 0;
       if (valid) {
@@ -132,19 +139,7 @@ export function runSharedF64Lane(params: SharedF64LaneParams): SharedF64LaneResu
           acc += c;
         }
       }
-      if (valid && acc > 0) {
-        const neededBytes = outputBase + outColCount * acc * 8;
-        const curBytes = sharedMem.buffer.byteLength;
-        if (neededBytes > curBytes) {
-          const extraPages = Math.ceil((neededBytes - curBytes) / 65_536);
-          try {
-            sharedMem.grow(extraPages);
-          } catch {
-            valid = false;
-          }
-        }
-      }
-      if (valid && acc > 0) {
+      if (valid && acc > 0 && acc <= outCapRows) {
         Atomics.store(ctrl, SHARED_CTRL_TOTAL_ROWS, acc);
         Atomics.store(ctrl, SHARED_CTRL_PHASE1_GO, 1);
       } else {
@@ -168,21 +163,60 @@ export function runSharedF64Lane(params: SharedF64LaneParams): SharedF64LaneResu
       const expectedRows = ctrl[SHARED_CTRL_COUNTS_BASE + laneIdx]!;
       const rowStart = ctrl[SHARED_CTRL_ROW_STARTS_BASE + laneIdx]!;
       const totalRows = ctrl[SHARED_CTRL_TOTAL_ROWS]!;
-      const outputBase = ctrl[SHARED_CTRL_OUTPUT_BASE]!;
-      const outColBase = outputBase + rowStart * 8;
-      const colStride = totalRows * 8;
-      const rowsDone = packer.packAllF64Shared(
-        sliceStart,
-        sliceEnd,
-        delimCode,
-        colCount,
-        expectedRows,
-        outColBase,
-        colStride,
-        hasProjection ? 1 : 0
-      );
-      if (rowsDone === expectedRows) {
-        return { kind: "direct-ok", rowCount: rowsDone };
+      const outColCount = ctrl[SHARED_CTRL_OUT_COL_COUNT]!;
+      const scratchStride = chunkRows * 8;
+      const totalColBytes = totalRows * 8;
+      const packChunk = hasProjection
+        ? packer.packAllF64SharedChunkProj
+        : packer.packAllF64SharedChunk;
+      const rowsOutView = new Int32Array(sharedMem.buffer, rowsOutPtr, 1);
+      const srcBuf = HAS_NODE_BUFFER ? Buffer.from(sharedMem.buffer) : null;
+      const dstBuf = HAS_NODE_BUFFER ? Buffer.from(outSab) : null;
+      const srcU8 = HAS_NODE_BUFFER ? null : new Uint8Array(sharedMem.buffer);
+      const dstU8 = HAS_NODE_BUFFER ? null : new Uint8Array(outSab);
+
+      let p = sliceStart;
+      let written = 0;
+      let ok = true;
+      while (written < expectedRows && p < sliceEnd) {
+        const want = Math.min(chunkRows, expectedRows - written);
+        const nextP = packChunk(
+          p,
+          sliceEnd,
+          delimCode,
+          colCount,
+          want,
+          laneScratchOff,
+          scratchStride,
+          rowsOutPtr
+        );
+        if (nextP < 0) {
+          ok = false;
+          break;
+        }
+        const got = rowsOutView[0]!;
+        if (got <= 0) {
+          ok = false;
+          break;
+        }
+        const gotBytes = got * 8;
+        const dstRowOff = (rowStart + written) * 8;
+        if (srcBuf !== null && dstBuf !== null) {
+          for (let c = 0; c < outColCount; c++) {
+            const sOff = laneScratchOff + c * scratchStride;
+            srcBuf.copy(dstBuf, c * totalColBytes + dstRowOff, sOff, sOff + gotBytes);
+          }
+        } else {
+          for (let c = 0; c < outColCount; c++) {
+            const sOff = laneScratchOff + c * scratchStride;
+            dstU8!.set(srcU8!.subarray(sOff, sOff + gotBytes), c * totalColBytes + dstRowOff);
+          }
+        }
+        written += got;
+        p = nextP;
+      }
+      if (ok && written === expectedRows && p === sliceEnd) {
+        return { kind: "direct-ok", rowCount: written };
       }
     }
 

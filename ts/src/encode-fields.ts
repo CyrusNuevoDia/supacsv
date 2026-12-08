@@ -102,9 +102,9 @@ export function writeInt32(buf: Uint8Array, p: number, v: number, delimCode: num
   return p;
 }
 
-export const F64_CACHE_BITS = 12;
+export const F64_CACHE_BITS = 13;
 export const F64_CACHE_SLOTS = 1 << F64_CACHE_BITS;
-export const F64_MISS_LIMIT = 128;
+export const F64_MISS_LIMIT = 2048;
 
 let f64HashF: Float64Array | undefined;
 let f64HashU: Uint32Array | undefined;

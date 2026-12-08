@@ -4624,9 +4624,686 @@ function buildCountLinesSharedFuncBody(): Array<number> {
   ];
 }
 
+function buildPackAllF64SharedChunkBody(projected: boolean): Array<number> {
+  // Params (8 i32 -> i32 nextP, or -1 on abort; writes rowsDone to [rowsOutPtr]):
+  //   0: pStart, 1: pEnd, 2: delimCode, 3: colCount, 4: maxRows,
+  //   5: outColBase, 6: colStride, 7: rowsOutPtr
+  // Locals (i32, 8..26):
+  //   8: rowsDone, 9: p, 10: colIdx, 11: lastCol, 12: b, 13: d, 14: neg,
+  //  15: fStart, 16: numStart, 17: dotPos, 18: fracDigits, 19: expNeg,
+  //  20: expVal, 21: expDigits, 22: netExp, 23: aborted, 24: mantSpan,
+  //  25: colPtr / outIdx, 26: rowOutBase
+  // Locals (i64): 27: acc
+  // Locals (f64): 28: fval
+  const code: Array<number> = [];
+  const push = (...xs: Array<number>) => code.push(...xs);
+  const i32Const = (n: number) => push(OP_I32_CONST, ...sleb(n | 0));
+  const i64Const = (n: bigint | number) =>
+    push(OP_I64_CONST, ...(typeof n === "bigint" ? sleb64(BigInt.asIntN(64, n)) : sleb(n)));
+  const f64Zero = () => push(OP_F64_CONST, 0, 0, 0, 0, 0, 0, 0, 0);
+  const get = (i: number) => push(OP_LOCAL_GET, ...uleb(i));
+  const set = (i: number) => push(OP_LOCAL_SET, ...uleb(i));
+  const tee = (i: number) => push(OP_LOCAL_TEE, ...uleb(i));
+
+  let depth = 0;
+  const openBlock = () => {
+    push(OP_BLOCK, VOID);
+    return ++depth;
+  };
+  const openLoop = () => {
+    push(OP_LOOP, VOID);
+    return ++depth;
+  };
+  const openIf = () => {
+    push(OP_IF, VOID);
+    depth++;
+  };
+  const elseB = () => push(OP_ELSE);
+  const endB = () => {
+    push(OP_END);
+    depth--;
+  };
+  const brTo = (target: number) => push(OP_BR, depth - target);
+  const brIfTo = (target: number) => push(OP_BR_IF, depth - target);
+
+  i32Const(0);
+  set(8); // rowsDone = 0
+  get(0);
+  set(9); // p = pStart
+  get(3);
+  i32Const(1);
+  push(OP_I32_SUB);
+  set(11); // lastCol = colCount - 1
+  get(5);
+  set(26); // rowOutBase = outColBase
+
+  const dRowBreak = openBlock();
+  const dRowLoop = openLoop();
+  get(8);
+  get(4);
+  push(OP_I32_GE_U);
+  get(9);
+  get(1);
+  push(OP_I32_GE_U);
+  push(OP_I32_OR);
+  brIfTo(dRowBreak);
+
+  i32Const(0);
+  tee(23); // aborted = 0
+  set(10); // colIdx = 0
+  if (!projected) {
+    get(26);
+    set(25); // colPtr = rowOutBase
+  }
+
+  const dColBreak = openBlock();
+  const dColLoop = openLoop();
+  get(10);
+  get(3);
+  push(OP_I32_GE_U);
+  brIfTo(dColBreak);
+
+  const dCellDone = openBlock();
+  const abortRow = () => {
+    i32Const(1);
+    set(23);
+    brTo(dColBreak);
+  };
+
+  const emitIsSepOnly = () => {
+    get(10);
+    get(11);
+    push(OP_I32_LT_U);
+    push(OP_IF, TYPE_I32);
+    get(12);
+    get(2);
+    push(OP_I32_EQ);
+    push(OP_ELSE);
+    get(12);
+    i32Const(10);
+    push(OP_I32_EQ);
+    get(12);
+    i32Const(13);
+    push(OP_I32_EQ, OP_I32_OR);
+    get(12);
+    push(OP_I32_EQZ);
+    get(9);
+    get(1);
+    push(OP_I32_EQ, OP_I32_AND, OP_I32_OR);
+    push(OP_END);
+  };
+
+  const emitConsumeSepOnly = () => {
+    get(10);
+    get(11);
+    push(OP_I32_LT_U);
+    openIf();
+    get(9);
+    i32Const(1);
+    push(OP_I32_ADD);
+    set(9);
+    elseB();
+    get(12);
+    openIf();
+    get(9);
+    i32Const(1);
+    push(OP_I32_ADD);
+    set(9);
+    get(12);
+    i32Const(13);
+    push(OP_I32_EQ);
+    openIf();
+    get(9);
+    get(1);
+    push(OP_I32_GE_U);
+    openIf();
+    abortRow();
+    endB();
+    get(9);
+    push(OP_I32_LOAD8_U, 0x00, 0x00);
+    i32Const(10);
+    push(OP_I32_EQ);
+    openIf();
+    get(9);
+    i32Const(1);
+    push(OP_I32_ADD);
+    set(9);
+    endB();
+    endB();
+    endB();
+    endB();
+  };
+
+  // Digit-first cell entry: avoids sign checks and a second load on positive numbers.
+  get(9);
+  set(15); // fStart = p
+  i32Const(0);
+  set(14); // neg = 0
+
+  get(9);
+  push(OP_I32_LOAD8_U, 0x00, 0x00);
+  tee(12); // b
+  i32Const(48);
+  push(OP_I32_SUB);
+  tee(13); // d = b - '0'
+  i32Const(9);
+  push(OP_I32_LE_U);
+  openIf();
+  get(9);
+  set(16); // numStart = p
+  get(13);
+  push(OP_I64_EXTEND_I32_U);
+  set(27); // acc = d
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+  elseB();
+  i64Const(0);
+  set(27);
+  get(12);
+  i32Const(45);
+  push(OP_I32_EQ);
+  openIf();
+  i32Const(1);
+  set(14); // neg = 1
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+  elseB();
+  get(12);
+  i32Const(43);
+  push(OP_I32_EQ);
+  openIf();
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+  endB();
+  endB();
+  get(9);
+  set(16); // numStart = p
+  endB();
+
+  // Remaining integer digits
+  const dIntBreak = openBlock();
+  const dIntLoop = openLoop();
+  get(9);
+  push(OP_I32_LOAD8_U, 0x00, 0x00);
+  tee(12);
+  i32Const(48);
+  push(OP_I32_SUB);
+  tee(13);
+  i32Const(9);
+  push(OP_I32_LE_U);
+  openIf();
+  get(27);
+  i64Const(10);
+  push(OP_I64_MUL);
+  get(13);
+  push(OP_I64_EXTEND_I32_U, OP_I64_ADD);
+  set(27);
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+  brTo(dIntLoop);
+  endB();
+  brTo(dIntBreak);
+  endB();
+  endB();
+
+  // Fast integer exit
+  const dNotIntSep = openBlock();
+  emitIsSepOnly();
+  push(OP_I32_EQZ);
+  brIfTo(dNotIntSep);
+  get(9);
+  get(16);
+  push(OP_I32_LE_U);
+  get(9);
+  get(16);
+  push(OP_I32_SUB);
+  i32Const(18);
+  push(OP_I32_GT_U, OP_I32_OR);
+  get(27);
+  i64Const(9_007_199_254_740_991n);
+  push(OP_I64_GT_U, OP_I32_OR);
+  openIf();
+  abortRow();
+  endB();
+  get(27);
+  push(OP_F64_CONVERT_I64_S);
+  set(28);
+  get(14);
+  get(27);
+  i64Const(0);
+  push(OP_I64_NE, OP_I32_AND);
+  openIf();
+  get(28);
+  push(OP_F64_NEG);
+  set(28);
+  endB();
+  emitConsumeSepOnly();
+  brTo(dCellDone);
+  endB(); // dNotIntSep
+
+  i32Const(-1);
+  set(17); // dotPos = -1
+  i32Const(0);
+  set(18); // fracDigits = 0
+
+  // Fraction part: unroll 2 digits to avoid SWAR-8 overhead on short decimals
+  get(12);
+  i32Const(46);
+  push(OP_I32_EQ);
+  openIf();
+  get(9);
+  set(17); // dotPos = p
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+
+  const dAfterFrac = openBlock();
+  for (let u = 0; u < 2; u++) {
+    get(9);
+    push(OP_I32_LOAD8_U, 0x00, 0x00);
+    tee(12);
+    i32Const(48);
+    push(OP_I32_SUB);
+    tee(13);
+    i32Const(9);
+    push(OP_I32_LE_U, OP_I32_EQZ);
+    brIfTo(dAfterFrac);
+    get(27);
+    i64Const(10);
+    push(OP_I64_MUL);
+    get(13);
+    push(OP_I64_EXTEND_I32_U, OP_I64_ADD);
+    set(27);
+    get(9);
+    i32Const(1);
+    push(OP_I32_ADD);
+    set(9);
+  }
+  const dFracBreak = openBlock();
+  const dFracLoop = openLoop();
+  get(9);
+  push(OP_I32_LOAD8_U, 0x00, 0x00);
+  tee(12);
+  i32Const(48);
+  push(OP_I32_SUB);
+  tee(13);
+  i32Const(9);
+  push(OP_I32_LE_U);
+  openIf();
+  get(27);
+  i64Const(10);
+  push(OP_I64_MUL);
+  get(13);
+  push(OP_I64_EXTEND_I32_U, OP_I64_ADD);
+  set(27);
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+  brTo(dFracLoop);
+  endB();
+  brTo(dFracBreak);
+  endB();
+  endB();
+  endB(); // dAfterFrac
+
+  get(9);
+  get(16);
+  push(OP_I32_SUB);
+  i32Const(1);
+  push(OP_I32_LE_S);
+  openIf();
+  abortRow();
+  endB();
+  get(9);
+  get(17);
+  push(OP_I32_SUB);
+  i32Const(1);
+  push(OP_I32_SUB);
+  set(18);
+
+  emitIsSepOnly();
+  openIf();
+  get(9);
+  get(16);
+  push(OP_I32_SUB);
+  i32Const(19);
+  push(OP_I32_LE_U);
+  openIf();
+  get(27);
+  push(OP_I64_EQZ);
+  openIf();
+  f64Zero();
+  set(28);
+  elseB();
+  get(27);
+  i64Const(9_007_199_254_740_991n);
+  push(OP_I64_LE_U);
+  get(18);
+  i32Const(22);
+  push(OP_I32_LE_U, OP_I32_AND);
+  openIf();
+  get(27);
+  push(OP_F64_CONVERT_I64_S);
+  set(28);
+  get(18);
+  i32Const(0);
+  push(OP_I32_GT_S);
+  openIf();
+  get(28);
+  get(18);
+  i32Const(3);
+  push(OP_I32_SHL, OP_F64_LOAD, 0x03, ...uleb(SHARED_POW10_OFFSET), OP_F64_DIV);
+  set(28);
+  endB();
+  get(14);
+  openIf();
+  get(28);
+  push(OP_F64_NEG);
+  set(28);
+  endB();
+  elseB();
+  get(15);
+  get(9);
+  push(OP_CALL, 0);
+  tee(28);
+  get(28);
+  push(OP_F64_NE);
+  openIf();
+  abortRow();
+  endB();
+  endB();
+  endB();
+  elseB();
+  get(15);
+  get(9);
+  push(OP_CALL, 0);
+  tee(28);
+  get(28);
+  push(OP_F64_NE);
+  openIf();
+  abortRow();
+  endB();
+  endB();
+  emitConsumeSepOnly();
+  brTo(dCellDone);
+  endB();
+  endB(); // end b === '.'
+
+  // Exponent part
+  get(12);
+  i32Const(101);
+  push(OP_I32_EQ);
+  get(12);
+  i32Const(69);
+  push(OP_I32_EQ, OP_I32_OR);
+  get(9);
+  get(16);
+  push(OP_I32_SUB);
+  tee(24); // mantSpan
+  get(17);
+  i32Const(0);
+  push(OP_I32_GE_S, OP_I32_SUB);
+  i32Const(0);
+  push(OP_I32_GT_S, OP_I32_AND);
+  openIf();
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  tee(9);
+  get(1);
+  push(OP_I32_GE_U);
+  openIf();
+  abortRow();
+  endB();
+  i32Const(0);
+  tee(19);
+  tee(20);
+  set(21);
+  get(9);
+  push(OP_I32_LOAD8_U, 0x00, 0x00);
+  tee(12);
+  i32Const(45);
+  push(OP_I32_EQ);
+  openIf();
+  i32Const(1);
+  set(19);
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+  elseB();
+  get(12);
+  i32Const(43);
+  push(OP_I32_EQ);
+  openIf();
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+  endB();
+  endB();
+  const dExpBreak = openBlock();
+  const dExpLoop = openLoop();
+  get(9);
+  push(OP_I32_LOAD8_U, 0x00, 0x00);
+  tee(12);
+  i32Const(48);
+  push(OP_I32_SUB);
+  tee(13);
+  i32Const(9);
+  push(OP_I32_LE_U);
+  openIf();
+  get(21);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(21);
+  get(20);
+  i32Const(1000);
+  push(OP_I32_LT_S);
+  openIf();
+  get(20);
+  i32Const(10);
+  push(OP_I32_MUL);
+  get(13);
+  push(OP_I32_ADD);
+  set(20);
+  endB();
+  get(9);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(9);
+  brTo(dExpLoop);
+  endB();
+  brTo(dExpBreak);
+  endB();
+  endB();
+
+  get(21);
+  push(OP_I32_EQZ);
+  emitIsSepOnly();
+  push(OP_I32_EQZ, OP_I32_OR);
+  openIf();
+  abortRow();
+  endB();
+  get(19);
+  openIf();
+  i32Const(0);
+  get(20);
+  push(OP_I32_SUB);
+  set(20);
+  endB();
+  get(20);
+  get(18);
+  push(OP_I32_SUB);
+  set(22); // netExp
+
+  get(24);
+  i32Const(19);
+  push(OP_I32_LE_U);
+  openIf();
+  get(27);
+  push(OP_I64_EQZ);
+  openIf();
+  f64Zero();
+  set(28);
+  elseB();
+  get(27);
+  i64Const(9_007_199_254_740_991n);
+  push(OP_I64_LE_U);
+  get(22);
+  i32Const(22);
+  push(OP_I32_ADD);
+  i32Const(44);
+  push(OP_I32_LE_U, OP_I32_AND);
+  openIf();
+  get(27);
+  push(OP_F64_CONVERT_I64_S);
+  set(28);
+  get(22);
+  i32Const(0);
+  push(OP_I32_GT_S);
+  openIf();
+  get(28);
+  get(22);
+  i32Const(3);
+  push(OP_I32_SHL, OP_F64_LOAD, 0x03, ...uleb(SHARED_POW10_OFFSET), OP_F64_MUL);
+  set(28);
+  elseB();
+  get(22);
+  i32Const(0);
+  push(OP_I32_LT_S);
+  openIf();
+  get(28);
+  i32Const(0);
+  get(22);
+  push(OP_I32_SUB);
+  i32Const(3);
+  push(OP_I32_SHL, OP_F64_LOAD, 0x03, ...uleb(SHARED_POW10_OFFSET), OP_F64_DIV);
+  set(28);
+  endB();
+  endB();
+  get(14);
+  openIf();
+  get(28);
+  push(OP_F64_NEG);
+  set(28);
+  endB();
+  elseB();
+  get(15);
+  get(9);
+  push(OP_CALL, 0);
+  tee(28);
+  get(28);
+  push(OP_F64_NE);
+  openIf();
+  abortRow();
+  endB();
+  endB();
+  endB();
+  elseB();
+  get(15);
+  get(9);
+  push(OP_CALL, 0);
+  tee(28);
+  get(28);
+  push(OP_F64_NE);
+  openIf();
+  abortRow();
+  endB();
+  endB();
+  emitConsumeSepOnly();
+  brTo(dCellDone);
+  endB();
+
+  abortRow();
+  endB(); // dCellDone
+
+  if (projected) {
+    get(10);
+    i32Const(2);
+    push(OP_I32_SHL, OP_I32_LOAD, 0x02, ...uleb(SHARED_COL_MAP_OFFSET));
+    tee(25);
+    i32Const(0);
+    push(OP_I32_GE_S);
+    openIf();
+    get(26);
+    get(25);
+    get(6);
+    push(OP_I32_MUL, OP_I32_ADD);
+    get(28);
+    push(OP_F64_STORE, 0x03, 0x00);
+    endB();
+  } else {
+    get(25);
+    get(28);
+    push(OP_F64_STORE, 0x03, 0x00);
+    get(25);
+    get(6);
+    push(OP_I32_ADD);
+    set(25);
+  }
+  get(10);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(10);
+  brTo(dColLoop);
+  endB();
+  endB(); // dColLoop, dColBreak
+
+  get(23);
+  openIf();
+  brTo(dRowBreak);
+  endB();
+  get(8);
+  i32Const(1);
+  push(OP_I32_ADD);
+  set(8);
+  get(26);
+  i32Const(8);
+  push(OP_I32_ADD);
+  set(26);
+  brTo(dRowLoop);
+  endB();
+  endB(); // dRowLoop, dRowBreak
+
+  // Store rowsDone at rowsOutPtr; return aborted ? -1 : p.
+  get(7);
+  get(8);
+  push(OP_I32_STORE, 0x02, 0x00);
+  get(23);
+  push(OP_IF, TYPE_I32);
+  i32Const(-1);
+  push(OP_ELSE);
+  get(9);
+  push(OP_END);
+  push(OP_END);
+
+  return [
+    ...uleb(3),
+    ...uleb(19),
+    TYPE_I32,
+    ...uleb(1),
+    TYPE_I64,
+    ...uleb(1),
+    TYPE_F64,
+    ...code,
+  ];
+}
+
 function buildSharedPackerModule(): Uint8Array {
   const countLinesBody = buildCountLinesSharedFuncBody();
-  const packAllF64SharedBody = buildPackAllF64FuncBody(true);
+  const packChunkBody = buildPackAllF64SharedChunkBody(false);
+  const packChunkProjBody = buildPackAllF64SharedChunkBody(true);
 
   const typeSection = section(1, [
     3,
@@ -4636,27 +5313,29 @@ function buildSharedPackerModule(): Uint8Array {
   ]);
   const importSection = section(2, [
     2,
-    // Callback remains function index 0 in packAllF64Shared.
+    // Callback remains function index 0 in packAllF64SharedChunk*.
     ...strBytes("env"), ...strBytes("parseF64Slow"), 0x00, 0,
     // Shared linear memory (flags 0x03 = min + max + shared).
     ...strBytes("env"), ...strBytes("memory"), 0x02, 0x03, ...uleb(1), ...uleb(SHARED_MAX_PAGES),
   ]);
   const exportSection = section(7, [
-    2,
+    3,
     ...strBytes("countLinesShared"), 0x00, 1,
-    ...strBytes("packAllF64Shared"), 0x00, 2,
+    ...strBytes("packAllF64SharedChunk"), 0x00, 2,
+    ...strBytes("packAllF64SharedChunkProj"), 0x00, 3,
   ]);
   const codeSection = section(10, [
-    2,
+    3,
     ...uleb(countLinesBody.length), ...countLinesBody,
-    ...uleb(packAllF64SharedBody.length), ...packAllF64SharedBody,
+    ...uleb(packChunkBody.length), ...packChunkBody,
+    ...uleb(packChunkProjBody.length), ...packChunkProjBody,
   ]);
 
   return new Uint8Array([
     ...WASM_HEADER,
     ...typeSection,
     ...importSection,
-    ...section(3, [2, 1, 2]),
+    ...section(3, [3, 1, 2, 2]),
     ...exportSection,
     ...codeSection,
   ]);

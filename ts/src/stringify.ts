@@ -832,8 +832,9 @@ function withPackedNumbers<T extends CompiledObjectTreeFn | CompiledColumnarTree
   nl: string
 ): T {
   const columnar = keys === null;
-  const numCols = tags.replaceAll("s", "").length;
-  if (width === 0 || numCols === 0 || (columnar ? /[^dpnisfDI]/ : /[^dpnis]/).test(tags) ||
+  const allowBool = !USE_ROPE_CONCAT;
+  const numCols = allowBool ? tags.replaceAll("s", "").replaceAll("b", "").length : tags.replaceAll("s", "").length;
+  if (width === 0 || numCols === 0 || (columnar ? (allowBool ? /[^dpnisfDIb]/ : /[^dpnisfDI]/) : (allowBool ? /[^dpnisb]/ : /[^dpnis]/)).test(tags) ||
       numCols < width / 2 ||
       delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) {return fallback;}
 
@@ -867,6 +868,13 @@ function withPackedNumbers<T extends CompiledObjectTreeFn | CompiledColumnarTree
           `if (${v} === 0) { buf[p++] = 48; buf[p++] = ${delimCode}; }` +
           `else if (${v} === 1) { buf[p++] = 49; buf[p++] = ${delimCode}; }` +
           `else if (typeof ${v} === "number") { p = writeNum(buf, view, p, ${v}, ${i}); }` +
+          `else { bail.col = ${i}; bail.val = ${v}; return ~p; }`
+        );
+      } else if (tag === "b") {
+        lines.push(
+          `const ${v} = ${acc};` +
+          `if (${v} === true) { buf[p++] = 116; buf[p++] = 114; buf[p++] = 117; buf[p++] = 101; buf[p++] = ${delimCode}; }` +
+          `else if (${v} === false) { buf[p++] = 102; buf[p++] = 97; buf[p++] = 108; buf[p++] = 115; buf[p++] = 101; buf[p++] = ${delimCode}; }` +
           `else { bail.col = ${i}; bail.val = ${v}; return ~p; }`
         );
       } else if (tag === "f" || tag === "D") {
@@ -1120,7 +1128,8 @@ function createTextPageEncoder() {
       : pageEncoder.encodeInto(raw, input).written;
     if (written !== raw.length) {return null;}
     // Only primitive strings and local typed arrays are touched while WASM owns the page.
-    metadata.set(sizes);
+    const cellCount = rows * width;
+    metadata.set(cellCount === sizes.length ? sizes : sizes.subarray(0, cellCount));
     const end = encode(0, OUTPUT_START, META_START, rows, width, delim.charCodeAt(0), +(nl === "\r\n"));
     const start = OUTPUT_START + (prefix ? 0 : nl.length);
     return [start, end];
@@ -1142,20 +1151,23 @@ function createTextPageEncoder() {
 
 let encodeTextPage: ReturnType<typeof createTextPageEncoder> | null | undefined;
 
-function sampleIsNonAsciiDominated(
+function sampleTextPageStats(
   data: ReadonlyArray<Record<string, unknown>>,
   keys: ReadonlyArray<string>,
   start: number,
   end: number
-): boolean {
+) {
   const span = end - start;
   const samples = Math.min(8, span);
   const step = Math.max(1, Math.floor(span / samples));
   let nonAsciiRows = 0;
+  let nonLatin1Rows = 0;
+  let totalChars = 0;
   for (let s = 0; s < samples; s++) {
     const row = data[s === samples - 1 ? end - 1 : start + s * step];
     if (!row) {continue;}
-    let found = false;
+    let foundNonAscii = false;
+    let foundNonLatin1 = false;
     for (let c = 0; c < keys.length; c++) {
       let desc: PropertyDescriptor | undefined;
       try {
@@ -1165,18 +1177,138 @@ function sampleIsNonAsciiDominated(
       }
       const v: unknown = desc && "value" in desc ? desc.value : undefined;
       if (typeof v === "string") {
-        for (let i = 0; i < v.length; i++) {
-          if (v.charCodeAt(i) > 127) {
-            found = true;
-            break;
+        totalChars += v.length;
+        if (!foundNonLatin1) {
+          for (let i = 0; i < v.length; i++) {
+            const code = v.charCodeAt(i);
+            if (code > 127) {
+              foundNonAscii = true;
+              if (code > 255) {
+                foundNonLatin1 = true;
+                break;
+              }
+            }
           }
         }
-        if (found) {break;}
+      } else if (typeof v === "number") {
+        totalChars += 8;
+      } else if (typeof v === "boolean") {
+        totalChars += 5;
       }
     }
-    if (found) {nonAsciiRows++;}
+    if (foundNonAscii) {nonAsciiRows++;}
+    if (foundNonLatin1) {nonLatin1Rows++;}
   }
-  return nonAsciiRows >= 2;
+  return { nonAsciiRows, nonLatin1Rows, avgRowChars: Math.ceil(totalChars / Math.max(1, samples)) };
+}
+
+function writeLatin1QuotedStr(buf: Uint8Array, p: number, s: string, delimCode: number): number {
+  const len = s.length;
+  buf[p++] = 34;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c > 255) {return -1;}
+    buf[p++] = c;
+    if (c === 34) {buf[p++] = 34;}
+  }
+  buf[p++] = 34;
+  buf[p++] = delimCode;
+  return p;
+}
+
+function writeUtf8QuotedStr(buf: Uint8Array, p: number, s: string, delimCode: number): number {
+  const len = s.length;
+  buf[p++] = 34;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 128) {
+      buf[p++] = c;
+      if (c === 34) {buf[p++] = 34;}
+    } else if (c < 2048) {
+      buf[p++] = 0xc0 | (c >> 6);
+      buf[p++] = 0x80 | (c & 0x3f);
+    } else {
+      return -1;
+    }
+  }
+  buf[p++] = 34;
+  buf[p++] = delimCode;
+  return p;
+}
+
+function createLatin1BufferEncoder(
+  fallback: CompiledObjectTreeFn,
+  keys: ReadonlyArray<string>,
+  delim: string,
+  nl: string
+): CompiledObjectTreeFn | null {
+  const width = keys.length;
+  const delimCode = delim.charCodeAt(0);
+  const crlf = nl === "\r\n";
+  const bufSize = 131_072;
+  const writeFloat = createF64ByteWriter(delimCode, width);
+
+  const cellLines = keys.map((key, i) =>
+    `v=${propAccessExpr(key)};` +
+    `if(typeof v==="string"){` +
+    `n=(v.length<<1)+4;` +
+    `if(p+n>${bufSize}){if(rs>0){fl(rs);b.copyWithin(0,rs,p);p-=rs;rs=0;}if(p+n>${bufSize})break row;}` +
+    `p=ws(b,p,v,${delimCode});if(p<0)break row;` +
+    `}else if(typeof v==="number"){p=(v|0)===v?wi(b,p,v,${delimCode}):wn(b,vw,p,v,${i});` +
+    `}else if(v==null){b[p++]=${delimCode};` +
+    `}else if(typeof v==="boolean"){` +
+    `if(v){b[p++]=116;b[p++]=114;b[p++]=117;b[p++]=101;}else{b[p++]=102;b[p++]=97;b[p++]=108;b[p++]=115;b[p++]=101;}b[p++]=${delimCode};` +
+    `}else break row;`
+  ).join("");
+
+  const flushLimit = bufSize - Math.max(4096, width * 32 + 64);
+  const body = `
+    const sb=Buffer.allocUnsafe(${bufSize}),sv=new DataView(sb.buffer,sb.byteOffset,sb.byteLength);
+    let busy=false;
+    function run(data,start,end,hdr,hdrB,hasHdr,fmt,esc,asB){
+      const loc=busy,b=loc?Buffer.allocUnsafe(${bufSize}):sb,vw=loc?new DataView(b.buffer,b.byteOffset,b.byteLength):sv,ws=asB?wu:wl;
+      if(!loc)busy=true;
+      try{
+        const sc=asB?null:[],bc=asB?[]:null;
+        if(sc&&hdr.length)sc.push(hdr);
+        if(bc&&hdrB&&hdrB.byteLength)bc.push(hdrB);
+        const fl=m=>{if(m>0){if(bc)bc.push(Uint8Array.prototype.slice.call(b,0,m));else sc.push(b.toString("latin1",0,m));}};
+        let p=0,bails=0,v,n;
+        for(let r=start;r<end;r++){
+          if(p>${flushLimit}){fl(p);p=0;}
+          let rs=p;
+          if(r!==start||hasHdr){${crlf ? "b[p++]=13;" : ""}b[p++]=10;}
+          const o=data[r];
+          row:{${cellLines}p--;continue;}
+          p=rs;if(p>0){fl(p);p=0;}
+          const f=(r!==start||hasHdr?nl:"")+er(o,keys,${width},delim);
+          if(bc)bc.push(toU(f));else sc.push(f);
+          if(++bails>=32&&(bails<<2)>r-start+1){
+            if(bc){if(r+1<end)bc.push(toB(fb,data,r+1,end,null,false,true,[esc]));return cat(bc);}
+            const pfx=sc.length===1?sc[0]:sc.join("");
+            return r+1<end?fb(data,r+1,end,pfx,true,fmt,esc):pfx;
+          }
+        }
+        if(p>0)fl(p);
+        return bc?cat(bc):sc.length===0?"":sc.length===1?sc[0]:sc.join("");
+      }finally{if(!loc)busy=false;}
+    }
+    function fn(d,s,e,h,hh,f,es){return run(d,s,e,h,null,hh,f,es,false);}
+    fn.encodeBytes=function(d,s,e,hb,hh,f,es){return run(d,s,e,"",hb,hh,f,es,true);};
+    return fn;`;
+
+  try {
+    return (new Function("wi", "wn", "wl", "wu", "er", "keys", "delim", "nl", "fb", "toU", "cat", "toB", body) as (
+      wi: typeof writeInt32, wn: typeof writeFloat, wl: typeof writeLatin1QuotedStr, wu: typeof writeUtf8QuotedStr,
+      er: typeof encodeObjectRowDefault, k: ReadonlyArray<string>, d: string, n: string,
+      fb: CompiledObjectTreeFn, toU: typeof encodeUTF8, cat: typeof concatUint8Arrays, toB: typeof encodeRangeToBytes
+    ) => CompiledObjectTreeFn)(
+      writeInt32, writeFloat, writeLatin1QuotedStr, writeUtf8QuotedStr, encodeObjectRowDefault,
+      keys, delim, nl, fallback, encodeUTF8, concatUint8Arrays, encodeRangeToBytes
+    );
+  } catch {
+    return null;
+  }
 }
 
 function renderTextPage(
@@ -1222,7 +1354,7 @@ function withInterpretedTextPages(
   const sharedSizes = new Int32Array(pageRows * kLen);
   const sharedParts: Array<string> = [];
   return (data, start, end, hdr, hasHdr, fmt, esc, arrFallback, d) => {
-    if (end - start >= 1024 && encodeTextPage !== null && !sampleIsNonAsciiDominated(data, keys, start, end)) {
+    if (end - start >= 1024 && encodeTextPage !== null && sampleTextPageStats(data, keys, start, end).nonAsciiRows < 2) {
       if (encodeTextPage === undefined) {
         try {
           encodeTextPage = createTextPageEncoder();
@@ -1288,8 +1420,13 @@ function withTextPages(
   delim: string,
   nl: string
 ): CompiledObjectTreeFn {
-  if (keys.length < 4 || keys.length > JIT_TILE_COLS || tags.includes("q") || tags.split("s").length - 1 < keys.length / 2 ||
+  let strColCount = 0;
+  for (let i = 0; i < tags.length; i++) {
+    if (tags[i] === "s" || tags[i] === "q") {strColCount++;}
+  }
+  if (keys.length < 4 || keys.length > JIT_TILE_COLS || strColCount < keys.length / 2 ||
       delim.length !== 1 || delim.charCodeAt(0) > 127 || (nl !== "\n" && nl !== "\r\n")) {return fallback;}
+  const allowWasmText = !USE_ROPE_CONCAT || !tags.includes("q");
   const reads = keys.map((key, i) => `const v${i} = ${propAccessExpr(key)};`).join("\n");
   const cells = keys.map((_, i) => {
     const v = `v${i}`;
@@ -1313,7 +1450,7 @@ function withTextPages(
   }).join("\n");
   // The 384 KiB output area fits worst-case quote doubling of 128 KiB input,
   // at most 11 extra bytes per cell, 1024 bytes of CRLF and the padded SIMD store.
-  const pageRows = Math.min(PAGE_ROWS, Math.floor(8192 / keys.length));
+  const maxPageRows = Math.min(PAGE_ROWS, Math.floor(8192 / keys.length));
   const row = USE_ROPE_CONCAT ? "" : `parts[n++] = ${keys.map((_, i) => `s${i}`).join("+")};`;
   const collectPage = `
     let n = 0, t = 0;
@@ -1328,12 +1465,12 @@ function withTextPages(
     parts.length = 0;
   `;
   const body = `
-    const sharedSizes = new Int32Array(${pageRows * keys.length});
+    const sharedSizes = new Int32Array(${maxPageRows * keys.length});
     const sharedParts = [];
     let inUse = false;
-    function run(data, start, end, hdr, hdrBytes, hasHdr, fmt, esc, asBytes) {
+    function run(data, start, end, hdr, hdrBytes, hasHdr, fmt, esc, asBytes, curPageRows) {
       const local = inUse;
-      const sizes = local ? new Int32Array(${pageRows * keys.length}) : sharedSizes;
+      const sizes = local ? new Int32Array(${maxPageRows * keys.length}) : sharedSizes;
       const parts = local ? [] : sharedParts;
       if (!local) inUse = true;
       try {
@@ -1341,7 +1478,7 @@ function withTextPages(
         const chunks = asBytes ? [] : null;
         if (chunks && hdrBytes && hdrBytes.byteLength > 0) chunks.push(hdrBytes);
         for (let r = start; r < end;) {
-          const first = r, stop = Math.min(r + ${pageRows}, end);
+          const first = r, stop = Math.min(r + curPageRows, end);
           const prefix = hasHdr || first !== start;
           ${collectPage}
           const block = asBytes
@@ -1370,16 +1507,66 @@ function withTextPages(
         if (!local) inUse = false;
       }
     }
-    function encodeStr(data, start, end, hdr, hasHdr, fmt, esc) {
-      return run(data, start, end, hdr, null, hasHdr, fmt, esc, false);
+    function encodeStr(data, start, end, hdr, hasHdr, fmt, esc, curPageRows) {
+      return run(data, start, end, hdr, null, hasHdr, fmt, esc, false, curPageRows);
     }
-    encodeStr.encodeBytes = function(data, start, end, hdrBytes, hasHdr, fmt, esc) {
-      return run(data, start, end, "", hdrBytes, hasHdr, fmt, esc, true);
+    encodeStr.encodeBytes = function(data, start, end, hdrBytes, hasHdr, fmt, esc, curPageRows) {
+      return run(data, start, end, "", hdrBytes, hasHdr, fmt, esc, true, curPageRows);
     };
     return encodeStr;
   `;
-  let packed: CompiledObjectTreeFn | undefined;
-  const ensurePacked = (): CompiledObjectTreeFn | undefined => {
+  type PagedObjectTreeFn = ((
+    data: ReadonlyArray<Record<string, unknown>>,
+    start: number,
+    end: number,
+    hdr: string,
+    hasHdr: boolean,
+    fmt: typeof formatDecimal,
+    esc: (s: string) => string,
+    curPageRows: number
+  ) => string) & {
+    encodeBytes?: (
+      data: ReadonlyArray<Record<string, unknown>>,
+      start: number,
+      end: number,
+      hdrBytes: Uint8Array | null,
+      hasHdr: boolean,
+      fmt: typeof formatDecimal,
+      esc: (s: string) => string,
+      curPageRows: number
+    ) => Uint8Array;
+  };
+  let packed: PagedObjectTreeFn | undefined;
+  let latin1Buf: CompiledObjectTreeFn | null | undefined;
+  const ensureLatin1 = (): CompiledObjectTreeFn | null => {
+    if (latin1Buf === undefined) {
+      latin1Buf = !USE_ROPE_CONCAT && USE_NODE_BUFFER
+        ? createLatin1BufferEncoder(fallback, keys, delim, nl)
+        : null;
+    }
+    return latin1Buf;
+  };
+  const wasmFallback: CompiledObjectTreeFn = (data, start, end, hdr, hasHdr, fmt, esc) => {
+    if (!USE_ROPE_CONCAT && USE_NODE_BUFFER && end - start >= 1024 && sampleTextPageStats(data, keys, start, end).nonLatin1Rows < 2) {
+      const fn = ensureLatin1();
+      if (fn) {return fn(data, start, end, hdr, hasHdr, fmt, esc);}
+    }
+    return fallback(data, start, end, hdr, hasHdr, fmt, esc);
+  };
+  wasmFallback.encodeBytes = (data, start, end, hdrBytes, hasHdr, fmt, esc) => {
+    if (!USE_ROPE_CONCAT && USE_NODE_BUFFER && end - start >= 1024 && sampleTextPageStats(data, keys, start, end).nonLatin1Rows < 2) {
+      const fn = ensureLatin1();
+      if (fn?.encodeBytes) {return fn.encodeBytes(data, start, end, hdrBytes, hasHdr, fmt, esc);}
+    }
+    if (fallback.encodeBytes) {
+      return fallback.encodeBytes(data, start, end, hdrBytes, hasHdr, fmt, esc);
+    }
+    const bodyBytes = encodeRangeToBytes(fallback, data, start, end, null, false, hasHdr, [esc]);
+    return hdrBytes && hdrBytes.byteLength > 0
+      ? concatUint8Arrays([hdrBytes, bodyBytes])
+      : bodyBytes;
+  };
+  const ensurePacked = (): PagedObjectTreeFn | undefined => {
     if (encodeTextPage === null) {return undefined;}
     try {
       encodeTextPage ??= createTextPageEncoder();
@@ -1393,26 +1580,42 @@ function withTextPages(
           toUTF8: typeof encodeUTF8,
           concat: typeof concatUint8Arrays,
           toBytes: typeof encodeRangeToBytes
-        ) => CompiledObjectTreeFn;
-        packed = factory(encodeTextPage, renderTextPage, delim, nl, fallback, encodeUTF8, concatUint8Arrays, encodeRangeToBytes);
+        ) => PagedObjectTreeFn;
+        packed = factory(encodeTextPage, renderTextPage, delim, nl, wasmFallback, encodeUTF8, concatUint8Arrays, encodeRangeToBytes);
       }
     } catch {
       encodeTextPage = null;
     }
     return packed;
   };
+  const calcPageRows = (avgRowChars: number): number =>
+    Math.max(16, Math.min(maxPageRows, Math.floor(110_000 / Math.max(1, avgRowChars))));
 
   const wrapped: CompiledObjectTreeFn = (data, start, end, hdr, hasHdr, fmt, esc) => {
-    if (end - start >= 1024 && !sampleIsNonAsciiDominated(data, keys, start, end)) {
-      const fn = ensurePacked();
-      if (fn) {return fn(data, start, end, hdr, hasHdr, fmt, esc);}
+    if (end - start >= 1024) {
+      const stats = sampleTextPageStats(data, keys, start, end);
+      if (allowWasmText && stats.nonAsciiRows === 0) {
+        const fn = ensurePacked();
+        if (fn) {return fn(data, start, end, hdr, hasHdr, fmt, esc, calcPageRows(stats.avgRowChars));}
+      }
+      if (!USE_ROPE_CONCAT && USE_NODE_BUFFER && stats.nonLatin1Rows < 2) {
+        const fn = ensureLatin1();
+        if (fn) {return fn(data, start, end, hdr, hasHdr, fmt, esc);}
+      }
     }
     return fallback(data, start, end, hdr, hasHdr, fmt, esc);
   };
   wrapped.encodeBytes = (data, start, end, hdrBytes, hasHdr, fmt, esc) => {
-    if (end - start >= 1024 && !sampleIsNonAsciiDominated(data, keys, start, end)) {
-      const fn = ensurePacked();
-      if (fn?.encodeBytes) {return fn.encodeBytes(data, start, end, hdrBytes, hasHdr, fmt, esc);}
+    if (end - start >= 1024) {
+      const stats = sampleTextPageStats(data, keys, start, end);
+      if (allowWasmText && stats.nonAsciiRows === 0) {
+        const fn = ensurePacked();
+        if (fn?.encodeBytes) {return fn.encodeBytes(data, start, end, hdrBytes, hasHdr, fmt, esc, calcPageRows(stats.avgRowChars));}
+      }
+      if (!USE_ROPE_CONCAT && USE_NODE_BUFFER && stats.nonLatin1Rows < 2) {
+        const fn = ensureLatin1();
+        if (fn?.encodeBytes) {return fn.encodeBytes(data, start, end, hdrBytes, hasHdr, fmt, esc);}
+      }
     }
     if (fallback.encodeBytes) {
       return fallback.encodeBytes(data, start, end, hdrBytes, hasHdr, fmt, esc);

@@ -30,7 +30,7 @@ interface WASMColumnarPacker {
 
 export interface WASMSharedColumnarPacker {
   countLinesShared: (start: number, end: number) => number;
-  packAllF64Shared: (
+  packAllF64SharedChunk: (
     pStart: number,
     pEnd: number,
     delimCode: number,
@@ -38,13 +38,30 @@ export interface WASMSharedColumnarPacker {
     maxRows: number,
     outColBase: number,
     colStride: number,
-    hasProjection: number
+    rowsOutPtr: number
+  ) => number;
+  packAllF64SharedChunkProj: (
+    pStart: number,
+    pEnd: number,
+    delimCode: number,
+    colCount: number,
+    maxRows: number,
+    outColBase: number,
+    colStride: number,
+    rowsOutPtr: number
   ) => number;
 }
 
 let compiledModule: WebAssembly.Module | null | undefined;
 let compiledSharedModule: WebAssembly.Module | null | undefined;
 let cachedPacker: WASMColumnarPacker | undefined;
+let cachedSharedMem: WebAssembly.Memory | null = null;
+let cachedSharedPacker: WASMSharedColumnarPacker | null = null;
+
+export function resetSharedPackerCache(): void {
+  cachedSharedMem = null;
+  cachedSharedPacker = null;
+}
 
 export function getCompiledPackerModule(module?: WebAssembly.Module): WebAssembly.Module | null {
   if (compiledModule !== undefined) {return compiledModule;}
@@ -72,22 +89,34 @@ export function instantiateSharedPacker(
   memory: WebAssembly.Memory,
   module?: WebAssembly.Module
 ): WASMSharedColumnarPacker | null {
+  if (cachedSharedMem === memory && cachedSharedPacker !== null) {
+    return cachedSharedPacker;
+  }
   const mod = module ?? getCompiledSharedPackerModule();
   if (mod === null) {return null;}
   try {
-    const memU8 = new Uint8Array(memory.buffer);
+    let memU8 = new Uint8Array(memory.buffer);
     const { exports } = new WebAssembly.Instance(mod, {
       env: {
         memory,
         parseF64Slow(fStart: number, fEnd: number): number {
+          if (memU8.buffer !== memory.buffer) {
+            memU8 = new Uint8Array(memory.buffer);
+          }
           return parseFloatValidatedBytes(memU8, fStart, fEnd) ?? Number.NaN;
         },
       },
     });
-    return {
+    const inst: WASMSharedColumnarPacker = {
       countLinesShared: exports.countLinesShared as WASMSharedColumnarPacker["countLinesShared"],
-      packAllF64Shared: exports.packAllF64Shared as WASMSharedColumnarPacker["packAllF64Shared"],
+      packAllF64SharedChunk:
+        exports.packAllF64SharedChunk as WASMSharedColumnarPacker["packAllF64SharedChunk"],
+      packAllF64SharedChunkProj:
+        exports.packAllF64SharedChunkProj as WASMSharedColumnarPacker["packAllF64SharedChunkProj"],
     };
+    cachedSharedMem = memory;
+    cachedSharedPacker = inst;
+    return inst;
   } catch {
     return null;
   }
