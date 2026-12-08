@@ -381,7 +381,8 @@ impl UnquotedMask {
                 target_feature = "neon",
                 target_endian = "little"
             ),
-            target_arch = "x86_64"
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
         ))]
         {
             while self.mask != 0 {
@@ -411,7 +412,8 @@ impl UnquotedMask {
                 target_feature = "neon",
                 target_endian = "little"
             ),
-            target_arch = "x86_64"
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
         )))]
         {
             let _ = (&self.base, &self.mask);
@@ -427,7 +429,8 @@ impl UnquotedMask {
                 target_feature = "neon",
                 target_endian = "little"
             ),
-            target_arch = "x86_64"
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
         ))]
         {
             while self.mask != 0 {
@@ -457,7 +460,8 @@ impl UnquotedMask {
                 target_feature = "neon",
                 target_endian = "little"
             ),
-            target_arch = "x86_64"
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
         )))]
         {
             let _ = (&self.base, &self.mask);
@@ -805,13 +809,77 @@ fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn unquoted_lf_mask(block: &[u8; 64], delim: u8) -> u64 {
+    use core::arch::wasm32::*;
+    unsafe {
+        let v_delim = u8x16_splat(delim);
+        let v_lf = u8x16_splat(b'\n');
+        let mut mask = 0u64;
+        for i in 0..4 {
+            let v = v128_load(block.as_ptr().add(i * 16).cast());
+            let m = u8x16_bitmask(v128_or(u8x16_eq(v, v_delim), u8x16_eq(v, v_lf))) as u64;
+            mask |= m << (i * 16);
+        }
+        mask
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn unquoted_std_mask(block: &[u8; 64], delim: u8) -> u64 {
+    use core::arch::wasm32::*;
+    unsafe {
+        let v_delim = u8x16_splat(delim);
+        let v_lf = u8x16_splat(b'\n');
+        let v_cr = u8x16_splat(b'\r');
+        let mut mask = 0u64;
+        for i in 0..4 {
+            let v = v128_load(block.as_ptr().add(i * 16).cast());
+            let m = u8x16_bitmask(v128_or(
+                v128_or(u8x16_eq(v, v_delim), u8x16_eq(v, v_lf)),
+                u8x16_eq(v, v_cr),
+            )) as u64;
+            mask |= m << (i * 16);
+        }
+        mask
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline]
+fn classify_window(block: &[u8; 64], delim: u8) -> (u64, u64) {
+    use core::arch::wasm32::*;
+    unsafe {
+        let v_q = u8x16_splat(b'"');
+        let v_d = u8x16_splat(delim);
+        let v_lf = u8x16_splat(b'\n');
+        let v_cr = u8x16_splat(b'\r');
+        let mut quotes = 0u64;
+        let mut separators = 0u64;
+        for i in 0..4 {
+            let v = v128_load(block.as_ptr().add(i * 16).cast());
+            let q = u8x16_bitmask(u8x16_eq(v, v_q)) as u64;
+            let s = u8x16_bitmask(v128_or(
+                v128_or(u8x16_eq(v, v_cr), u8x16_eq(v, v_lf)),
+                u8x16_eq(v, v_d),
+            )) as u64;
+            quotes |= q << (i * 16);
+            separators |= s << (i * 16);
+        }
+        (quotes, separators)
+    }
+}
+
 #[cfg(not(any(
     all(
         target_arch = "aarch64",
         target_feature = "neon",
         target_endian = "little"
     ),
-    target_arch = "x86_64"
+    target_arch = "x86_64",
+    all(target_arch = "wasm32", target_feature = "simd128")
 )))]
 #[inline]
 fn classify_window(_block: &[u8; 64], _delim: u8) -> (u64, u64) {

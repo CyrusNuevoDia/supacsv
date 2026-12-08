@@ -213,9 +213,62 @@ pub(crate) fn prescan_block_16b(bytes: &[u8], out: &mut Vec<u64>) -> BlockFlags 
                 _mm_movemask_epi8(acc_cr) != 0,
             )
         }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        unsafe {
+            use core::arch::wasm32::{u8x16_bitmask, u8x16_eq, u8x16_splat, v128_load, v128_or};
+            let v_q = u8x16_splat(b'"');
+            let v_cr = u8x16_splat(b'\r');
+            let mut acc_q = u8x16_splat(0);
+            let mut acc_cr = u8x16_splat(0);
+            for blk in 0..full_blocks {
+                let p = ptr.add(blk * 64);
+                let a = v128_load(p.cast());
+                let b = v128_load(p.add(16).cast());
+                let c = v128_load(p.add(32).cast());
+                let d = v128_load(p.add(48).cast());
+
+                acc_q = v128_or(
+                    acc_q,
+                    v128_or(
+                        v128_or(u8x16_eq(a, v_q), u8x16_eq(b, v_q)),
+                        v128_or(u8x16_eq(c, v_q), u8x16_eq(d, v_q)),
+                    ),
+                );
+                acc_cr = v128_or(
+                    acc_cr,
+                    v128_or(
+                        v128_or(u8x16_eq(a, v_cr), u8x16_eq(b, v_cr)),
+                        v128_or(u8x16_eq(c, v_cr), u8x16_eq(d, v_cr)),
+                    ),
+                );
+
+                let or_all = v128_or(v128_or(a, b), v128_or(c, d));
+                if u8x16_bitmask(or_all) != 0 {
+                    if out.is_empty() {
+                        out.resize(num_words, 0);
+                    }
+                    let mut nibble = 0u64;
+                    if u8x16_bitmask(a) != 0 {
+                        nibble |= 1;
+                    }
+                    if u8x16_bitmask(b) != 0 {
+                        nibble |= 2;
+                    }
+                    if u8x16_bitmask(c) != 0 {
+                        nibble |= 4;
+                    }
+                    if u8x16_bitmask(d) != 0 {
+                        nibble |= 8;
+                    }
+                    out[blk >> 4] |= nibble << ((blk & 15) << 2);
+                }
+            }
+            (u8x16_bitmask(acc_q) != 0, u8x16_bitmask(acc_cr) != 0)
+        }
         #[cfg(not(any(
             all(target_arch = "aarch64", target_feature = "neon"),
-            target_arch = "x86_64"
+            target_arch = "x86_64",
+            all(target_arch = "wasm32", target_feature = "simd128")
         )))]
         unsafe {
             #[inline(always)]
@@ -2323,6 +2376,7 @@ pub(crate) fn parse_raw_slice(
         && cfg.standard_newline
         && delim.len() == 1
         && !matches!(delim[0], b'"' | b'\n' | b'\r')
+        && !cfg!(target_arch = "wasm32")
         && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
     {
         return row_blocks::parse(py, data, cfg, header_mode, cast_auto, frozen, frozen_dict);
@@ -2578,6 +2632,7 @@ pub fn parse_path(
         && limit_n.is_none()
         && delim_std
         && nl_std
+        && !cfg!(target_arch = "wasm32")
         && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
     {
         let file = py

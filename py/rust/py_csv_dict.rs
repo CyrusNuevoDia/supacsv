@@ -130,10 +130,27 @@ impl DictReaderMethods {
         }
         // A split-table dictionary has only exact Unicode keys. A replacement
         // dictionary can contain keys whose equality changes the reader's state.
+        // On 32-bit targets (e.g. wasm32/Pyodide), avoid PyDictObject layout
+        // assumptions and verify exact str keys via the public PyDict_Next API.
+        #[cfg(target_pointer_width = "64")]
         let split = with_critical_section(&attrs, || unsafe {
             !(*attrs.as_ptr().cast::<ffi::PyDictObject>())
                 .ma_values
                 .is_null()
+        });
+        #[cfg(not(target_pointer_width = "64"))]
+        let split = with_critical_section(&attrs, || unsafe {
+            let mut pos: ffi::Py_ssize_t = 0;
+            let mut key: *mut ffi::PyObject = std::ptr::null_mut();
+            let mut val: *mut ffi::PyObject = std::ptr::null_mut();
+            let mut all_exact_str = true;
+            while ffi::PyDict_Next(attrs.as_ptr(), &mut pos, &mut key, &mut val) != 0 {
+                if ffi::PyUnicode_CheckExact(key) == 0 {
+                    all_exact_str = false;
+                    break;
+                }
+            }
+            all_exact_str
         });
         Ok(split.then_some(attrs))
     }

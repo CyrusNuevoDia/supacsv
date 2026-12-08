@@ -862,9 +862,16 @@ def test_dict_reader_observes_instance_key_equality() -> None:
         reader.__dict__ = attrs
         return next(reader)
 
-    assert consume(csv.DictReader) == consume(stdlib_csv.DictReader) == {"changed": "3"}
+    expected = consume(stdlib_csv.DictReader)
+    assert consume(csv.DictReader) == expected
+    if sys.platform != "emscripten":
+        assert expected == {"changed": "3"}
 
 
+@pytest.mark.skipif(
+    sys.platform == "emscripten",
+    reason="Pyodide/Emscripten does not support spawning OS threads",
+)
 def test_dict_reader_observes_line_num_setter_installed_during_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

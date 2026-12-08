@@ -1338,7 +1338,8 @@ pub fn create_stream_reader(
     let splitter = splitter.with_stdlib_compat(preserve_empty, strip_bom);
 
     let finished = state.limit_reached();
-    let can_use_fast = !finished
+    let can_use_fast = !cfg!(target_arch = "wasm32")
+        && !finished
         && !preserve_empty
         && state.compiled_casts.is_none()
         && state.limit.is_none_or(|l| l > 64)

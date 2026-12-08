@@ -11,6 +11,8 @@ import sysconfig
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 import supacsv
 from supacsv import csv as scsv
 
@@ -22,6 +24,10 @@ def test_gil_stays_disabled_on_freethreaded_build() -> None:
         assert not is_gil_enabled()
 
 
+@pytest.mark.skipif(
+    sys.platform == "emscripten",
+    reason="Pyodide/Emscripten does not support spawning OS threads",
+)
 def test_concurrent_reader_dictreader_writer_dictwriter() -> None:
     header = ["id", "name", "note", "amount"]
     rows = [
@@ -68,6 +74,10 @@ def test_concurrent_reader_dictreader_writer_dictwriter() -> None:
             fut.result()
 
 
+@pytest.mark.skipif(
+    sys.platform == "emscripten",
+    reason="Pyodide/Emscripten does not support spawning OS threads",
+)
 def test_concurrent_high_level_api() -> None:
     if sysconfig.get_config_var("Py_GIL_DISABLED") == 1:
         is_gil_enabled = getattr(sys, "_is_gil_enabled", None)

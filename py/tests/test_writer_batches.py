@@ -291,8 +291,8 @@ def _probe_writer_allocation_failures() -> None:
 
 
 @pytest.mark.skipif(
-    importlib.util.find_spec("_testcapi") is None,
-    reason="Python build omits CPython allocator test hooks",
+    sys.platform == "emscripten" or importlib.util.find_spec("_testcapi") is None,
+    reason="Requires subprocesses and CPython allocator test hooks",
 )
 def test_stringio_allocation_failure_keeps_whole_records_once() -> None:
     # The hooks affect the process allocator, so keep them outside pytest.

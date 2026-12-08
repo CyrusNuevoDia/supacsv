@@ -1,8 +1,11 @@
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 use std::fs::File;
 use std::io::{self, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread;
 
 use pyo3::ffi;
@@ -919,165 +922,173 @@ fn run_producer(
                 break;
             }
         }
-        return;
-    }
+    } else {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // 3. Parallel multi-worker block scanning with round-robin exact ordering.
+            enum WorkMsg {
+                Block {
+                    block: OwnedBlock,
+                    cut: usize,
+                    final_block: bool,
+                },
+                IoErr(io::Error),
+            }
 
-    // 3. Parallel multi-worker block scanning with round-robin exact ordering.
-    enum WorkMsg {
-        Block {
-            block: OwnedBlock,
-            cut: usize,
-            final_block: bool,
-        },
-        IoErr(io::Error),
-    }
+            let delim0 = scan_cfg.delim[0];
+            let standard_nl = scan_cfg.standard_newline;
+            let stop_ref = &stop;
 
-    let delim0 = scan_cfg.delim[0];
-    let standard_nl = scan_cfg.standard_newline;
-    let stop_ref = &stop;
+            thread::scope(|scope| {
+                let mut work_txs = Vec::with_capacity(workers);
+                let mut done_rxs = Vec::with_capacity(workers);
 
-    thread::scope(|scope| {
-        let mut work_txs = Vec::with_capacity(workers);
-        let mut done_rxs = Vec::with_capacity(workers);
+                for _ in 0..workers {
+                    let (w_tx, w_rx) = mpsc::sync_channel::<WorkMsg>(0);
+                    let (d_tx, d_rx) = mpsc::sync_channel::<io::Result<OwnedBlock>>(1);
+                    let worker_proj = projection.clone();
+                    work_txs.push(w_tx);
+                    done_rxs.push(d_rx);
+                    scope.spawn(move || {
+                        while let Ok(msg) = w_rx.recv() {
+                            if stop_ref.load(Ordering::Acquire) {
+                                break;
+                            }
+                            match msg {
+                                WorkMsg::IoErr(e) => {
+                                    let _ = d_tx.send(Err(e));
+                                    break;
+                                }
+                                WorkMsg::Block {
+                                    block,
+                                    cut,
+                                    final_block,
+                                } => {
+                                    let (scanned_block, _, _, _) = scan_owned_block(
+                                        block,
+                                        cut,
+                                        final_block,
+                                        scan_cfg,
+                                        schema,
+                                        None,
+                                        worker_proj.clone(),
+                                    );
+                                    if d_tx.send(Ok(scanned_block)).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
 
-        for _ in 0..workers {
-            let (w_tx, w_rx) = mpsc::sync_channel::<WorkMsg>(0);
-            let (d_tx, d_rx) = mpsc::sync_channel::<io::Result<OwnedBlock>>(1);
-            let worker_proj = projection.clone();
-            work_txs.push(w_tx);
-            done_rxs.push(d_rx);
-            scope.spawn(move || {
-                while let Ok(msg) = w_rx.recv() {
-                    if stop_ref.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match msg {
-                        WorkMsg::IoErr(e) => {
-                            let _ = d_tx.send(Err(e));
+                let (seq_recycle_tx, seq_recycle_rx) = mpsc::channel::<OwnedBlock>();
+                scope.spawn(move || {
+                    let mut next_w = 0usize;
+                    while !stop_ref.load(Ordering::Acquire) {
+                        let mut block =
+                            match recycle_rx.try_recv().or_else(|_| seq_recycle_rx.try_recv()) {
+                                Ok(mut b) => {
+                                    b.clear_for_reuse();
+                                    b
+                                }
+                                Err(_) => OwnedBlock::new(),
+                            };
+                        std::mem::swap(&mut block.raw, &mut carry);
+                        carry.clear();
+
+                        if !eof && block.raw.len() < PARALLEL_BLOCK_SIZE {
+                            let to_read = PARALLEL_BLOCK_SIZE - block.raw.len();
+                            if let Err(e) =
+                                read_more(&mut source, &mut block.raw, &mut eof, to_read)
+                            {
+                                let _ = work_txs[next_w].send(WorkMsg::IoErr(e));
+                                return;
+                            }
+                        }
+                        if block.raw.is_empty() {
                             break;
                         }
-                        WorkMsg::Block {
-                            block,
-                            cut,
-                            final_block,
-                        } => {
-                            let (scanned_block, _, _, _) = scan_owned_block(
+
+                        let (cut, final_block) = if eof {
+                            (block.raw.len(), true)
+                        } else {
+                            let Some(cut) = find_record_cut(&block.raw, delim0, standard_nl) else {
+                                std::mem::swap(&mut carry, &mut block.raw);
+                                if let Err(e) = read_more(
+                                    &mut source,
+                                    &mut carry,
+                                    &mut eof,
+                                    PARALLEL_BLOCK_SIZE,
+                                ) {
+                                    let _ = work_txs[next_w].send(WorkMsg::IoErr(e));
+                                    return;
+                                }
+                                continue;
+                            };
+                            (cut, false)
+                        };
+
+                        if cut < block.raw.len() {
+                            carry.extend_from_slice(&block.raw[cut..]);
+                        }
+
+                        if work_txs[next_w]
+                            .send(WorkMsg::Block {
                                 block,
                                 cut,
                                 final_block,
-                                scan_cfg,
-                                schema,
-                                None,
-                                worker_proj.clone(),
-                            );
-                            if d_tx.send(Ok(scanned_block)).is_err() {
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
+                        next_w += 1;
+                        if next_w == workers {
+                            next_w = 0;
+                        }
+
+                        if eof && carry.is_empty() {
+                            break;
+                        }
+                    }
+                });
+
+                let mut next_w = 0usize;
+                while !stop_ref.load(Ordering::Acquire) {
+                    let Ok(res) = done_rxs[next_w].recv() else {
+                        break;
+                    };
+                    next_w += 1;
+                    if next_w == workers {
+                        next_w = 0;
+                    }
+                    match res {
+                        Ok(mut block) => {
+                            if block.row_ends.is_empty() {
+                                let _ = seq_recycle_tx.send(block);
+                                continue;
+                            }
+                            if let Some(ref mut floats) = float_pool {
+                                mark_owned_block_repeats(&mut block, floats, schema);
+                            }
+                            string_pool.mark_block(&mut block, false);
+                            if tx.send(Ok(block)).is_err() {
+                                stop_ref.store(true, Ordering::Release);
                                 break;
                             }
                         }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            stop_ref.store(true, Ordering::Release);
+                            break;
+                        }
                     }
                 }
+                drop(done_rxs);
             });
         }
-
-        let (seq_recycle_tx, seq_recycle_rx) = mpsc::channel::<OwnedBlock>();
-        scope.spawn(move || {
-            let mut next_w = 0usize;
-            while !stop_ref.load(Ordering::Acquire) {
-                let mut block = match recycle_rx.try_recv().or_else(|_| seq_recycle_rx.try_recv()) {
-                    Ok(mut b) => {
-                        b.clear_for_reuse();
-                        b
-                    }
-                    Err(_) => OwnedBlock::new(),
-                };
-                std::mem::swap(&mut block.raw, &mut carry);
-                carry.clear();
-
-                if !eof && block.raw.len() < PARALLEL_BLOCK_SIZE {
-                    let to_read = PARALLEL_BLOCK_SIZE - block.raw.len();
-                    if let Err(e) = read_more(&mut source, &mut block.raw, &mut eof, to_read) {
-                        let _ = work_txs[next_w].send(WorkMsg::IoErr(e));
-                        return;
-                    }
-                }
-                if block.raw.is_empty() {
-                    break;
-                }
-
-                let (cut, final_block) = if eof {
-                    (block.raw.len(), true)
-                } else {
-                    let Some(cut) = find_record_cut(&block.raw, delim0, standard_nl) else {
-                        std::mem::swap(&mut carry, &mut block.raw);
-                        if let Err(e) =
-                            read_more(&mut source, &mut carry, &mut eof, PARALLEL_BLOCK_SIZE)
-                        {
-                            let _ = work_txs[next_w].send(WorkMsg::IoErr(e));
-                            return;
-                        }
-                        continue;
-                    };
-                    (cut, false)
-                };
-
-                if cut < block.raw.len() {
-                    carry.extend_from_slice(&block.raw[cut..]);
-                }
-
-                if work_txs[next_w]
-                    .send(WorkMsg::Block {
-                        block,
-                        cut,
-                        final_block,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                next_w += 1;
-                if next_w == workers {
-                    next_w = 0;
-                }
-
-                if eof && carry.is_empty() {
-                    break;
-                }
-            }
-        });
-
-        let mut next_w = 0usize;
-        while !stop_ref.load(Ordering::Acquire) {
-            let Ok(res) = done_rxs[next_w].recv() else {
-                break;
-            };
-            next_w += 1;
-            if next_w == workers {
-                next_w = 0;
-            }
-            match res {
-                Ok(mut block) => {
-                    if block.row_ends.is_empty() {
-                        let _ = seq_recycle_tx.send(block);
-                        continue;
-                    }
-                    if let Some(ref mut floats) = float_pool {
-                        mark_owned_block_repeats(&mut block, floats, schema);
-                    }
-                    string_pool.mark_block(&mut block, false);
-                    if tx.send(Ok(block)).is_err() {
-                        stop_ref.store(true, Ordering::Release);
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    stop_ref.store(true, Ordering::Release);
-                    break;
-                }
-            }
-        }
-        drop(done_rxs);
-    });
+    }
 }
 
 pub(crate) enum FastRowStep {
@@ -1090,6 +1101,7 @@ pub(crate) struct BlockStreamConsumer {
     rx: Option<mpsc::Receiver<io::Result<OwnedBlock>>>,
     recycle_tx: Option<mpsc::Sender<OwnedBlock>>,
     stop: Arc<AtomicBool>,
+    #[cfg(not(target_arch = "wasm32"))]
     handle: Option<thread::JoinHandle<()>>,
     current: Option<OwnedBlock>,
     row_idx: usize,
@@ -1122,30 +1134,41 @@ impl BlockStreamConsumer {
             empty_str: Some(unsafe { py_from_owned_ptr(py, new_py_str(py, b"")?) }),
         };
 
-        let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
-        let (recycle_tx, recycle_rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (py, source, cfg, numbers);
+            Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "background stream producer is disabled on wasm32",
+            ))
+        }
 
-        let handle = thread::Builder::new()
-            .name("supacsv-stream".into())
-            .spawn(move || run_producer(source, cfg, tx, recycle_rx, stop_bg))
-            .map_err(PyErr::from)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
+            let (recycle_tx, recycle_rx) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_bg = Arc::clone(&stop);
 
-        Ok(Self {
-            rx: Some(rx),
-            recycle_tx: Some(recycle_tx),
-            stop,
-            handle: Some(handle),
-            current: None,
-            row_idx: 0,
-            field_start: 0,
-            str_pools: Vec::new(),
-            numbers,
-            scratch_dict: None,
-            scratch_dense_verified: false,
-            dict_dense_verified: None,
-        })
+            let handle = thread::Builder::new()
+                .name("supacsv-stream".into())
+                .spawn(move || run_producer(source, cfg, tx, recycle_rx, stop_bg))
+                .map_err(PyErr::from)?;
+
+            Ok(Self {
+                rx: Some(rx),
+                recycle_tx: Some(recycle_tx),
+                stop,
+                handle: Some(handle),
+                current: None,
+                row_idx: 0,
+                field_start: 0,
+                str_pools: Vec::new(),
+                numbers,
+                scratch_dict: None,
+                scratch_dense_verified: false,
+                dict_dense_verified: None,
+            })
+        }
     }
 
     pub(crate) fn close(&mut self) {
@@ -1153,6 +1176,7 @@ impl BlockStreamConsumer {
         self.rx = None;
         self.recycle_tx = None;
         self.current = None;
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }

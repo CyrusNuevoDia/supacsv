@@ -1,4 +1,6 @@
-use std::{convert::Infallible, sync::mpsc, thread};
+use std::convert::Infallible;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{sync::mpsc, thread};
 
 use super::field_strings::ArenaStringCache;
 use super::{
@@ -27,6 +29,7 @@ unsafe extern "C" {
 const BLOCK_SIZE: usize = 256 * 1024;
 
 #[derive(Copy, Clone)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(super) enum Kind {
     Source,
     Escaped,
@@ -298,6 +301,7 @@ impl BlockBoxState {
 
 impl<'a, const LINES: bool> Block<'a, LINES> {
     #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(super) fn scan_reusing(
         source: &'a [u8],
         cfg: ScanConfig<'_>,
@@ -1179,6 +1183,89 @@ pub(crate) fn stream_batch<const COMPLETE: bool>(
     ))
 }
 
+#[cfg(target_arch = "wasm32")]
+fn process<const LINES: bool>(
+    data: &[u8],
+    cfg: ScanConfig<'_>,
+    block_size: usize,
+    complete_input: bool,
+    sink: &mut PyRowSink<'_, false>,
+    mut lines: Option<(&mut usize, &mut Vec<usize>)>,
+) -> PyResult<usize> {
+    let py = sink.py;
+    let mut schema = Schema::new(
+        sink.need_header,
+        (!sink.need_header && sink.has_header).then_some(sink.header_keys.items.len()),
+        sink.cast_auto,
+    );
+    let mut state = BlockBoxState::new(py, sink.cast_auto)?;
+    let mut remaining = data;
+    let mut pool = None;
+    let mut bufs = RecycledBuffers {
+        row_ends: Vec::with_capacity(4096),
+        kinds: Vec::with_capacity(block_size / 12),
+        values: Vec::with_capacity(block_size / 12),
+        escaped: Vec::new(),
+        physical_lines: Vec::new(),
+        non_ascii_blocks: Vec::new(),
+    };
+    while !remaining.is_empty() {
+        let last = complete_input && remaining.len() <= block_size;
+        let n = if last {
+            remaining.len()
+        } else {
+            let Some(i) = memchr::memrchr(b'\n', &remaining[..remaining.len().min(block_size)])
+            else {
+                break;
+            };
+            i + 1
+        };
+        let mut block = Block::<LINES>::scan_reusing_with_lines(
+            &remaining[..n],
+            cfg,
+            schema,
+            last,
+            bufs.row_ends,
+            bufs.kinds,
+            bufs.values,
+            bufs.escaped,
+            bufs.physical_lines,
+            bufs.non_ascii_blocks,
+            None,
+            None,
+        );
+        let used = block.complete_bytes;
+        if used == 0 {
+            break;
+        }
+        let floats = pool.get_or_insert_with(|| RepeatedFloats::sample(&block, data.len()));
+        floats.mark_repeats(&mut block);
+        schema = block.schema;
+        if sink.has_header {
+            if block.is_ascii {
+                block.append::<true, true>(sink, &mut lines, &mut state)?;
+            } else {
+                block.append::<true, false>(sink, &mut lines, &mut state)?;
+            }
+        } else if block.is_ascii {
+            block.append::<false, true>(sink, &mut lines, &mut state)?;
+        } else {
+            block.append::<false, false>(sink, &mut lines, &mut state)?;
+        }
+        remaining = &remaining[used..];
+        bufs = RecycledBuffers {
+            row_ends: block.row_ends,
+            kinds: block.kinds,
+            values: block.values,
+            escaped: block.escaped,
+            physical_lines: block.physical_lines,
+            non_ascii_blocks: block.non_ascii_blocks,
+        };
+    }
+    Ok(data.len() - remaining.len())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn process<const LINES: bool>(
     data: &[u8],
     cfg: ScanConfig<'_>,
