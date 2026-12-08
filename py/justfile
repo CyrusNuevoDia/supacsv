@@ -14,6 +14,7 @@ build:
 build-pyodide out="dist-pyodide":
   #!/usr/bin/env bash
   set -euo pipefail
+  uvx --python 3.14 --from pyodide-build pyodide xbuildenv install
   uvx --python 3.14 --from pyodide-build pyodide xbuildenv install-emscripten
   EMSDK_DIR=$(uvx --python 3.14 --from pyodide-build pyodide config get emsdk_dir)
   source "$EMSDK_DIR/emsdk_env.sh"
@@ -43,7 +44,12 @@ lint:
   PYO3_PYTHON="$PWD/.venv/bin/python" {{cargo}} clippy -- -D warnings
 
 test:
-  PYO3_PYTHON="$PWD/.venv/bin/python" {{cargo}} test
+  #!/usr/bin/env bash
+  set -euo pipefail
+  PY_LIBDIR="$("$PWD/.venv/bin/python" -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")')"
+  LD_LIBRARY_PATH="${PY_LIBDIR}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    DYLD_LIBRARY_PATH="${PY_LIBDIR}${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" \
+    PYO3_PYTHON="$PWD/.venv/bin/python" {{cargo}} test
   uv run pytest -n auto
 
 gc *args="":

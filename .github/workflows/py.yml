@@ -101,7 +101,9 @@ jobs:
         working-directory: py
 
       - name: install[emsdk]
-        run: uvx --python 3.14 --from pyodide-build pyodide xbuildenv install-emscripten
+        run: |
+          uvx --python 3.14 --from pyodide-build pyodide xbuildenv install
+          uvx --python 3.14 --from pyodide-build pyodide xbuildenv install-emscripten
         working-directory: py
 
       - name: build[pyodide]
