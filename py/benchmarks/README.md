@@ -4,7 +4,7 @@
 
 ## Summary
 
-Geometric-mean speedup ranges of the default top-level `supacsv` API (`supacsv.load`, `supacsv.stream.load`, `supacsv.dumps`, `supacsv.stream.dumps`) across all 6 core datasets (+ 1M-row streaming on CPython):
+Geometric-mean speedup ranges across all 6 core datasets (+ 1M-row streaming on CPython) for both the default top-level `supacsv` API and the `from supacsv import csv` stdlib drop-in (measured against Python's builtin `csv` module):
 
 | Operation | CPython `3.15.2` | Pyodide `WASM` |
 | --- | ---: | ---: |
@@ -12,6 +12,10 @@ Geometric-mean speedup ranges of the default top-level `supacsv` API (`supacsv.l
 | `stream.parse` (`stream.load`) | **5.4×–16.1×** faster (126–1,958 MB/s) | **3.0×–7.8×** faster (59–289 MB/s) |
 | `dumps` | **4.6×–109.7×** faster (2,517–12,464 MB/s) | **10.6×–13.3×** faster (191–735 MB/s) |
 | `stream.dumps` | **7.2×–83.2×** faster (1,947–9,048 MB/s) | **10.8×–13.5×** faster (192–734 MB/s) |
+| `csv.reader` | **2.8×** faster (`2.1×–3.4×`, 187–649 MB/s) | **1.8×** faster (`1.1×–2.5×`, 59–329 MB/s) |
+| `csv.DictReader` | **3.3×** faster (`3.0×–4.0×`, 139–479 MB/s) | **2.2×** faster (`1.8×–2.5×`, 40–208 MB/s) |
+| `csv.writer.writerows` | **15.9×** faster (`5.7×–50.3×`, 710–3,249 MB/s) | **5.7×** faster (`2.8×–9.8×`, 131–663 MB/s) |
+| `csv.DictWriter.writerows` | **16.1×** faster (`4.2×–70.3×`, 436–2,673 MB/s) | **7.2×** faster (`4.0×–11.3×`, 92–508 MB/s) |
 
 ## Charts
 
