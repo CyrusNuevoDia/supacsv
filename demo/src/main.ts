@@ -105,13 +105,6 @@ interface AppState {
   abortSequence: boolean;
   results: Partial<Record<ParserId, ParseRunMetrics>>;
   errors: Partial<Record<ParserId, string>>;
-  preview: {
-    parserName: string;
-    rowCount: number;
-    headers: Array<string>;
-    sampleRows: Array<Record<string, unknown>>;
-  } | null;
-  previewExpanded: boolean;
   chromeRawExpanded: boolean;
   chromeRawLines: Array<string>;
   staticOpByTab: Partial<Record<StaticTargetId, string>>;
@@ -130,8 +123,6 @@ const state: AppState = {
   abortSequence: false,
   results: {},
   errors: {},
-  preview: null,
-  previewExpanded: false,
   chromeRawExpanded: false,
   chromeRawLines: [],
   staticOpByTab: {},
@@ -475,67 +466,6 @@ function renderChromeLanes(): void {
   renderRunSummary();
 }
 
-function renderPreview(): void {
-  const section = el<HTMLElement>("preview-section");
-  if (!state.preview || state.preview.headers.length === 0) {
-    section.hidden = true;
-    return;
-  }
-
-  section.hidden = false;
-  const { parserName, rowCount, headers, sampleRows } = state.preview;
-  const maxCols = Math.min(headers.length, 16);
-  const shownHeaders = headers.slice(0, maxCols);
-  const extraCols = headers.length - maxCols;
-
-  const summary = el<HTMLElement>("preview-summary");
-  summary.textContent = `Showing the first ${sampleRows.length} of ${rowCount.toLocaleString()} rows across ${headers.length} columns, parsed by ${parserName}.`;
-
-  const toggleBtn = el<HTMLButtonElement>("btn-toggle-preview");
-  toggleBtn.textContent = state.previewExpanded ? "Hide parsed rows" : "Show parsed rows";
-  toggleBtn.setAttribute("aria-expanded", String(state.previewExpanded));
-
-  const body = el<HTMLElement>("preview-body");
-  body.hidden = !state.previewExpanded;
-  if (!state.previewExpanded) {
-    return;
-  }
-
-  const headCells =
-    shownHeaders.map((h) => `<th>${escapeHtml(h)}</th>`).join("") +
-    (extraCols > 0 ? `<th class="col-more">${extraCols} more</th>` : "");
-
-  const rowsHtml = sampleRows
-    .map((row) => {
-      const cells = shownHeaders
-        .map((key) => {
-          const val = row[key];
-          if (val === null || val === undefined || val === "") {
-            return '<td class="cell-empty">—</td>';
-          }
-          if (typeof val === "number") {
-            return `<td class="cell-num">${val}</td>`;
-          }
-          if (typeof val === "boolean") {
-            return `<td class="cell-bool">${val}</td>`;
-          }
-          const str = String(val);
-          const clipped = str.length > 68 ? `${str.slice(0, 68)}...` : str;
-          return `<td class="cell-str" title="${escapeHtml(str)}">${escapeHtml(clipped)}</td>`;
-        })
-        .join("");
-      return `<tr>${cells}${extraCols > 0 ? '<td class="cell-empty">—</td>' : ""}</tr>`;
-    })
-    .join("");
-
-  body.innerHTML = `<div class="table-scroll">
-    <table class="preview-table">
-      <thead><tr>${headCells}</tr></thead>
-      <tbody>${rowsHtml}</tbody>
-    </table>
-  </div>`;
-}
-
 async function selectPreset(presetId: PresetId, sizeMB: SizeMB): Promise<void> {
   const token = ++datasetLoadToken;
   state.presetId = presetId;
@@ -543,11 +473,9 @@ async function selectPreset(presetId: PresetId, sizeMB: SizeMB): Promise<void> {
   state.generating = true;
   state.results = {};
   state.errors = {};
-  state.preview = null;
   stage?.clearTimeline();
   renderChromeControls();
   renderChromeLanes();
-  renderPreview();
 
   const dataset = await generatePresetDataset(presetId, sizeMB);
   if (token !== datasetLoadToken) {
@@ -569,11 +497,9 @@ async function selectCustomFile(file: File): Promise<void> {
   state.generating = true;
   state.results = {};
   state.errors = {};
-  state.preview = null;
   stage?.clearTimeline();
   renderChromeControls();
   renderChromeLanes();
-  renderPreview();
 
   const dataset = await loadCustomDataset(file);
   if (token !== datasetLoadToken) {
@@ -583,7 +509,6 @@ async function selectCustomFile(file: File): Promise<void> {
   state.chromeRawLines = headText.replace(/^\uFEFF/, "").split(/\r?\n/).slice(0, 5);
   state.dataset = dataset;
   state.generating = false;
-  state.previewExpanded = true;
   renderChromeControls();
   renderChromeLanes();
 }
@@ -600,15 +525,6 @@ async function runSingleParser(spec: ParserSpec): Promise<void> {
   try {
     const metrics = await runParserBenchmark(spec, state.dataset, state.cast, stage);
     state.results[spec.id] = metrics;
-    if (spec.isSupacsv || !state.preview) {
-      state.preview = {
-        parserName: spec.name,
-        rowCount: metrics.rowCount,
-        headers: metrics.headers,
-        sampleRows: metrics.sampleRows,
-      };
-      renderPreview();
-    }
   } catch (err) {
     state.errors[spec.id] = err instanceof Error ? err.message : String(err);
   } finally {
@@ -932,11 +848,6 @@ function wireEvents(): void {
     if (target.closest("#btn-download-chrome") && state.dataset) {
       downloadFile(state.dataset.file);
     }
-  });
-
-  el<HTMLButtonElement>("btn-toggle-preview").addEventListener("click", () => {
-    state.previewExpanded = !state.previewExpanded;
-    renderPreview();
   });
 
   el<HTMLElement>("panel-benchmarks").addEventListener("click", async (e) => {

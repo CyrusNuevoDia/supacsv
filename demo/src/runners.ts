@@ -49,8 +49,6 @@ export interface ParseRunMetrics {
   maxFrameDeltaMs: number;
   droppedFrames: number;
   rowCount: number;
-  headers: Array<string>;
-  sampleRows: Array<Record<string, unknown>>;
   engineLabel: string;
 }
 
@@ -243,8 +241,6 @@ export async function runParserBenchmark(
   await nextFrame();
   const probe = stage.endProbe();
 
-  const sampleRows = rows.slice(0, 12);
-  const headers = sampleRows.length > 0 ? Object.keys(sampleRows[0]!) : [];
   const mb = dataset.sizeBytes / (1024 * 1024);
 
   return {
@@ -254,8 +250,6 @@ export async function runParserBenchmark(
     maxFrameDeltaMs: probe.maxFrameDeltaMs,
     droppedFrames: probe.droppedFrames,
     rowCount: rows.length,
-    headers,
-    sampleRows,
     engineLabel: spec.engineLabel(dataset.sizeBytes),
   };
 }

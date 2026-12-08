@@ -905,108 +905,6 @@ body {
   color: var(--freeze);
 }
 
-/* ── Parsed Data Preview Drawer ──────────────────────────────────────────── */
-
-.preview-card {
-  margin-top: 12px;
-  overflow: hidden;
-}
-
-.preview-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 11px 16px;
-}
-
-.preview-summary {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.preview-toggle-btn {
-  appearance: none;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--ink);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 11px;
-  border-radius: var(--radius-inner);
-  cursor: pointer;
-  white-space: nowrap;
-  transition-property: background-color, border-color, transform;
-  transition-duration: 130ms;
-}
-
-.preview-toggle-btn:active {
-  transform: scale(0.96);
-}
-
-@media (hover: hover) and (pointer: fine) {
-  .preview-toggle-btn:hover {
-    background: var(--bg);
-    border-color: var(--border-strong);
-  }
-}
-
-.preview-body {
-  border-top: 1px solid var(--border);
-}
-
-.table-scroll {
-  overflow-x: auto;
-}
-
-.preview-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-.preview-table th,
-.preview-table td {
-  text-align: left;
-  padding: 7px 12px;
-  border-bottom: 1px solid var(--border);
-  white-space: nowrap;
-}
-
-.preview-table th {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-muted);
-  background: var(--bg);
-}
-
-.preview-table tr:last-child td {
-  border-bottom: 0;
-}
-
-.cell-num {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--accent);
-}
-
-.cell-bool {
-  font-family: var(--font-mono);
-  color: #7c3aed;
-}
-
-.cell-str {
-  color: var(--ink);
-}
-
-.cell-empty {
-  color: var(--ink-muted);
-}
-
 /* ── Published Benchmark Tabs (Node, Bun, Workerd, Python, Pyodide) ──────── */
 
 .bench-loading {
@@ -1382,11 +1280,6 @@ body {
 
   .metric-ratio {
     justify-self: end;
-  }
-
-  .preview-bar {
-    flex-wrap: wrap;
-    padding: 10px 14px;
   }
 
   .bench-footnote {
