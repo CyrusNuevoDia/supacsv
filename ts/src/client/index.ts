@@ -6,6 +6,7 @@ export { terminatePool } from "./pool";
 export { detectDelimiter, detectNewline } from "../parse/index";
 export {
   type ClientCSVInput,
+  type ClientCSVStreamInput,
   type ClientCSVEncodeRow,
   type ClientCSVEncodeInput,
   type ClientCSVEncodeProgress,

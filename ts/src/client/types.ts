@@ -1,7 +1,8 @@
 import type { CSVColumnarEncodeInput } from "../stringify";
-import type { CSVOptions } from "../types";
+import type { CSVOptions, CSVStreamInput } from "../types";
 
 export type ClientCSVInput = File | Blob | Uint8Array | string;
+export type ClientCSVStreamInput = ClientCSVInput | CSVStreamInput;
 export type ClientCSVEncodeRow = ReadonlyArray<unknown> | Record<string, unknown>;
 export type ClientCSVEncodeInput =
   | ReadonlyArray<ClientCSVEncodeRow>

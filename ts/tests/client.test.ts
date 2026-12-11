@@ -1934,3 +1934,253 @@ describe("bundled worker fast-path parity regressions", () => {
     }
   });
 });
+
+function toReadableStream<T>(chunks: ReadonlyArray<T>): ReadableStream<T> {
+  let i = 0;
+  return new ReadableStream<T>({
+    pull(controller) {
+      if (i < chunks.length) {controller.enqueue(chunks[i++]);}
+      else {controller.close();}
+    },
+  });
+}
+
+function splitBytes(bytes: Uint8Array, sizes: ReadonlyArray<number>): Array<Uint8Array> {
+  const chunks: Array<Uint8Array> = [];
+  let offset = 0;
+  let s = 0;
+  while (offset < bytes.length) {
+    const size = sizes[s++ % sizes.length]!;
+    chunks.push(bytes.subarray(offset, offset + size));
+    offset += size;
+  }
+  return chunks;
+}
+
+function splitString(text: string, sizes: ReadonlyArray<number>): Array<string> {
+  const chunks: Array<string> = [];
+  let offset = 0;
+  let s = 0;
+  while (offset < text.length) {
+    const size = sizes[s++ % sizes.length]!;
+    chunks.push(text.slice(offset, offset + size));
+    offset += size;
+  }
+  return chunks;
+}
+
+describe("client stream.parse ReadableStream & iterable inputs", () => {
+  const COMPLEX_CSV = [
+    "id,city,score,active,notes",
+    '1,"東京🗼",98.5,true,"line1\nline2, ""quoted"""',
+    '2,"München",42,false,"café\r\nnaïve"',
+    '3,"São Paulo",-7.25,true,"plain text"',
+    '4,"Zürich",0,false,"multi\nline\nfield"',
+  ].join("\n");
+
+  test("streams ReadableStream<Uint8Array> and ReadableStream<string> with parity across options", async () => {
+    const utf8 = new TextEncoder().encode(COMPLEX_CSV);
+    // Odd prime chunk sizes split UTF-8 multibyte sequences and quoted multiline fields across chunks.
+    const byteChunks = splitBytes(utf8, [3, 5, 2, 7, 1, 11]);
+    const strChunks = splitString(COMPLEX_CSV, [4, 7, 3, 9, 2]);
+
+    const optionCases = [
+      { header: true, cast: true },
+      { header: true, cast: false },
+      { header: false, cast: true },
+      { header: false, cast: false },
+      { header: true, cast: true, columns: ["city", "notes"] },
+      { header: true, cast: true, skip: 1, limit: 2 },
+      { header: false, cast: false, skip: 2, limit: 2 },
+      { header: true, cast: true, worker: false as const },
+      { header: true, cast: true, worker: true as const },
+    ];
+
+    for (const opts of optionCases) {
+      const expected: Array<unknown> = [];
+      for await (const row of CSV.stream.parse(toReadableStream(byteChunks), opts)) {
+        expected.push(row);
+      }
+
+      // ReadableStream<Uint8Array> — for-await & callback
+      const byteIter: Array<unknown> = [];
+      for await (const row of stream.parse(toReadableStream(byteChunks), opts)) {
+        byteIter.push(row);
+      }
+      expect(byteIter).toEqual(expected);
+
+      const byteCb: Array<unknown> = [];
+      const byteIdx: Array<number> = [];
+      await stream.parse(toReadableStream(byteChunks), opts, (row, idx) => {
+        byteCb.push(row);
+        byteIdx.push(idx);
+      });
+      expect(byteCb).toEqual(expected);
+      expect(byteIdx).toEqual(expected.map((_, i) => i));
+
+      // ReadableStream<string> — for-await & callback
+      const strIter: Array<unknown> = [];
+      for await (const row of stream.parse(toReadableStream(strChunks), opts)) {
+        strIter.push(row);
+      }
+      expect(strIter).toEqual(expected);
+
+      const strCb: Array<unknown> = [];
+      await stream.parse(toReadableStream(strChunks), opts, (row) => {
+        strCb.push(row);
+      });
+      expect(strCb).toEqual(expected);
+    }
+  });
+
+  test("streams AsyncIterable and sync Iterable inputs in for-await and callback modes", async () => {
+    const utf8 = new TextEncoder().encode(COMPLEX_CSV);
+    const byteChunks = splitBytes(utf8, [7, 4, 9]);
+    const strChunks = splitString(COMPLEX_CSV, [6, 5, 8]);
+    const expected = CSV.parse(COMPLEX_CSV, { header: true, cast: true });
+
+    async function* asyncBytes() {
+      for (const c of byteChunks) {yield c;}
+    }
+    async function* asyncStrings() {
+      for (const c of strChunks) {yield c;}
+    }
+
+    for (const makeSource of [
+      () => asyncBytes(),
+      () => asyncStrings(),
+      () => byteChunks.values(),
+      () => strChunks.values(),
+    ]) {
+      const iterRows: Array<unknown> = [];
+      for await (const row of stream.parse(makeSource(), { header: true, cast: true })) {
+        iterRows.push(row);
+      }
+      expect(iterRows).toEqual(expected);
+
+      const cbRows: Array<unknown> = [];
+      await stream.parse(makeSource(), { header: true, cast: true }, (row) => {
+        cbRows.push(row);
+      });
+      expect(cbRows).toEqual(expected);
+    }
+  });
+
+  test("AbortSignal cancels ReadableStream pre-aborted, mid-callback, and while awaiting chunks", async () => {
+    const utf8 = new TextEncoder().encode(COMPLEX_CSV);
+    const chunks = splitBytes(utf8, [13, 17]);
+
+    // Pre-aborted signal
+    const pre = new AbortController();
+    pre.abort();
+    await expect(
+      stream.parse(toReadableStream(chunks), { header: true, signal: pre.signal }, () => {})
+    ).rejects.toMatchObject({ name: "AbortError" });
+    await expect(
+      (async () => {
+        for await (const _row of stream.parse(toReadableStream(chunks), { header: true, signal: pre.signal })) {
+          // unreachable
+        }
+      })()
+    ).rejects.toMatchObject({ name: "AbortError" });
+
+    // Mid-stream abort inside callback cancels an in-progress ReadableStream
+    let cancelled = false;
+    let i = 0;
+    const manyChunks = [
+      new TextEncoder().encode("id,val\n1,a\n2,b\n"),
+      new TextEncoder().encode("3,c\n4,d\n"),
+      new TextEncoder().encode("5,e\n6,f\n"),
+    ];
+    const cancelStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (i < manyChunks.length) {controller.enqueue(manyChunks[i++]);}
+        else {controller.close();}
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const mid = new AbortController();
+    const reason = new Error("stop-stream");
+    const seen: Array<unknown> = [];
+    await expect(
+      stream.parse(
+        cancelStream,
+        { header: true, delimiter: ",", newline: "\n", signal: mid.signal },
+        (row, idx) => {
+          seen.push(row);
+          if (idx === 1) {mid.abort(reason);}
+        }
+      )
+    ).rejects.toBe(reason);
+    expect(seen.length).toBe(2);
+    expect(cancelled).toBe(true);
+
+    // Abort while awaiting a slow chunk unblocks reader.read() and cancels the stream
+    let slowCancelled = false;
+    let sentHeader = false;
+    const slowStream = new ReadableStream<string>({
+      pull(controller) {
+        if (!sentHeader) {
+          sentHeader = true;
+          controller.enqueue("a,b\n1,2\n");
+          return;
+        }
+        return new Promise<void>(() => {
+          // Intentionally never resolves unless cancelled.
+        });
+      },
+      cancel() {
+        slowCancelled = true;
+      },
+    });
+    const slowCtrl = new AbortController();
+    const slowRows: Array<unknown> = [];
+    const reading = (async () => {
+      for await (const row of stream.parse(slowStream, {
+        header: true,
+        delimiter: ",",
+        newline: "\n",
+        signal: slowCtrl.signal,
+      })) {
+        slowRows.push(row);
+        if (slowRows.length === 1) {
+          setTimeout(() => slowCtrl.abort(), 5);
+        }
+      }
+    })();
+    await expect(reading).rejects.toMatchObject({ name: "AbortError" });
+    expect(slowRows).toEqual([{ a: 1, b: 2 }]);
+    expect(slowCancelled).toBe(true);
+  });
+
+  test("invalid non-buffer inputs fail with Incompatible format! in parse() and stream.parse()", async () => {
+    const rs = toReadableStream(["a,b\n1,2"]);
+    await expect(parse(rs as unknown as string)).rejects.toThrow("Incompatible format!");
+    await expect(parse({} as unknown as string)).rejects.toThrow("Incompatible format!");
+    expect(() => stream.parse(123 as unknown as string)).toThrow("Incompatible format!");
+    expect(() => stream.parse({} as unknown as string)).toThrow("Incompatible format!");
+  });
+
+  test("dist/browser.mjs streams ReadableStream<Uint8Array> and ReadableStream<string>", async () => {
+    const client: ClientModule = await import(new URL("../dist/browser.mjs", import.meta.url).href);
+    const utf8 = new TextEncoder().encode(COMPLEX_CSV);
+    const expected = CSV.parse(COMPLEX_CSV, { header: true, cast: true });
+    try {
+      const byteRows: Array<unknown> = [];
+      for await (const row of client.stream.parse(toReadableStream(splitBytes(utf8, [5, 7, 3])), { header: true, cast: true })) {
+        byteRows.push(row);
+      }
+      expect(byteRows).toEqual(expected);
+
+      const strRows: Array<unknown> = [];
+      for await (const row of client.stream.parse(toReadableStream(splitString(COMPLEX_CSV, [6, 4, 9])), { header: true, cast: true })) {
+        strRows.push(row);
+      }
+      expect(strRows).toEqual(expected);
+    } finally {
+      client.terminatePool();
+    }
+  });
+});

@@ -30,7 +30,7 @@ import {
   activeStreams,
   isBundledWorker,
 } from "./pool";
-import type { ClientCSVInput, ClientCSVOptions } from "./types";
+import type { ClientCSVInput, ClientCSVOptions, ClientCSVStreamInput } from "./types";
 import { emitBatchWithCallback, materializeBatch } from './unpack';
 import type { SpanMaskState } from './unpack';
 import type { ColumnPart, ClientToWorkerMessage, WorkerToClientMessage, PackedRows, SpanBatch, PackedStringChunk, PackedBoolChunk } from "./worker";
@@ -73,8 +73,36 @@ function getPreloadPoolWorkerCount(input: ClientCSVInput, options: CSVOptions, w
     ? sliceCount(input.size) : 0;
 }
 
-function isBlobInput(input: ClientCSVInput): input is Blob {
+function isBlobInput(input: ClientCSVStreamInput): input is Blob {
   return typeof Blob !== "undefined" && input instanceof Blob;
+}
+
+function isClientBufferInput(input: ClientCSVStreamInput): input is ClientCSVInput {
+  return typeof input === "string" || input instanceof Uint8Array || isBlobInput(input);
+}
+
+function isReadableStreamInput(input: ClientCSVStreamInput): input is ReadableStream<Uint8Array | string> {
+  return (
+    input !== null &&
+    input !== undefined &&
+    typeof (input as ReadableStream<Uint8Array | string>).getReader === "function"
+  );
+}
+
+function isAsyncIterableInput(input: ClientCSVStreamInput): input is AsyncIterable<Uint8Array | string> {
+  return (
+    input !== null &&
+    input !== undefined &&
+    typeof (input as AsyncIterable<Uint8Array | string>)[Symbol.asyncIterator] === "function"
+  );
+}
+
+function isSyncIterableInput(input: ClientCSVStreamInput): input is Iterable<Uint8Array | string> {
+  return (
+    input !== null &&
+    input !== undefined &&
+    typeof (input as Iterable<Uint8Array | string>)[Symbol.iterator] === "function"
+  );
 }
 
 function estimateByteSize(input: ClientCSVInput): number {
@@ -804,6 +832,9 @@ export async function parse<T = unknown>(
 ): Promise<Array<T>> {
   const signal = options?.signal;
   throwIfAborted(signal);
+  if (!isClientBufferInput(input)) {
+    throw new Error("Incompatible format!");
+  }
 
   const useWorker = shouldUseWorker(input, options);
   const coreOptions = extractCoreOptions(options);
@@ -1287,6 +1318,9 @@ async function* streamBatches<T>(
 ): AsyncIterableIterator<Array<T>> {
   const signal = options?.signal;
   throwIfAborted(signal);
+  if (!isClientBufferInput(input)) {
+    throw new Error("Incompatible format!");
+  }
   const core = extractCoreOptions(options);
   const useWorker = shouldUseWorker(input, options);
   if (useWorker) {
@@ -1502,41 +1536,161 @@ async function consumeStreamWithCallback<T>(
   }
 }
 
+async function* withAbortSignal(
+  source: ReadableStream<Uint8Array | string> | AsyncIterable<Uint8Array | string>,
+  signal: AbortSignal
+): AsyncIterableIterator<Uint8Array | string> {
+  throwIfAborted(signal);
+  if (isReadableStreamInput(source)) {
+    const reader = source.getReader();
+    let completed = false;
+    const onAbort = () => {
+      void reader.cancel(createAbortError(signal)).catch(() => {});
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      for (;;) {
+        throwIfAborted(signal);
+        let res: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          res = await reader.read();
+        } catch (error) {
+          throwIfAborted(signal);
+          throw error;
+        }
+        throwIfAborted(signal);
+        if (res.done) {
+          completed = true;
+          return;
+        }
+        if (res.value !== undefined) {
+          yield res.value;
+        }
+      }
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      if (!completed) {
+        try {await reader.cancel();} catch { /* ignore cancel failures */ }
+      }
+      reader.releaseLock();
+    }
+  }
+  const iter = source[Symbol.asyncIterator]();
+  let completed = false;
+  try {
+    for (;;) {
+      throwIfAborted(signal);
+      let next: IteratorResult<Uint8Array | string>;
+      try {
+        next = await iter.next();
+      } catch (error) {
+        throwIfAborted(signal);
+        throw error;
+      }
+      throwIfAborted(signal);
+      if (next.done) {
+        completed = true;
+        return;
+      }
+      yield next.value;
+    }
+  } finally {
+    if (!completed && typeof iter.return === "function") {
+      await iter.return();
+    }
+  }
+}
+
+async function* syncIterableToAsync(
+  source: Iterable<Uint8Array | string>,
+  signal?: AbortSignal
+): AsyncIterableIterator<Uint8Array | string> {
+  throwIfAborted(signal);
+  for (const chunk of source) {
+    throwIfAborted(signal);
+    yield chunk;
+  }
+}
+
+function streamExternalSource<T>(
+  input: Exclude<ClientCSVStreamInput, ClientCSVInput>,
+  core: CSVOptions,
+  signal: AbortSignal | undefined,
+  onRow: ((record: T, index: number) => void) | undefined
+): AsyncIterableIterator<T> | Promise<void> {
+  const isAsync = isReadableStreamInput(input) || isAsyncIterableInput(input);
+  if (!isAsync && !isSyncIterableInput(input)) {
+    throw new Error("Incompatible format!");
+  }
+  if (isAsync && !signal) {
+    return onRow
+      ? coreStreamParse<T>(input, core, onRow)
+      : coreStreamParse<T>(input, core);
+  }
+  const source = isAsync
+    ? withAbortSignal(input, signal!)
+    : syncIterableToAsync(input, signal);
+  if (onRow) {
+    return (async () => {
+      throwIfAborted(signal);
+      const wrapped = signal
+        ? (row: T, index: number) => {
+            throwIfAborted(signal);
+            onRow(row, index);
+          }
+        : onRow;
+      await coreStreamParse<T>(source, core, wrapped);
+      throwIfAborted(signal);
+    })();
+  }
+  return (async function* (): AsyncIterableIterator<T> {
+    throwIfAborted(signal);
+    for await (const row of coreStreamParse<T>(source, core)) {
+      throwIfAborted(signal);
+      yield row;
+    }
+    throwIfAborted(signal);
+  })();
+}
+
 /* oxlint-disable typescript/no-explicit-any -- preserve v1.0 public generic defaults */
 export function stream<T = Record<string, any>>(
-  input: ClientCSVInput,
+  input: ClientCSVStreamInput,
   options: ClientCSVOptions & { header: true | ReadonlyArray<string> }
 ): AsyncIterableIterator<T>;
 export function stream<T = Array<any>>(
-  input: ClientCSVInput,
+  input: ClientCSVStreamInput,
   options?: ClientCSVOptions & { header?: false }
 ): AsyncIterableIterator<T>;
 export function stream<T = any>(
-  input: ClientCSVInput,
+  input: ClientCSVStreamInput,
   callback: (record: T, index: number) => void
 ): Promise<void>;
 export function stream<T = Record<string, any>>(
-  input: ClientCSVInput,
+  input: ClientCSVStreamInput,
   options: ClientCSVOptions & { header: true | ReadonlyArray<string> },
   callback: (record: T, index: number) => void
 ): Promise<void>;
 export function stream<T = any>(
-  input: ClientCSVInput,
+  input: ClientCSVStreamInput,
   options: ClientCSVOptions,
   callback: (record: T, index: number) => void
 ): Promise<void>;
 export function stream<T = any>(
-  input: ClientCSVInput,
+  input: ClientCSVStreamInput,
   options?: ClientCSVOptions
 ): AsyncIterableIterator<T>;
 /* oxlint-enable typescript/no-explicit-any */
 export function stream<T = unknown>(
-  input: ClientCSVInput,
+  input: ClientCSVStreamInput,
   optionsOrCallback?: ClientCSVOptions | ((record: T, index: number) => void),
   callback?: (record: T, index: number) => void
 ): AsyncIterableIterator<T> | Promise<void> {
   const options = typeof optionsOrCallback === "function" ? undefined : optionsOrCallback;
   const onRow = typeof optionsOrCallback === "function" ? optionsOrCallback : callback;
+  if (!isClientBufferInput(input)) {
+    return streamExternalSource<T>(input, extractCoreOptions(options), options?.signal, onRow);
+  }
   const useWorker = shouldUseWorker(input, options);
   if (options?.worker !== true && !useWorker) {
     const core = extractCoreOptions(options);
