@@ -459,20 +459,20 @@ function materializeNullableColumn(
 ): Array<unknown> {
   const booleanOnly = slices.every(slice => {
     if (!slice.rowCount) {return true;}
-    const col = slice.columns[c]!;
-    return col.kind === "bool" || col.missingRows?.length === slice.rowCount;
+    const col = slice.columns[c];
+    return !col || col.kind === "bool" || col.missingRows?.length === slice.rowCount;
   });
   let out: Array<unknown> = [];
   let start = 0;
   for (const slice of slices) {
     const length = slice.rowCount;
     if (!length) {continue;}
-    const col = slice.columns[c]!;
+    const col = slice.columns[c];
     // A single packed string slice can use its decoded array as the result.
-    if (!out.length && (length < totalRows || col.kind !== "str" || col.missingRows?.length === length)) {
+    if (!out.length && (length < totalRows || !col || col.kind !== "str" || col.missingRows?.length === length)) {
       out.length = totalRows;
     }
-    if (col.missingRows?.length === length) {
+    if (!col || col.missingRows?.length === length) {
       out.fill(undefined, start, start + length);
     } else if (col.kind === "str") {
       const strings = new StringColumn([{
@@ -488,7 +488,7 @@ function materializeNullableColumn(
     } else {
       for (let i = 0; i < length; i++) {out[start + i] = String(col.f64![i]);}
     }
-    if (col.missingRows && col.missingRows.length < length) {
+    if (col?.missingRows && col.missingRows.length < length) {
       for (const i of col.missingRows) {out[start + i] = undefined;}
     }
     start += length;
@@ -502,12 +502,14 @@ function mergePackedSlices(
   preMergedCols?: Array<Float64Array | null>
 ): ParallelColumnarResult | Array<ParallelColumnData> {
   const numSlices = slices.length;
-  const colCount =
-    names !== null
-      ? names.length
-      : numSlices > 0
-        ? slices[0]!.columns.length
-        : 0;
+  let colCount = 0;
+  if (names !== null) {
+    colCount = names.length;
+  } else {
+    for (let s = 0; s < numSlices; s++) {
+      if (slices[s]!.columns.length > colCount) {colCount = slices[s]!.columns.length;}
+    }
+  }
 
   let totalRows = 0;
   for (let s = 0; s < numSlices; s++) {totalRows += slices[s]!.rowCount;}
@@ -526,8 +528,12 @@ function mergePackedSlices(
 
     for (let s = 0; s < numSlices; s++) {
       if (slices[s]!.rowCount === 0) {continue;}
-      const col = slices[s]!.columns[c]!;
-      if (col.missingRows) {nullable = true;}
+      const col = slices[s]!.columns[c];
+      if (!col || col.missingRows) {
+        nullable = true;
+        allF64 = allStr = allBool = false;
+        break;
+      }
       if (col.kind !== "f64") {allF64 = false;}
       if (col.kind !== "str") {allStr = false;}
       if (col.kind !== "bool") {allBool = false;}
@@ -678,8 +684,8 @@ async function mergeF64ColumnsParallel(
     let ok = true;
     for (let s = 0; s < numSlices; s++) {
       if (slices[s]!.rowCount === 0) {continue;}
-      const col = slices[s]!.columns[c]!;
-      if (col.kind !== "f64" || col.missingRows || !(col.f64!.buffer instanceof SharedArrayBuffer)) {
+      const col = slices[s]!.columns[c];
+      if (!col || col.kind !== "f64" || col.missingRows || !(col.f64!.buffer instanceof SharedArrayBuffer)) {
         ok = false;
         break;
       }
@@ -1431,7 +1437,17 @@ export async function parse(
         ? createFileSlice(openFd, headerInfo.dataStart, totalSize, fs.readSync)
         : sharedBytes!.subarray(headerInfo.dataStart);
       const estimated = rows ? Math.ceil(bodySize * rows / (last - headerInfo.dataStart) * 1.12) : 1024;
-      const slice = parseBytesPackedColumnar(body, headerInfo.delimCode, headerInfo.colCount, cast, sourceIndices, estimated);
+      const slice = parseBytesPackedColumnar(
+        body,
+        headerInfo.delimCode,
+        headerInfo.colCount,
+        cast,
+        sourceIndices,
+        estimated,
+        undefined,
+        undefined,
+        headerInfo.headers === null
+      );
       return mergePackedSlices([slice], outNames);
     }
 
@@ -1498,7 +1514,10 @@ export async function parse(
         headerInfo.colCount,
         cast,
         sourceIndices,
-        estRows
+        estRows,
+        undefined,
+        undefined,
+        headerInfo.headers === null
       );
       return mergePackedSlices([sliceRes], outNames);
     }
@@ -1635,6 +1654,7 @@ export async function parse(
         delimCode: headerInfo.delimCode,
         colCount: headerInfo.colCount,
         estimatedRows: estimatedSliceRows(idx),
+        dynamicColumns: headerInfo.headers === null,
       };
       if (!smallAuto || !numericColumns || filePath !== null || inputSAB !== null) {
         pw.numericInput = undefined;
@@ -1797,6 +1817,7 @@ export async function parse(
                 sourceIndices,
                 hasProjection,
                 estimatedRows: estimatedSliceRows(idx),
+                dynamicColumns: headerInfo.headers === null,
               };
               if (filePath !== null) {
                 req.filePath = filePath;
@@ -1825,6 +1846,7 @@ export async function parse(
                   sourceIndices,
                   hasProjection,
                   estimatedRows: estimatedSliceRows(workerSliceCount),
+                  dynamicColumns: headerInfo.headers === null,
                   filePath: filePath ?? undefined,
                   openFd,
                   fileStart: filePath !== null ? slices[workerSliceCount]![0] : undefined,
@@ -1890,7 +1912,10 @@ export async function parse(
                 headerInfo.colCount,
                 cast,
                 sourceIndices,
-                estRows
+                estRows,
+                undefined,
+                undefined,
+                headerInfo.headers === null
               );
               return mergePackedSlices([slice], outNames);
             }
@@ -1954,7 +1979,10 @@ export async function parse(
               : createFileSlice(openFd!, start, end, fs.readSync);
             const local = parseBytesPackedColumnar(
               body, headerInfo.delimCode, headerInfo.colCount, cast, sourceIndices,
-              estimatedSliceRows(workerSliceCount)
+              estimatedSliceRows(workerSliceCount),
+              undefined,
+              undefined,
+              headerInfo.headers === null
             );
             if (openFd !== null) {
               fs.closeSync(openFd);
@@ -1993,7 +2021,14 @@ export async function parse(
       }
       throwIfAborted(options?.signal);
       const groups = grouped.flat();
-      const outColCount = outNames !== null ? outNames.length : groups[0]?.columns.length ?? 0;
+      let outColCount = 0;
+      if (outNames !== null) {
+        outColCount = outNames.length;
+      } else {
+        for (const g of groups) {
+          if (g.columns.length > outColCount) {outColCount = g.columns.length;}
+        }
+      }
       const preMerged = await mergeF64ColumnsParallel(
         groups,
         outColCount,

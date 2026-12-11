@@ -843,6 +843,13 @@ function parseBytesDirectPackedColumnar(
         }
       }
       demoteBoolToStr(c);
+      if (castBool && !quoted && len > 0 && CAST_LEAD[src[start]!] === 1) {
+        const num = parseNumberFromBytes(src, start, end);
+        if (num !== undefined) {
+          appendASCIIStrToCol(c, String(num));
+          return;
+        }
+      }
       appendToStrCol(c, src, start, end, hasEscaped);
       return;
     }

@@ -14,6 +14,7 @@ function skipCustom(
   isQuote: (offset: number) => boolean, matchesLine: (offset: number) => boolean
 ): SkipState {
   while (offset < length && remaining > 0) {
+    if (!inQuote && length - offset < width) {break;}
     if (isQuote(offset)) {inQuote = !inQuote;}
     else if (!inQuote && matchesLine(offset)) {
       offset += width;

@@ -422,14 +422,15 @@ export function parseBytesPackedColumnar(
   sourceIndices: Int32Array | null = null,
   estimatedRows = 1024,
   ownedGroups?: PackedGroups,
-  directF64Out?: Array<Float64Array>
+  directF64Out?: Array<Float64Array>,
+  dynamicColumns = false
 ): PackedSliceResult {
   let inputLen = input.length;
   if (inputLen === 0 || colCount <= 0) {
     return { rowCount: 0, columns: [] };
   }
 
-  const outCols = sourceIndices ? sourceIndices.length : colCount;
+  let outCols = sourceIndices ? sourceIndices.length : colCount;
   // Only a transferred worker snapshot may be overwritten. Projected results
   // should not keep the entire source allocation alive for a few columns.
   const owned = ownedGroups && sourceIndices === null && inputLen <= 0x7f_ff_ff_ff
@@ -486,11 +487,11 @@ export function parseBytesPackedColumnar(
     Math.min(canUsePacker ? (owned ? 1024 : 8192) : 2 * 1024 * 1024, Math.ceil((inputLen / colCount) * 1.2))
   );
 
-  const modes = new Uint8Array(outCols);
+  let modes = new Uint8Array(outCols);
   const f64Cols = new Array<Float64Array | null>(outCols).fill(null);
   const strData = new Array<Uint8Array | null>(outCols).fill(null);
   const strOffs = new Array<Uint32Array | null>(outCols).fill(null);
-  const strPos = new Uint32Array(outCols);
+  let strPos = new Uint32Array(outCols);
   const boolBits = new Array<Uint8Array | null>(outCols).fill(null);
 
   if (directF64Out && directF64Out.length === outCols) {
@@ -512,8 +513,48 @@ export function parseBytesPackedColumnar(
   let blockOutput = -1;
   let packedEnd = 0;
   let groupStart = 0;
-  const groupCodes = owned ? new Int32Array(outCols) : null;
+  let groupCodes = owned ? new Int32Array(outCols) : null;
   let missingRows: Array<Array<number> | undefined> | undefined;
+  let packConfigured = false;
+  let disableDirectF64 = false;
+
+  function ensureOutCol(needed: number): void {
+    if (needed <= outCols) {return;}
+    const nextModes = new Uint8Array(needed);
+    nextModes.set(modes);
+    modes = nextModes;
+    const nextPos = new Uint32Array(needed);
+    nextPos.set(strPos);
+    strPos = nextPos;
+    for (let c = outCols; c < needed; c++) {
+      f64Cols.push(null);
+      boolBits.push(null);
+      if (cast) {
+        strData.push(null);
+        strOffs.push(null);
+      } else {
+        modes[c] = MODE_STR;
+        strData.push(new Uint8Array(initBytesCap));
+        strOffs.push(new Uint32Array(Math.max(stringRowCapacity + 1, rowCount + 2)));
+      }
+      if (rowCount > 0) {
+        missingRows ??= new Array(needed);
+        const rows = new Array<number>(rowCount);
+        for (let r = 0; r < rowCount; r++) {rows[r] = r;}
+        missingRows[c] = rows;
+      }
+    }
+    if (missingRows && missingRows.length < needed) {
+      missingRows.length = needed;
+    }
+    outCols = needed;
+    colCount = needed;
+    maxNeededSrc = needed - 1;
+    if (groupCodes !== null) {groupCodes = new Int32Array(needed);}
+    if (needed > WASM_PACK_MAX_COLS) {canUsePacker = false;}
+    packConfigured = false;
+    disableDirectF64 = true;
+  }
 
   function takeGroup(consumed: number, batchRows = 0): boolean {
     const rows = rowCount + batchRows;
@@ -716,6 +757,24 @@ export function parseBytesPackedColumnar(
     offs[rowCount + 1] = pos;
   }
 
+  function appendASCIIStrToCol(c: number, str: string): void {
+    const len = str.length;
+    let data = strData[c]!;
+    let pos = strPos[c]!;
+    if (pos + len > data.length) {
+      data = growU8(data, pos + len);
+      strData[c] = data;
+    }
+    for (let i = 0; i < len; i++) {data[pos++] = str.charCodeAt(i);}
+    strPos[c] = pos;
+    let offs = strOffs[c]!;
+    if (rowCount + 1 >= offs.length) {
+      offs = growU32(offs, rowCount + 2);
+      strOffs[c] = offs;
+    }
+    offs[rowCount + 1] = pos;
+  }
+
   function pushEmptyCell(c: number): void {
     const m = modes[c]!;
     if (m === MODE_STR) {
@@ -774,7 +833,10 @@ export function parseBytesPackedColumnar(
     hasEscapedQuotes: boolean
   ): void {
     const srcCol = colIdx++;
-    if (srcCol > maxNeededSrc) {return;}
+    if (srcCol > maxNeededSrc) {
+      if (dynamicColumns && srcToOut === null) {ensureOutCol(srcCol + 1);}
+      else {return;}
+    }
     const c = srcToOut !== null ? srcToOut[srcCol]! : srcCol;
     if (c < 0) {return;}
 
@@ -783,6 +845,13 @@ export function parseBytesPackedColumnar(
 
     // Hot path 1: string column stays packed UTF-8 (column-typed like Arrow/Polars)
     if (m === MODE_STR) {
+      if (cast && !quoted && len > 0 && CAST_LEAD[src[start]!] === 1) {
+        const num = parseNumberFromBytes(src, start, end);
+        if (num !== undefined) {
+          appendASCIIStrToCol(c, String(num));
+          return;
+        }
+      }
       appendToStrCol(c, src, start, end, hasEscapedQuotes);
       return;
     }
@@ -852,6 +921,13 @@ export function parseBytesPackedColumnar(
       }
     }
     demoteBoolToStr(c);
+    if (cast && !quoted && len > 0 && CAST_LEAD[src[start]!] === 1) {
+      const num = parseNumberFromBytes(src, start, end);
+      if (num !== undefined) {
+        appendASCIIStrToCol(c, String(num));
+        return;
+      }
+    }
     appendToStrCol(c, src, start, end, hasEscapedQuotes);
   }
 
@@ -891,7 +967,6 @@ export function parseBytesPackedColumnar(
 
     const batchRows = outCols <= 32 ? 2048 : outCols <= 96 ? 1024 : 512;
     let activeBatchRows = batchRows;
-    let packConfigured = false;
     let packModeSig = -1;
     let packAllF64Mode = false;
 
@@ -899,13 +974,14 @@ export function parseBytesPackedColumnar(
     const configurePackArena = (): number => {
       let strCols = 0;
       let f64Count = 0;
-      let sig = 0;
+      let sig = outCols;
       for (let c = 0; c < outCols; c++) {
         const m = modes[c]!;
         if (m === MODE_UNSET) {return 0;}
+        const modeCode = m === MODE_STR && cast ? 4 : m;
         if (m === MODE_STR) {strCols++;}
         else if (m === MODE_F64) {f64Count++;}
-        sig = (sig * 31 + m) | 0;
+        sig = (sig * 31 + modeCode) | 0;
       }
       if (packConfigured && sig === packModeSig) {return packAllF64Mode ? 2 : 1;}
       const curBatchRows = strCols === 0 && outCols <= 32 ? 4096 : batchRows;
@@ -926,7 +1002,7 @@ export function parseBytesPackedColumnar(
       let arenaPtr = WASM_SCRATCH_OFFSET;
       for (let c = 0; c < outCols; c++) {
         const m = modes[c]!;
-        memI32[modeBase + c] = m;
+        memI32[modeBase + c] = m === MODE_STR && cast ? 4 : m;
         if (m === MODE_F64) {
           memI32[dataPtrBase + c] = arenaPtr;
           arenaPtr += curBatchRows * 8;
@@ -964,8 +1040,8 @@ export function parseBytesPackedColumnar(
     const offsPtrOff = WASM_COL_OFFS_PTR_OFFSET >>> 2;
 
     let offset = 0;
-    let disableDirectF64 = false;
     let sizedStrings = false;
+    let packMisses = 0;
 
     // Only a quote on the last byte of a window needs a positional lookahead.
     function nextByteIsQuote(position: number): boolean {
@@ -1056,6 +1132,7 @@ export function parseBytesPackedColumnar(
       for (let e = startIdx; e < count; e++) {
         if (
           canUsePacker &&
+          packMisses < 16 &&
           !inQuotes &&
           atFieldStart &&
           carryLen === 0 &&
@@ -1080,7 +1157,11 @@ export function parseBytesPackedColumnar(
               activeBatchRows,
               bitOff
             );
-            if (rowsDone === 0) {break;}
+            if (rowsDone === 0) {
+              packMisses++;
+              break;
+            }
+            packMisses = 0;
 
             if (owned && rowsDone >= 64 && takeGroup(offset + headerI32[3]!, rowsDone)) {
               e = headerI32[2]!;
@@ -1248,7 +1329,7 @@ export function parseBytesPackedColumnar(
             const s = WASM_INPUT_OFFSET + (isQ ? qSpanStart : fStart);
             const ePos = WASM_INPUT_OFFSET + (isQ ? qSpanEnd : pos);
             const len = ePos - s;
-            if (m === MODE_STR && !fieldHasEscaped) {
+            if (m === MODE_STR && !fieldHasEscaped && (!cast || isQ || len === 0 || CAST_LEAD[memU8[s]!] !== 1)) {
               let data = strData[c]!;
               let p = strPos[c]!;
               if (p + len > data.length) {

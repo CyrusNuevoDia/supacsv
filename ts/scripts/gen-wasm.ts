@@ -2696,12 +2696,19 @@ function buildPackChunkFuncBody(): Array<number> {
   localTee(25); // mode
   i32Const(2);
   push(OP_I32_EQ);
+  localGet(25);
+  i32Const(4);
+  push(OP_I32_EQ);
+  push(OP_I32_OR);
   push(OP_IF, VOID);
-  // An identity-mapped string needs no per-cell source map or mode lookup.
-  // Only the first 32 source indices have distinct bits.
+  // An identity-mapped raw string (`mode === 2`) needs no per-cell source map,
+  // mode lookup, or numeric cast normalization.
+  localGet(25);
+  i32Const(2);
+  push(OP_I32_EQ);
   localGet(4);
   i32Const(32);
-  push(OP_I32_LE_U);
+  push(OP_I32_LE_U, OP_I32_AND);
   localGet(11);
   localGet(4);
   push(OP_I32_LT_U, OP_I32_AND);
@@ -3225,8 +3232,131 @@ function buildPackChunkFuncBody(): Array<number> {
 
   i32Const(2);
   push(OP_I32_EQ);
+  localGet(25);
+  i32Const(4);
+  push(OP_I32_EQ);
+  push(OP_I32_OR);
   push(OP_IF, VOID);
-  // ===== MODE_STR =====
+  // ===== MODE_STR (2 = raw, 4 = cast normalization) =====
+  localGet(25);
+  i32Const(4);
+  push(OP_I32_EQ);
+  localGet(23);
+  push(OP_I32_EQZ, OP_I32_AND);
+  localGet(21);
+  localGet(22);
+  push(OP_I32_LT_U, OP_I32_AND);
+  push(OP_IF, VOID);
+  localGet(21);
+  push(OP_I32_LOAD8_U, 0x00, ...uleb(INPUT_OFFSET));
+  localTee(33);
+  i32Const(48);
+  push(OP_I32_SUB);
+  i32Const(9);
+  push(OP_I32_LE_U);
+  localGet(33);
+  i32Const(45);
+  push(OP_I32_EQ, OP_I32_OR);
+  localGet(33);
+  i32Const(43);
+  push(OP_I32_EQ, OP_I32_OR);
+  localGet(33);
+  i32Const(46);
+  push(OP_I32_EQ, OP_I32_OR);
+  push(OP_IF, VOID);
+  push(OP_BLOCK, VOID); // doneScan
+  localGet(22);
+  localGet(21);
+  push(OP_I32_SUB);
+  i32Const(1);
+  push(OP_I32_EQ);
+  push(OP_IF, VOID);
+  push(OP_BR, 1); // break doneScan
+  push(OP_END);
+
+  localGet(21);
+  i32Const(1);
+  push(OP_I32_ADD);
+  localSet(31);
+  localGet(33);
+  i32Const(48);
+  push(OP_I32_SUB);
+  i32Const(9);
+  push(OP_I32_LE_U);
+  localSet(36);
+
+  push(OP_BLOCK, VOID); // scanBreak
+  push(OP_LOOP, VOID); // scanLoop
+  localGet(31);
+  localGet(22);
+  push(OP_I32_GE_U, OP_BR_IF, 1);
+  localGet(31);
+  push(OP_I32_LOAD8_U, 0x00, ...uleb(INPUT_OFFSET));
+  localTee(37);
+  i32Const(48);
+  push(OP_I32_SUB);
+  i32Const(9);
+  push(OP_I32_LE_U);
+  push(OP_IF, VOID);
+  localGet(36);
+  i32Const(1);
+  push(OP_I32_ADD);
+  localSet(36);
+  localGet(31);
+  i32Const(1);
+  push(OP_I32_ADD);
+  localSet(31);
+  push(OP_BR, 1);
+  push(OP_END);
+
+  localGet(37);
+  i32Const(46);
+  push(OP_I32_EQ);
+  localGet(37);
+  i32Const(101);
+  push(OP_I32_EQ, OP_I32_OR);
+  localGet(37);
+  i32Const(69);
+  push(OP_I32_EQ, OP_I32_OR);
+  push(OP_IF, VOID);
+  i32Const(1);
+  localSet(41);
+  push(OP_BR, 9);
+  push(OP_END);
+  push(OP_BR, 2); // break doneScan
+  push(OP_END); // end scanLoop
+  push(OP_END); // end scanBreak
+
+  localGet(33);
+  i32Const(43);
+  push(OP_I32_EQ);
+  localGet(33);
+  i32Const(46);
+  push(OP_I32_EQ, OP_I32_OR);
+  localGet(33);
+  i32Const(48);
+  push(OP_I32_EQ, OP_I32_OR);
+  localGet(36);
+  i32Const(15);
+  push(OP_I32_GT_U, OP_I32_OR);
+  localGet(33);
+  i32Const(45);
+  push(OP_I32_EQ);
+  localGet(21);
+  i32Const(1);
+  push(OP_I32_ADD);
+  push(OP_I32_LOAD8_U, 0x00, ...uleb(INPUT_OFFSET));
+  i32Const(48);
+  push(OP_I32_EQ, OP_I32_AND, OP_I32_OR);
+  push(OP_IF, VOID);
+  i32Const(1);
+  localSet(41);
+  push(OP_BR, 7);
+  push(OP_END);
+
+  push(OP_END); // end doneScan
+  push(OP_END); // end numeric-lead if
+  push(OP_END); // end mode===4 guard
   emitPrepareString();
 
   localGet(26);

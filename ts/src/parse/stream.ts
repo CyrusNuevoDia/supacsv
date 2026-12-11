@@ -449,6 +449,8 @@ class ChunkStreamMachine {
   private skipRemaining: number;
   private skipInQuote = false;
   private skipPendingCR = false;
+  private skipByteTail: Uint8Array = EMPTY_BYTES;
+  private skipStringTail = "";
   private readonly skipLineDelim: string | undefined;
   private readonly emitRow: (row: unknown, index: number) => void;
   public limitReached = false;
@@ -590,6 +592,32 @@ class ChunkStreamMachine {
     return bytes;
   }
 
+  private advanceByteSkip(skipBuf: Uint8Array, partial: boolean): Uint8Array | null {
+    if (this.skipByteTail.length > 0) {
+      const joined = new Uint8Array(this.skipByteTail.length + skipBuf.length);
+      joined.set(this.skipByteTail, 0);
+      joined.set(skipBuf, this.skipByteTail.length);
+      skipBuf = joined;
+      this.skipByteTail = EMPTY_BYTES;
+    }
+    const res = skipRowsBytes(
+      skipBuf,
+      this.skipRemaining,
+      this.skipInQuote,
+      this.skipPendingCR,
+      this.skipLineDelim
+    );
+    this.skipRemaining = res.remaining;
+    this.skipInQuote = res.inQuote;
+    this.skipPendingCR = res.pendingCR;
+    if (partial && res.remaining > 0 && res.offset < skipBuf.length) {
+      this.skipByteTail = skipBuf.slice(res.offset);
+      return null;
+    }
+    if (res.remaining > 0 || res.offset >= skipBuf.length) {return null;}
+    return skipBuf.subarray(res.offset);
+  }
+
   private pushBytes(chunk: Uint8Array): void {
     if (this.mode !== "bytes-init") {
       this.parseByteChunk(chunk);
@@ -608,18 +636,9 @@ class ChunkStreamMachine {
         skipBuf = stripLeadingBOMBytes(this.takeBytes(chunk));
         this.bomStripped = true;
       }
-      const res = skipRowsBytes(
-        skipBuf,
-        this.skipRemaining,
-        this.skipInQuote,
-        this.skipPendingCR,
-        this.skipLineDelim
-      );
-      this.skipRemaining = res.remaining;
-      this.skipInQuote = res.inQuote;
-      this.skipPendingCR = res.pendingCR;
-      if (res.offset >= skipBuf.length) {return;}
-      chunk = skipBuf.subarray(res.offset);
+      const rest = this.advanceByteSkip(skipBuf, true);
+      if (rest === null) {return;}
+      chunk = rest;
     }
 
     const minBootstrap = this.needDetect ? DETECT_SAMPLE_LIMIT : 3;
@@ -729,8 +748,10 @@ class ChunkStreamMachine {
       }
     }
     if (this.skipRemaining > 0 || this.skipPendingCR) {
+      const skipText = this.skipStringTail.length > 0 ? this.skipStringTail + chunk : chunk;
+      this.skipStringTail = "";
       const res = skipRowsString(
-        chunk,
+        skipText,
         this.skipRemaining,
         this.skipInQuote,
         this.skipPendingCR,
@@ -739,8 +760,12 @@ class ChunkStreamMachine {
       this.skipRemaining = res.remaining;
       this.skipInQuote = res.inQuote;
       this.skipPendingCR = res.pendingCR;
-      if (res.offset >= chunk.length) {return;}
-      chunk = chunk.slice(res.offset);
+      if (res.remaining > 0 && res.offset < skipText.length) {
+        this.skipStringTail = skipText.slice(res.offset);
+        return;
+      }
+      if (res.offset >= skipText.length) {return;}
+      chunk = skipText.slice(res.offset);
     }
     this.stringSample += chunk;
     if (!this.seenNonBlank && hasNonBlankChar(chunk)) {
@@ -771,7 +796,25 @@ class ChunkStreamMachine {
     if (this.finished || this.limitReached) {return;}
     this.finished = true;
 
-    if (this.mode === "unset" || this.skipRemaining > 0) {return;}
+    if (this.mode === "unset") {return;}
+
+    if (
+      this.mode === "bytes-init" &&
+      this.byteInitLen > 0 &&
+      (this.skipRemaining > 0 || this.skipPendingCR)
+    ) {
+      let skipBuf = this.takeBytes(EMPTY_BYTES);
+      if (!this.bomStripped) {
+        skipBuf = stripLeadingBOMBytes(skipBuf);
+        this.bomStripped = true;
+      }
+      const rest = this.advanceByteSkip(skipBuf, false);
+      if (rest === null || !hasNonBlankByte(rest)) {return;}
+      this.startBytesPipeline(rest, true);
+      return;
+    }
+
+    if (this.skipRemaining > 0) {return;}
 
     if (this.mode === "bytes-init") {
       const minBootstrap = this.needDetect ? DETECT_SAMPLE_LIMIT : 3;

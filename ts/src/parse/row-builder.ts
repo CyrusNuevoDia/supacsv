@@ -1185,10 +1185,7 @@ export function createWASMProjectedRowChunkReader(
     return null;
   }
 
-  let cacheKey = `${inputColCount}|${castBool ? 1 : 0}|${quoted ? 1 : 0}|${materialized ? 1 : 0}|`;
-  for (let j = 0; j < outLen; j++) {
-    cacheKey += `${names[j]}:${sourceIndices[j]},`;
-  }
+  const cacheKey = `${inputColCount}|${castBool ? 1 : 0}|${quoted ? 1 : 0}|${materialized ? 1 : 0}|${JSON.stringify(names)}|${sourceIndices}`;
   const cached = wasmProjRowChunkCache.get(cacheKey);
   if (cached !== undefined) {return cached;}
 

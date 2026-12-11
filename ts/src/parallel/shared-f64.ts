@@ -38,6 +38,7 @@ export interface SharedF64LaneParams {
   fileStart?: number;
   inputSab?: SharedArrayBuffer;
   inputSabStart?: number;
+  dynamicColumns?: boolean;
 }
 
 export type SharedF64LaneResult =
@@ -68,6 +69,7 @@ export function runSharedF64Lane(params: SharedF64LaneParams): SharedF64LaneResu
     fileStart,
     inputSab,
     inputSabStart,
+    dynamicColumns = false,
   } = params;
 
   const ctrl = new Int32Array(sharedMem.buffer, WASM_SHARED_CTRL_OFFSET, SHARED_CTRL_LEN);
@@ -229,7 +231,10 @@ export function runSharedF64Lane(params: SharedF64LaneParams): SharedF64LaneResu
       colCount,
       cast,
       sourceIndices,
-      estimatedRows
+      estimatedRows,
+      undefined,
+      undefined,
+      dynamicColumns
     );
     return { kind: "fallback", slice };
   } catch (error) {

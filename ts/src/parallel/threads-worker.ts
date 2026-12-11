@@ -659,6 +659,7 @@ export interface ParseSliceRequest {
   rowStart?: number;
   expectedRows?: number;
   totalRows?: number;
+  dynamicColumns?: boolean;
 }
 
 export interface ParseSharedF64Request {
@@ -680,6 +681,7 @@ export interface ParseSharedF64Request {
   fileStart?: number;
   inputSab?: SharedArrayBuffer;
   inputSabStart?: number;
+  dynamicColumns?: boolean;
 }
 
 export interface EncodeSliceRequest {
@@ -949,6 +951,7 @@ if (parentPort) {
           fileStart: msg.fileStart,
           inputSab: msg.inputSab,
           inputSabStart: msg.inputSabStart,
+          dynamicColumns: msg.dynamicColumns,
         });
         if (laneRes.kind === "direct-ok") {
           const response: ParseDirectResponse = {
@@ -1017,7 +1020,8 @@ if (parentPort) {
             msg.sourceIndices,
             msg.estimatedRows,
             groups,
-            directF64Out
+            directF64Out,
+            msg.dynamicColumns
           );
         } finally {
           if (fd !== null) {fs.closeSync(fd);}

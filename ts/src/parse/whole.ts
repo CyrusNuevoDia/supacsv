@@ -94,8 +94,8 @@ export function parseStringInput(
   const skip = Math.floor(options.skip ?? 0);
   if (skip > 0) {
     if (data.charCodeAt(0) === 0xfe_ff) {data = data.slice(1);}
-    const { offset } = skipRows(data, skip, false, false, options.newline);
-    if (offset === data.length) {return emptyResult(options);}
+    const { offset, remaining } = skipRows(data, skip, false, false, options.newline);
+    if (remaining > 0 || offset === data.length) {return emptyResult(options);}
     data = data.slice(offset);
   }
   const newline = options.newline || detectLineDelimiter(data);
@@ -115,8 +115,8 @@ export function parseByteInput(data: Uint8Array, options: CSVOptions = {}, callb
   const skip = Math.floor(options.skip ?? 0);
   if (skip > 0) {
     if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) {data = data.subarray(3);}
-    const { offset } = skipRowsBytes(data, skip, false, false, options.newline);
-    if (offset === data.length) {return emptyResult(options);}
+    const { offset, remaining } = skipRowsBytes(data, skip, false, false, options.newline);
+    if (remaining > 0 || offset === data.length) {return emptyResult(options);}
     data = data.subarray(offset);
   }
   const newline = options.newline || detectLineDelimiterBytes(data);
