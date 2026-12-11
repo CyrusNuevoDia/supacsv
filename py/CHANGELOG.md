@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/CyrusNuevoDia/supacsv/compare/py-v0.1.1...py-v0.1.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **py:** ignore leading and mid-file blank lines in delimiter detection ([6061b76](https://github.com/CyrusNuevoDia/supacsv/commit/6061b76b1bb38579474628956b32b23dc0b06629))
+
 ## [0.1.1](https://github.com/CyrusNuevoDia/supacsv/compare/py-v0.1.0...py-v0.1.1) (2026-12-11)
 
 
