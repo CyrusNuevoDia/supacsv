@@ -657,3 +657,143 @@ def test_csv_dropin_cursor_and_exotic_dialect_parity(tmp_path: Path) -> None:
                 return ("err", type(exc), exc.args)
 
         assert run_dw(csv.DictWriter) == run_dw(stdlib_csv.DictWriter)
+
+
+def test_standardized_tabular_blank_line_skipping_and_stdlib_exemption(
+    tmp_path: Path,
+) -> None:
+    # Delimiter detection with 2, 25, and 10,000 leading blank lines + mid-file blanks
+    expected_semi = [
+        {"a": 1, "b": 2},
+        {"a": "3,4,5", "b": 6},
+        {"a": "7,8,9", "b": 10},
+    ]
+    for lead_count in (2, 25, 10_000):
+        semi_text = ("\n" * lead_count) + "a;b\n\n1;2\n\n3,4,5;6\n\n7,8,9;10\n\n"
+        semi_bytes = semi_text.encode("utf-8")
+        assert supacsv.detect_delimiter(semi_text) == ";"
+        assert supacsv.detect_delimiter(semi_bytes) == ";"
+        assert [
+            dict(r) for r in _assert_all_python_engines_match(tmp_path, semi_text)
+        ] == expected_semi
+        assert [
+            dict(r) for r in supacsv.stream.loads(_chunk_bytes(semi_bytes, 7))
+        ] == expected_semi
+
+    # BOM + leading CRLF blanks
+    bom_semi = "\ufeff\r\n\r\na;b\r\n\r\n1,2;3\r\n"
+    assert [dict(r) for r in supacsv.loads(bom_semi.encode("utf-8"))] == [
+        {"a": "1,2", "b": 3}
+    ]
+
+    # Cross-API blank-line skipping parity across \n, \r\n, \r, custom newline "||",
+    # header=True/False/list, columns, skip, limit, and layout="columns"
+    for nl_opt, eol in ((None, "\n"), (None, "\r\n"), ("\r", "\r"), ("||", "||")):
+        kw_nl: dict[str, Any] = (
+            {} if nl_opt is None else {"newline": nl_opt, "delimiter": ","}
+        )
+        sample = f"{eol}{eol}a,b{eol}{eol}1,2{eol}{eol}3,4{eol}{eol}"
+        res_hdr = _assert_all_python_engines_match(
+            tmp_path, sample, header=True, cast=True, **kw_nl
+        )
+        assert [dict(r) for r in res_hdr] == [{"a": 1, "b": 2}, {"a": 3, "b": 4}]
+
+        _assert_all_python_engines_match(
+            tmp_path,
+            sample,
+            header=False,
+            cast=True,
+            expected=[("a", "b"), (1, 2), (3, 4)],
+            **kw_nl,
+        )
+        _assert_all_python_engines_match(
+            tmp_path,
+            sample,
+            header=["x", "y"],
+            cast=False,
+            columns=["y"],
+            skip=1,
+            limit=2,
+            expected=[{"y": "b"}, {"y": "2"}],
+            **kw_nl,
+        )
+        _assert_all_python_engines_match(
+            tmp_path,
+            sample,
+            header=["x", "y"],
+            cast=False,
+            columns=["y"],
+            skip=3,
+            limit=2,
+            expected=[{"y": "2"}, {"y": "4"}],
+            **kw_nl,
+        )
+        cols = supacsv.loads(sample, layout="columns", **kw_nl)
+        assert tuple(cols["a"]) == (1, 3)
+        assert tuple(cols["b"]) == (2, 4)
+
+    # Explicit empty cells (,, / "") and nonblank whitespace-only lines remain preserved
+    nonblank_ws = '\na,b\n,\n""\n   \n1,2\n\n'
+    ws_rows = _assert_all_python_engines_match(tmp_path, nonblank_ws, cast=False)
+    assert [dict(r) for r in ws_rows] == [
+        {"a": "", "b": ""},
+        {"a": "", "b": None},
+        {"a": "   ", "b": None},
+        {"a": "1", "b": "2"},
+    ]
+
+    # Empty / blank / skip-exhausted / limit=0 explicit-header columnar parity
+    for text, skip_n, limit_n in (
+        ("", 0, None),
+        ("\n\n  \r\n", 0, None),
+        ("\n", 1, None),
+        ("1,2\n", 0, 0),
+    ):
+        for cols_arg, expected_keys in ((None, {"a": (), "b": ()}), (["b"], {"b": ()})):
+            res_str = supacsv.loads(
+                text,
+                header=["a", "b"],
+                columns=cols_arg,
+                layout="columns",
+                skip=skip_n,
+                limit=limit_n,
+            )
+            res_bytes = supacsv.loads(
+                text.encode("utf-8"),
+                header=["a", "b"],
+                columns=cols_arg,
+                layout="columns",
+                skip=skip_n,
+                limit=limit_n,
+            )
+            assert dict(res_str) == expected_keys
+            assert dict(res_bytes) == expected_keys
+
+    # >2 MB parallel input with leading, mid-file, and trailing blank lines
+    half = "1,2\n" * 300_000
+    big_blank = f"\n\na,b\n\n{half}\n\n\n{half}\n\n9,10\n\n"
+    big_raw = big_blank.encode("utf-8")
+    assert len(big_raw) > 2 * 1024 * 1024
+    expected_rows = _assert_all_python_engines_match(
+        tmp_path, big_blank, allow_str_chunks=False
+    )
+    assert len(expected_rows) == 600_001
+    big_cols = supacsv.loads(big_raw, layout="columns")
+    assert len(big_cols["a"]) == 600_001
+    assert big_cols["a"][-1] == 9
+    assert big_cols["b"][-1] == 10
+
+    # Stdlib drop-in (from supacsv import csv) stays exempted (bare blanks -> [])
+    stdlib_text = "\na,b\n\n1,2\n\n3,4\n\n"
+    assert list(csv.reader(io.StringIO(stdlib_text))) == list(
+        stdlib_csv.reader(io.StringIO(stdlib_text))
+    )
+    assert list(csv.reader(io.StringIO(stdlib_text))) == [
+        [],
+        ["a", "b"],
+        [],
+        ["1", "2"],
+        [],
+        ["3", "4"],
+        [],
+    ]

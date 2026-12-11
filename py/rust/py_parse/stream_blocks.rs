@@ -748,10 +748,16 @@ fn run_producer(
     }
 
     // Buffer enough bytes for delimiter/newline auto-detection and leading whitespace check.
-    while !eof
-        && ((delim_opt.is_none() || nl_opt.is_none()) && carry.len() < STREAM_DETECT_MIN_BYTES
-            || (!seen_content && is_blank_ws(&carry)))
-    {
+    while !eof {
+        let needs_detect = (delim_opt.is_none() || nl_opt.is_none())
+            && carry
+                .iter()
+                .position(|&b| b != b'\r' && b != b'\n')
+                .map_or(0, |s| carry.len() - s)
+                < STREAM_DETECT_MIN_BYTES;
+        if !needs_detect && (seen_content || !is_blank_ws(&carry)) {
+            break;
+        }
         if let Err(e) = read_more(&mut source, &mut carry, &mut eof, FIRST_BLOCK_SIZE) {
             let _ = tx.send(Err(e));
             return;

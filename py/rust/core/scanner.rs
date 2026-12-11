@@ -1667,10 +1667,22 @@ impl StreamSplitter {
             return Ok(());
         }
 
-        if (self.delimiter.is_none() || self.newline.is_none())
-            && self.buf.len() < STREAM_DETECT_MIN_BYTES
-        {
-            return Ok(());
+        if !self.seen_content && !self.preserve_empty {
+            if is_blank_ws(&self.buf) {
+                return Ok(());
+            }
+            self.seen_content = true;
+        }
+
+        if self.delimiter.is_none() || self.newline.is_none() {
+            let content_start = self
+                .buf
+                .iter()
+                .position(|&b| b != b'\r' && b != b'\n')
+                .unwrap_or(self.buf.len());
+            if self.buf.len() - content_start < STREAM_DETECT_MIN_BYTES {
+                return Ok(());
+            }
         }
 
         self.ensure_detected();

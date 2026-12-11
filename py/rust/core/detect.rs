@@ -91,6 +91,11 @@ fn record_line(
 /// Quote-aware delimiter detection among `,`, `;`, `\t`, `|`, `^`.
 pub fn detect_delimiter(bytes: &[u8]) -> &'static str {
     let data = strip_bom(bytes);
+    let start = data
+        .iter()
+        .position(|&b| b != b'\r' && b != b'\n')
+        .unwrap_or(data.len());
+    let data = &data[start..];
     let limit = data.len().min(SAMPLE_BYTE_LIMIT);
     let sample = &data[..limit];
 
@@ -106,12 +111,14 @@ pub fn detect_delimiter(bytes: &[u8]) -> &'static str {
     let mut first_line_counts = [0i32; 5];
     let mut consistent_lines = [0i32; 5];
     let mut in_quotes = false;
+    let mut line_has_content = false;
     let mut lines_seen = 0usize;
     let mut i = 0usize;
 
     while i < limit {
         let ch = sample[i];
         if ch == b'"' {
+            line_has_content = true;
             if in_quotes && i + 1 < limit && sample[i + 1] == b'"' {
                 i += 2;
                 continue;
@@ -121,6 +128,7 @@ pub fn detect_delimiter(bytes: &[u8]) -> &'static str {
             continue;
         }
         if in_quotes || ch >= 128 {
+            line_has_content = true;
             i += 1;
             continue;
         }
@@ -130,21 +138,27 @@ pub fn detect_delimiter(bytes: &[u8]) -> &'static str {
             let idx = slot - 1;
             totals[idx] += 1;
             line_counts[idx] += 1;
+            line_has_content = true;
         } else if ch == b'\r' || ch == b'\n' {
             if ch == b'\r' && i + 1 < limit && sample[i + 1] == b'\n' {
                 i += 1;
             }
-            record_line(
-                lines_seen,
-                &line_counts,
-                &mut first_line_counts,
-                &mut consistent_lines,
-            );
+            if line_has_content {
+                record_line(
+                    lines_seen,
+                    &line_counts,
+                    &mut first_line_counts,
+                    &mut consistent_lines,
+                );
+                lines_seen += 1;
+                line_has_content = false;
+            }
             line_counts = [0; 5];
-            lines_seen += 1;
             if lines_seen >= SAMPLE_LINE_LIMIT {
                 break;
             }
+        } else {
+            line_has_content = true;
         }
         i += 1;
     }
