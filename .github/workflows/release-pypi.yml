@@ -59,12 +59,12 @@ jobs:
             os: ubuntu-latest
             target: x86_64
             manylinux: musllinux_1_2
-            args: --release --out dist -i /opt/python/cp311-cp311/bin/python /opt/python/cp312-cp312/bin/python /opt/python/cp313-cp313/bin/python /opt/python/cp314-cp314/bin/python /opt/python/cp314-cp314t/bin/python /opt/python/cp315-cp315/bin/python /opt/python/cp315-cp315t/bin/python
+            args: --release --out dist -i python3.10 python3.11 python3.12 python3.13 python3.14 python3.14t python3.15 python3.15t
           - label: linux-aarch64-musllinux
             os: ubuntu-24.04-arm
             target: aarch64
             manylinux: musllinux_1_2
-            args: --release --out dist -i /opt/python/cp311-cp311/bin/python /opt/python/cp312-cp312/bin/python /opt/python/cp313-cp313/bin/python /opt/python/cp314-cp314/bin/python /opt/python/cp314-cp314t/bin/python /opt/python/cp315-cp315/bin/python /opt/python/cp315-cp315t/bin/python
+            args: --release --out dist -i python3.10 python3.11 python3.12 python3.13 python3.14 python3.14t python3.15 python3.15t
           - label: macos-aarch64
             os: macos-15
             target: aarch64
