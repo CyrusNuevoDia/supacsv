@@ -74,3 +74,15 @@ Key design and performance decisions for `supacsv` (`1.0.0`, formerly `comma-sep
   - Browser Web Worker parse and encode (`ts/src/client/parse.ts`, `ts/src/client/encode.ts`)
   - CPython native Rust thread pool (`py/rust/core/mod.rs`)
   - Always reserve at least 1 core for the main thread / OS event loop and compositor.
+
+---
+
+## ADR-008: Skip bare blank lines across tabular APIs
+
+- **Status:** Accepted
+- **Context:** Record-oriented parsers such as Python's stdlib `csv` emit `[]` for bare blank lines (`\n\n`, `\r\n\r\n`), whereas tabular loaders (Pandas, Polars, DuckDB, Go `encoding/csv`, Rust's `csv` crate) skip them so stray blank lines in exported CSVs do not become phantom headers, empty rows, or spurious column type demotions. Across `supacsv` TypeScript and Python, parsing and streaming already skipped bare blank lines, while delimiter auto-detection (`ts/src/parse/detect.ts`, `py/rust/core/detect.rs`), Node/Bun parallel header inspection (`ts/src/parallel/threads.ts`), and empty `layout: "columns"` results with explicit `header: [...]` still drifted on blank-line inputs.
+- **Decision:** Standardize tabular-loader blank-line skipping across every `supacsv` tabular API (`parse`, `parseString`, `parseBytes`, `stream.parse`, parallel workers, browser Web Workers, and Python `loads`/`load`/`stream.*`), while preserving stdlib behavior in the drop-in `csv` module:
+  - Skip bare blank lines (zero bytes/characters between line terminators — leading, middle, or trailing, across `\n`, `\r\n`, `\r`, and custom `newline`s) during parsing, streaming, parallel slicing, and delimiter auto-detection.
+  - Preserve explicit empty cells (`,,`, `""`) and whitespace-only lines inside nonblank files (`"a,b\n   \n1,2"`); treat completely empty or whitespace-only inputs as empty results (`[]`, or `{}` / `{ col: empty }` for `layout: "columns"` with explicit headers).
+  - Count physical records (quote-aware) in `skip`, then apply blank-line skipping uniformly.
+  - Keep `from supacsv import csv` exempted (`preserve_empty=True`), emitting `[]` for bare blank lines to maintain byte-for-byte CPython stdlib parity.
