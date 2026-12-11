@@ -173,13 +173,52 @@ describe("red-team RFC 4180, adversarial, security, and SIMD boundary tests", ()
       expect(row["hasOwnProperty"]).toBe(6);
     }
 
-    // Code injection header payload
-    (globalThis as Record<string, unknown>).__CSV_PWNED__ = false;
-    const evilHeader = '"a"":((globalThis.__CSV_PWNED__=true),0),""b",c\n1,2\n';
-    const res = CSV.parse<Record<string, unknown>>(evilHeader, { header: true });
-    expect((globalThis as Record<string, unknown>).__CSV_PWNED__).toBe(false);
-    expect(Object.keys(res[0]!).length).toBe(2);
-    delete (globalThis as Record<string, unknown>).__CSV_PWNED__;
+    // Code injection header payloads (including trailing backslash-quote CWE-94 bypass)
+    const g = globalThis as Record<string, unknown>;
+    g.__CSV_PWNED__ = false;
+    try {
+      const evilHeader = '"a"":((globalThis.__CSV_PWNED__=true),0),""b",c\n1,2\n';
+      const res = CSV.parse<Record<string, unknown>>(evilHeader, { header: true });
+      expect(g.__CSV_PWNED__).toBe(false);
+      expect(Object.keys(res[0]!).length).toBe(2);
+
+      // Exact backslash-before-quote payload that escaped csv.js 3.6.4 sanitizeString()
+      const bsQuoteKey = String.raw`x\":((globalThis.__CSV_PWNED__=true),0),\"y`;
+      const bsQuoteHeader = `"${bsQuoteKey.replaceAll('"', '""')}",c\n`;
+      const smallCSV = bsQuoteHeader + "1,2\n3,4\n";
+      const largeCSV = bsQuoteHeader + "1,2\n".repeat(2500); // > 8 KB to exercise WASM JIT chunk readers
+
+      for (const input of [smallCSV, enc.encode(smallCSV), largeCSV, enc.encode(largeCSV)]) {
+        for (const cast of [true, false]) {
+          const parsed = CSV.parse<Record<string, unknown>>(input, { header: true, cast });
+          expect(g.__CSV_PWNED__).toBe(false);
+          expect(parsed[0]![bsQuoteKey]).toBe(cast ? 1 : "1");
+          expect(parsed[0]!.c).toBe(cast ? 2 : "2");
+        }
+      }
+
+      // Projected WASM JIT reader with backslash-quote header
+      const projected = CSV.parse<Record<string, unknown>>(enc.encode(largeCSV), {
+        header: true,
+        columns: [bsQuoteKey],
+      });
+      expect(g.__CSV_PWNED__).toBe(false);
+      expect(projected[0]![bsQuoteKey]).toBe(1);
+
+      // Stringify & bytes JIT encoders with backslash-quote keys and template-breaking delimiter/newline
+      const evilRows = Array.from({ length: 40 }, (_, i) => ({ [bsQuoteKey]: i, c: `v${i}` }));
+      const out = CSV.stringify(evilRows, {
+        delimiter: '\\`${(globalThis.__CSV_PWNED__=true)}`',
+        newline: '\\${(globalThis.__CSV_PWNED__=true)}\n',
+      });
+      expect(g.__CSV_PWNED__).toBe(false);
+      expect(out.startsWith(`"${bsQuoteKey.replaceAll('"', '""')}"`)).toBe(true);
+      const outBytes = CSV.bytes(evilRows);
+      expect(g.__CSV_PWNED__).toBe(false);
+      expect(outBytes.byteLength).toBeGreaterThan(0);
+    } finally {
+      delete g.__CSV_PWNED__;
+    }
 
     // Special JS line terminators U+2028 / U+2029 and backslashes in headers
     const weirdHeader = '"a\u2028b\\c",d\n1,2\n';
