@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/CyrusNuevoDia/supacsv/compare/ts-v0.1.0...ts-v0.1.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **ts:** harden WASM projection, parallel columnar, and streaming skip edge cases ([1eb8e1b](https://github.com/CyrusNuevoDia/supacsv/commit/1eb8e1ba9ca37e4dd96a1e06e90b8985fdee57de))
+* **ts:** support ReadableStream and iterable inputs in browser stream.parse ([c27e587](https://github.com/CyrusNuevoDia/supacsv/commit/c27e587a11ddc6e94a4a18640843ec62bd1bb60d))
+
 ## 0.1.0 (2026-12-08)
 
 
