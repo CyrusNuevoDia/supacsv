@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1](https://github.com/CyrusNuevoDia/supacsv/compare/py-v0.1.0...py-v0.1.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **py:** handle chunk-boundary CR and split custom newlines during streaming skip ([a94c735](https://github.com/CyrusNuevoDia/supacsv/commit/a94c73502a2f087b5dc9401dd055952c0d7ad95b))
+
+
+### Documentation
+
+* **skills:** add TypeScript and Python migration skills ([eb18ac4](https://github.com/CyrusNuevoDia/supacsv/commit/eb18ac473b5fea1ec116cfe37160a47b7f9ebae1))
+
 ## 0.1.0 (2026-12-08)
 
 
