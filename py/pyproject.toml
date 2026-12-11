@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "supacsv"
-version = "0.1.1"
+version = "0.1.2"
 description = "The simplest, fastest RFC 4180 CSV/TSV parser and encoder for Python"
 readme = "README.md"
 requires-python = ">=3.10"
