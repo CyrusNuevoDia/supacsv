@@ -38,6 +38,16 @@ export function createColumnProjection(
   return { names, sourceIndices, keepMask, maxSourceIndex };
 }
 
+export function emptyColumnarResult(
+  header: boolean | ReadonlyArray<string> | undefined,
+  columns?: ReadonlyArray<string>
+): CSVColumnarResult | Array<CSVColumnData> {
+  if (header === false) {return [];}
+  return Array.isArray(header)
+    ? Object.fromEntries((columns ?? header).map((name): [string, CSVColumnData] => [name, []]))
+    : {};
+}
+
 export function createProjectedObjectRowBuilder(projection: ColumnProjection): ObjectRowBuilder {
   return createObjectRowBuilder(projection.names, projection.sourceIndices);
 }

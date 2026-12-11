@@ -1,4 +1,4 @@
-import { ColumnarCollector, createColumnProjection, createProjectedObjectRowBuilder } from './analytics';
+import { ColumnarCollector, createColumnProjection, createProjectedObjectRowBuilder, emptyColumnarResult } from './analytics';
 import type { ColumnProjection } from './analytics';
 import { CAST_LEAD, COL_BOOL, COL_NUM, POW10_F64, castUnquotedBytes, compileParseCasts, inferValueKind, mergeColumnKind, parseBooleanFromBytes, parseNumberFromBytes } from './cast';
 import type { CompiledParseCastFn } from './cast';
@@ -2283,13 +2283,8 @@ function emptyByteResult(
   callback: ((row: unknown, index: number) => void) | undefined
 ): Array<unknown> | CSVColumnarResult | Array<CSVColumnData> | undefined {
   if (callback) {return undefined;}
-  if (options.layout !== "columns" || options.header === false) {return [];}
-  const col = new ColumnarCollector(true, options.cast !== false);
-  if (Array.isArray(options.header)) {
-    const projection = options.columns ? createColumnProjection(options.header, options.columns) : null;
-    col.initHeaders(options.header, projection);
-  }
-  return col.finish();
+  if (options.layout !== "columns") {return [];}
+  return emptyColumnarResult(options.header, options.columns);
 }
 
 export function parseBytesJS(

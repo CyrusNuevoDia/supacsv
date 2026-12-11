@@ -17,7 +17,7 @@ import {
 } from "../src/parallel/threads";
 import { parseBytesJS } from "../src/parse/bytes";
 import { DEFAULT_DESERIALIZE } from "../src/parse/cast";
-import { parse, stream } from "../src/sync";
+import { parse, parseBytes, parseString, stream } from "../src/sync";
 import type { CSVOptions, ResolvedParseOptions } from "../src/types";
 
 const enc = new TextEncoder();
@@ -696,5 +696,182 @@ describe("adversarial hard edge cases (TypeScript)", () => {
     expect(Object.getPrototypeOf(actualRowBig[0]!)).toBe(Object.prototype);
     expect(actualRowBig[0]).toEqual(expectedRowBig[0]);
     expect(actualRowBig.at(-1)).toEqual(expectedRowBig.at(-1));
+  });
+
+  test("8. standardized tabular blank-line skipping, delimiter detection, and empty explicit-header columns", async () => {
+    // Delimiter auto-detection with 2, 25, and 10,000 leading blank lines + mid-file blank lines
+    for (const leadCount of [2, 25, 10_000]) {
+      const semiText =
+        "\n".repeat(leadCount) +
+        "a;b\n\n1;2\n\n3,4,5;6\n\n7,8,9;10\n\n";
+      const semiBytes = enc.encode(semiText);
+      expect(detectDelimiter(semiText)).toBe(";");
+      expect(detectDelimiter(semiBytes)).toBe(";");
+
+      const expectedSemi = [
+        { a: 1, b: 2 },
+        { a: "3,4,5", b: 6 },
+        { a: "7,8,9", b: 10 },
+      ];
+      expect(parseString(semiText)).toEqual(expectedSemi);
+      expect(parseBytes(semiBytes)).toEqual(expectedSemi);
+      expect<unknown>([...stream.parse(chunkString(semiText, 7))]).toEqual(expectedSemi);
+      expect<unknown>([...stream.parse(chunkBytes(semiBytes, 7))]).toEqual(expectedSemi);
+    }
+
+    // BOM + leading blank lines on UTF-8 bytes
+    const bomLeadSemi = enc.encode("\uFEFF\r\n\r\na;b\r\n\r\n1,2;3\r\n");
+    expect(parse(bomLeadSemi)).toEqual([{ a: "1,2", b: 3 }]);
+
+    // Standardized blank-line skipping across \n, \r\n, \r, and custom newline "||"
+    // (<8 KB and >8 KB WASM, parseBytesJS, sync/async 1B & 7B streams, parallel, and client workers)
+    const repeat8KB = "1,2\n".repeat(2500);
+    const repeatCrlf8KB = "1,2\r\n".repeat(2000);
+    const repeatCr8KB = "1,2\r".repeat(2500);
+    const repeatCustom8KB = "1,2||".repeat(2000);
+
+    const blankCases: Array<{ text: string; options: CSVOptions; expectedRows?: unknown }> = [
+      {
+        text: "\n\na,b\n\n1,2\n\n\n3,4\n\n",
+        options: { header: true, cast: true },
+        expectedRows: [{ a: 1, b: 2 }, { a: 3, b: 4 }],
+      },
+      {
+        text: "\r\n\r\na,b\r\n\r\n1,2\r\n\r\n3,4\r\n\r\n",
+        options: { header: true, cast: true },
+        expectedRows: [{ a: 1, b: 2 }, { a: 3, b: 4 }],
+      },
+      {
+        text: "\r\ra,b\r\r1,2\r\r3,4\r\r",
+        options: { header: true, cast: true },
+        expectedRows: [{ a: 1, b: 2 }, { a: 3, b: 4 }],
+      },
+      {
+        text: "||a,b||||1,2||||3,4||||",
+        options: { header: true, cast: true, delimiter: ",", newline: "||" },
+        expectedRows: [{ a: 1, b: 2 }, { a: 3, b: 4 }],
+      },
+      {
+        // Explicit empty cells (,, and "") and nonblank whitespace-only lines must be preserved
+        text: '\na,b\n,\n""\n   \n1,2\n\n',
+        options: { header: true, cast: false },
+        expectedRows: [
+          { a: "", b: "" },
+          { a: "", b: undefined },
+          { a: "   ", b: undefined },
+          { a: "1", b: "2" },
+        ],
+      },
+      {
+        text: `\n\na,b\n\n${repeat8KB}\n\n9,10\n\n`,
+        options: { header: true, cast: true },
+      },
+      {
+        text: `\r\n\r\na,b\r\n\r\n${repeatCrlf8KB}\r\n\r\n9,10\r\n\r\n`,
+        options: { header: true, cast: true },
+      },
+      {
+        text: `\r\ra,b\r\r${repeatCr8KB}\r\r9,10\r\r`,
+        options: { header: true, cast: true },
+      },
+      {
+        text: `||a,b||||${repeatCustom8KB}||||9,10||||`,
+        options: { header: true, cast: true, delimiter: ",", newline: "||" },
+      },
+      {
+        text: `\n\n${repeat8KB}\n\n9,10\n\n`,
+        options: { header: false, cast: true },
+      },
+      {
+        text: `\n\na,b\n\n${repeat8KB}\n\n9,10\n\n`,
+        options: { header: true, cast: true, layout: "columns" },
+      },
+      {
+        text: `\n\na,b\n\n${repeat8KB}\n\n9,10\n\n`,
+        options: { header: true, cast: true, columns: ["b"] },
+      },
+    ];
+
+    for (const tc of blankCases) {
+      const expected = await assertAllSyncEnginesMatch(tc.text, tc.options, tc.expectedRows);
+      const bytes = enc.encode(tc.text);
+      expect<unknown>(parseString(tc.text, tc.options)).toEqual(expected);
+      expect<unknown>(parseBytes(bytes, tc.options)).toEqual(expected);
+
+      if (tc.options.layout !== "columns") {
+        expect<unknown>([...stream.parse(chunkBytes(bytes, 1), tc.options)]).toEqual(expected);
+        const asyncParallelRows: Array<unknown> = [];
+        for await (const row of parallelStream.parse(toReadableStream(chunkBytes(bytes, 7)), tc.options)) {
+          asyncParallelRows.push(row);
+        }
+        expect<unknown>(asyncParallelRows).toEqual(expected);
+
+        const clientCbRows: Array<unknown> = [];
+        await clientStream.parse(
+          bytes,
+          { ...tc.options, worker: true, workerUrl: WORKER_URL },
+          (row) => {clientCbRows.push(row);}
+        );
+        expect<unknown>(clientCbRows).toEqual(expected);
+      } else {
+        const clientWorkerCols = unpackColumns(
+          await clientParse(bytes, { ...tc.options, worker: true, workerUrl: WORKER_URL })
+        );
+        expect(clientWorkerCols).toEqual(expected);
+      }
+    }
+
+    // >3.5 MB parallel parsing with leading, mid-file, and trailing blank lines
+    const bigHalf = "1,2,3\n".repeat(310_000);
+    const bigBlankCsv = `\n\na,b,c\n\n${bigHalf}\n\n\n${bigHalf}\n\n9,10,11\n\n`;
+    const bigBlankBytes = enc.encode(bigBlankCsv);
+    expect(bigBlankBytes.byteLength).toBeGreaterThan(3.5 * 1024 * 1024);
+
+    for (const bigOpts of [
+      { header: true, cast: true },
+      { header: false, cast: true },
+      { header: true, cast: true, layout: "columns" as const },
+      { header: false, cast: true, layout: "columns" as const },
+    ]) {
+      const refBig = parse(bigBlankBytes, bigOpts);
+      const parBig = unpackColumns(await parallelParse(bigBlankBytes, { ...bigOpts, workers: 2 }));
+      const cliBig = unpackColumns(
+        await clientParse(bigBlankBytes, { ...bigOpts, worker: true, workerUrl: WORKER_URL })
+      );
+      expect(parBig).toEqual(refBig);
+      expect(cliBig).toEqual(refBig);
+    }
+
+    // Empty / blank / skip-exhausted / limit: 0 columnar parity with explicit header: string[] and "__proto__"
+    const explBlankCases: Array<{ text: string; options: CSVOptions; expected: Record<string, Array<unknown>> }> = [
+      { text: "", options: { header: ["a", "b"], layout: "columns" }, expected: { a: [], b: [] } },
+      { text: "\n\n  \r\n", options: { header: ["a", "b"], layout: "columns" }, expected: { a: [], b: [] } },
+      { text: "\n", options: { header: ["a", "b"], layout: "columns", skip: 1 }, expected: { a: [], b: [] } },
+      { text: "1,2\n", options: { header: ["a", "b"], layout: "columns", limit: 0 }, expected: { a: [], b: [] } },
+      { text: "", options: { header: ["a", "b"], columns: ["b"], layout: "columns" }, expected: { b: [] } },
+      { text: "\n", options: { header: ["a", "b"], columns: ["b"], layout: "columns", skip: 1 }, expected: { b: [] } },
+      { text: "1,2\n", options: { header: ["a", "b"], columns: ["b"], layout: "columns", limit: 0 }, expected: { b: [] } },
+    ];
+
+    for (const tc of explBlankCases) {
+      const bytes = enc.encode(tc.text);
+      expect<unknown>(parseString(tc.text, tc.options)).toEqual(tc.expected);
+      expect<unknown>(parseBytes(bytes, tc.options)).toEqual(tc.expected);
+      expect<unknown>(unpackColumns(await parallelParse(bytes, tc.options))).toEqual(tc.expected);
+      expect<unknown>(
+        unpackColumns(await clientParse(bytes, { ...tc.options, worker: false }))
+      ).toEqual(tc.expected);
+      expect<unknown>(
+        unpackColumns(await clientParse(bytes, { ...tc.options, worker: true, workerUrl: WORKER_URL }))
+      ).toEqual(tc.expected);
+    }
+
+    const protoEmpty = parse("", { header: ["__proto__", "x"], layout: "columns" });
+    expect(Object.hasOwn(protoEmpty, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(protoEmpty)).toBe(Object.prototype);
+    expect(protoEmpty["__proto__"]).toEqual([]);
+    const protoParallelEmpty = await parallelParse("", { header: ["__proto__", "x"], layout: "columns" });
+    expect(Object.hasOwn(protoParallelEmpty, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(protoParallelEmpty)).toBe(Object.prototype);
   });
 });

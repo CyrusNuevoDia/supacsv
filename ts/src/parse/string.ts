@@ -1,4 +1,4 @@
-import { ColumnarCollector, createColumnProjection, createProjectedObjectRowBuilder } from './analytics';
+import { ColumnarCollector, createColumnProjection, createProjectedObjectRowBuilder, emptyColumnarResult } from './analytics';
 import type { ColumnProjection } from './analytics';
 import { CAST_LEAD, COL_BOOL, COL_NUM, COL_STR, POW10_F64, castUnquotedString, compileParseCasts, inferValueKind, mergeColumnKind, parseBooleanFromString, parseNumberFromString } from './cast';
 import type { CompiledParseCastFn } from './cast';
@@ -1111,15 +1111,7 @@ export function parseString(
   if (!state && isBlankString(text)) {
     if (callback) {return undefined;}
     if (isColumnar) {
-      if (hasHeader) {
-        const col = new ColumnarCollector(true, options.cast !== false);
-        if (initialHeaders !== null) {
-          const proj = requestedColumns !== null ? createColumnProjection(initialHeaders, requestedColumns) : null;
-          col.initHeaders(initialHeaders, proj);
-        }
-        return col.finish();
-      }
-      return [];
+      return emptyColumnarResult(options.header, options.columns);
     }
     return [];
   }

@@ -100,9 +100,11 @@ function recordDelimiterLine(
 }
 
 export function detectCellDelimiter(text: string, _lineDelimiter: string): string {
-  const limit = Math.min(text.length, SAMPLE_BYTE_LIMIT);
+  let start = text.charCodeAt(0) === 0xfe_ff ? 1 : 0;
+  while (text.charCodeAt(start) === 10 || text.charCodeAt(start) === 13) {start++;}
+  const limit = Math.min(text.length, start + SAMPLE_BYTE_LIMIT);
   // A sample with no alternative candidate can only score comma or fall back to it.
-  if (!/[;\t|^]/.test(text.slice(0, limit))) {return ",";}
+  if (!/[;\t|^]/.test(text.slice(start, limit))) {return ",";}
   const totals = SCRATCH_TOTALS;
   const lineCounts = SCRATCH_LINE_COUNTS;
   const firstLineCounts = SCRATCH_FIRST_LINE_COUNTS;
@@ -113,10 +115,22 @@ export function detectCellDelimiter(text: string, _lineDelimiter: string): strin
   consistentLines.fill(0);
 
   let inQuotes = false;
+  let lineHasContent = false;
   let linesSeen = 0;
 
-  for (let i = 0; i < limit; i++) {
+  for (let i = start; i < limit; i++) {
     const ch = text.charCodeAt(i);
+    if (!inQuotes && (ch === 13 || ch === 10)) {
+      if (ch === 13 && i + 1 < limit && text.charCodeAt(i + 1) === 10) {i++;}
+      if (lineHasContent) {
+        recordDelimiterLine(linesSeen, lineCounts, firstLineCounts, consistentLines);
+        lineCounts.fill(0);
+        lineHasContent = false;
+        if (++linesSeen >= SAMPLE_LINE_LIMIT) {break;}
+      }
+      continue;
+    }
+    lineHasContent = true;
     if (ch === 34) {
       if (inQuotes && i + 1 < limit && text.charCodeAt(i + 1) === 34) {
         i++;
@@ -132,14 +146,6 @@ export function detectCellDelimiter(text: string, _lineDelimiter: string): strin
       const idx = slot - 1;
       totals[idx]!++;
       lineCounts[idx]!++;
-    } else if (ch === 13 || ch === 10) {
-      if (ch === 13 && i + 1 < limit && text.charCodeAt(i + 1) === 10) {
-        i++;
-      }
-      recordDelimiterLine(linesSeen, lineCounts, firstLineCounts, consistentLines);
-      lineCounts.fill(0);
-      linesSeen++;
-      if (linesSeen >= SAMPLE_LINE_LIMIT) {break;}
     }
   }
 
@@ -162,5 +168,7 @@ export function detectCellDelimiter(text: string, _lineDelimiter: string): strin
 const sampleDecoder = /*#__PURE__*/ new TextDecoder();
 
 export function detectCellDelimiterBytes(bytes: Uint8Array, lineDelimiter: string): string {
-  return detectCellDelimiter(sampleDecoder.decode(bytes.subarray(0, SAMPLE_BYTE_LIMIT)), lineDelimiter);
+  let start = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  while (bytes[start] === 10 || bytes[start] === 13) {start++;}
+  return detectCellDelimiter(sampleDecoder.decode(bytes.subarray(start, start + SAMPLE_BYTE_LIMIT)), lineDelimiter);
 }

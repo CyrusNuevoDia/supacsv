@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { bytes as coreBytes } from "../bytes";
 import { extractObjectKeys } from "../encode-fields";
-import { createColumnProjection } from "../parse/analytics";
+import { createColumnProjection, emptyColumnarResult } from "../parse/analytics";
 import {
   CELL_FALSE,
   CELL_NUM,
@@ -356,13 +356,19 @@ function inspectHeaderBytes(
   const delimCode = cellDelim.charCodeAt(0);
   if (delimCode === 34) {return null;}
 
+  let headerStart = bomOffset;
+  while (headerStart < head.length && (head[headerStart] === 10 || head[headerStart] === 13)) {
+    headerStart++;
+  }
+  if (headerStart >= head.length) {return null;}
+
   // Find end of the first record first; only scan the sample for multiline quotes when parallelizing.
   let firstLineEnd = -1;
   let hasMultilineQuotes = false;
 
-  const firstQuote = head.indexOf(34, bomOffset);
+  const firstQuote = head.indexOf(34, headerStart);
   if (firstQuote === -1) {
-    const nl = head.indexOf(10, bomOffset);
+    const nl = head.indexOf(10, headerStart);
     firstLineEnd = nl !== -1 ? nl + 1 : totalLength;
   } else {
     let inQuotes = false;
@@ -371,7 +377,7 @@ function inspectHeaderBytes(
       ? Math.min(head.length, MULTILINE_QUOTE_SCAN_BYTES)
       : head.length;
 
-    for (let i = bomOffset; i < head.length; i++) {
+    for (let i = headerStart; i < head.length; i++) {
       const b = head[i]!;
       if (inQuotes) {
         if (b === 34) {
@@ -414,7 +420,7 @@ function inspectHeaderBytes(
   }
   const firstRow = (
     parseBytesJS(
-      head.subarray(bomOffset, Math.min(firstLineEnd, head.length)),
+      head.subarray(headerStart, Math.min(firstLineEnd, head.length)),
       { header: false, cast: false, cellDelimiter: cellDelim, lineDelimiter: lineDelim },
       DEFAULT_DESERIALIZE
     ) as Array<Array<string>>
@@ -434,7 +440,7 @@ function inspectHeaderBytes(
   }
   if (Array.isArray(headerOpt)) {
     return {
-      dataStart: bomOffset,
+      dataStart: headerStart,
       delimCode,
       lineDelim,
       headers: headerOpt.slice(),
@@ -443,7 +449,7 @@ function inspectHeaderBytes(
     };
   }
   return {
-    dataStart: bomOffset,
+    dataStart: headerStart,
     delimCode,
     lineDelim,
     headers: null,
@@ -1334,30 +1340,30 @@ export async function parse(
   try {
     if (filePath !== null) {
       totalSize = fileInfo!.size ?? fs.statSync(filePath).size;
-      if (totalSize === 0) {return (options?.header ?? true) ? {} : [];}
+      if (totalSize === 0) {return emptyColumnarResult(options?.header, options?.columns);}
       openFd = fs.openSync(filePath, "r");
       headBytes = readFileRangeSync(openFd, 0, Math.min(totalSize, HEAD_SAMPLE_BYTES));
     } else if (input instanceof SharedArrayBuffer) {
       inputSAB = input;
       sharedBytes = new Uint8Array(input);
       totalSize = sharedBytes.length;
-      if (totalSize === 0) {return (options?.header ?? true) ? {} : [];}
+      if (totalSize === 0) {return emptyColumnarResult(options?.header, options?.columns);}
       headBytes = sharedBytes.subarray(0, Math.min(totalSize, HEAD_SAMPLE_BYTES));
     } else if (input instanceof ArrayBuffer) {
       sharedBytes = new Uint8Array(input);
       totalSize = sharedBytes.length;
-      if (totalSize === 0) {return (options?.header ?? true) ? {} : [];}
+      if (totalSize === 0) {return emptyColumnarResult(options?.header, options?.columns);}
       headBytes = sharedBytes.subarray(0, Math.min(totalSize, HEAD_SAMPLE_BYTES));
     } else if (input instanceof Uint8Array) {
       sharedBytes = input;
       totalSize = input.length;
-      if (totalSize === 0) {return (options?.header ?? true) ? {} : [];}
+      if (totalSize === 0) {return emptyColumnarResult(options?.header, options?.columns);}
       headBytes = input.subarray(0, Math.min(totalSize, HEAD_SAMPLE_BYTES));
     } else if (typeof input === "string") {
       const encoded = new TextEncoder().encode(input);
       sharedBytes = encoded;
       totalSize = encoded.length;
-      if (totalSize === 0) {return (options?.header ?? true) ? {} : [];}
+      if (totalSize === 0) {return emptyColumnarResult(options?.header, options?.columns);}
       headBytes = encoded.subarray(0, Math.min(totalSize, HEAD_SAMPLE_BYTES));
     } else {
       throw new Error("Incompatible format!");

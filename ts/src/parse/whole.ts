@@ -6,6 +6,7 @@ import type {
   CSVRowCallback,
   ResolvedParseOptions,
 } from "../types";
+import { emptyColumnarResult } from "./analytics";
 import { parseBytes, skipRowsBytes } from "./bytes";
 import { DEFAULT_DESERIALIZE } from "./cast";
 import {
@@ -20,7 +21,9 @@ import { parseString, parseStringRows } from "./string";
 const LIMIT_SENTINEL = /*#__PURE__*/ new Error("limit");
 
 function emptyResult(options: CSVOptions): unknown {
-  return options.layout === "columns" && (options.header ?? true) ? {} : [];
+  return options.layout === "columns"
+    ? emptyColumnarResult(options.header, options.columns)
+    : [];
 }
 
 function sliceColumn(column: CSVColumnData, limit: number): CSVColumnData {
