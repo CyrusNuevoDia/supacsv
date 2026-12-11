@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/CyrusNuevoDia/supacsv/compare/ts-v0.1.1...ts-v0.1.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **ts:** standardize blank-line skipping in delimiter detection, parallel headers, and empty columnar results ([0c129ff](https://github.com/CyrusNuevoDia/supacsv/commit/0c129ff2eef1be13d7fa0b89c369a0b52af575a8))
+
 ## [0.1.1](https://github.com/CyrusNuevoDia/supacsv/compare/ts-v0.1.0...ts-v0.1.1) (2026-12-11)
 
 
