@@ -38,7 +38,7 @@ jobs:
                 ~/.cargo/registry
                 ~/.cargo/git
                 py/target
-              key: ${{ runner.os }}-py-cargo-${{ hashFiles('py/Cargo.lock') }}
+              key: ${{ runner.os }}-py-${{ matrix.python-version }}-cargo-${{ hashFiles('py/Cargo.lock') }}
 
           - name: install[uv]
             uses: astral-sh/setup-uv@v4
