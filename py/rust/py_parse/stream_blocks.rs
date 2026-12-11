@@ -717,8 +717,8 @@ fn run_producer(
         }
     }
 
-    // Consume `skip` rows if requested.
-    while skip_remaining > 0 {
+    // Consume `skip` rows if requested (including any trailing \n after a chunk-ending \r).
+    while skip_remaining > 0 || skip_pending_cr {
         if carry.is_empty() {
             if eof {
                 return;

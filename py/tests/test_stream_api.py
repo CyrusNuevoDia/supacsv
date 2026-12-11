@@ -286,3 +286,168 @@ def test_stream_columnar_parallel_parity() -> None:
     bio_uni = io.BytesIO()
     supacsv.stream.dump(unicode_cols, bio_uni)
     assert bio_uni.getvalue() == expected_uni.encode("utf-8")
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 512, 600])
+@pytest.mark.parametrize("newline", ["\r\n", "\n", "||"])
+def test_stream_dumps_multibatch_newline_separators(
+    tmp_path: Path, batch_size: int, newline: str
+) -> None:
+    """Verify consecutive batches always include exact newline separators."""
+    import array
+
+    n = 1200 if batch_size >= 512 else 7
+    dict_rows: list[dict[str, Any]] = [
+        {"id": i, "score": i * 0.25, "name": f"row_{i}", "ok": i % 2 == 0}
+        for i in range(n)
+    ]
+    seq_rows: list[tuple[Any, ...]] = [
+        (i, i * 0.25, f"row_{i}", i % 2 == 0) for i in range(n)
+    ]
+    col_data: dict[str, Any] = {
+        "id": array.array("q", range(n)),
+        "score": array.array("d", (i * 0.25 for i in range(n))),
+        "name": [f"row_{i}" for i in range(n)],
+    }
+
+    for header in (None, False, ["name", "id"]):
+        expected_dicts = supacsv.dumps(dict_rows, header=header, newline=newline)
+        dict_chunks = list(
+            supacsv.stream.dumps(
+                dict_rows, header=header, newline=newline, batch_size=batch_size
+            )
+        )
+        assert len(dict_chunks) >= 2
+        assert "".join(dict_chunks) == expected_dicts
+
+        iter_chunks = list(
+            supacsv.stream.dumps(
+                iter(dict_rows), header=header, newline=newline, batch_size=batch_size
+            )
+        )
+        assert len(iter_chunks) >= 2
+        assert "".join(iter_chunks) == expected_dicts
+
+        expected_cols = supacsv.dumps(col_data, header=header, newline=newline)
+        col_chunks = list(
+            supacsv.stream.dumps(
+                col_data, header=header, newline=newline, batch_size=batch_size
+            )
+        )
+        assert len(col_chunks) >= 2
+        assert "".join(col_chunks) == expected_cols
+
+    expected_seq = supacsv.dumps(seq_rows, newline=newline)
+    assert (
+        "".join(supacsv.stream.dumps(seq_rows, newline=newline, batch_size=batch_size))
+        == expected_seq
+    )
+    assert (
+        "".join(
+            supacsv.stream.dumps(iter(seq_rows), newline=newline, batch_size=batch_size)
+        )
+        == expected_seq
+    )
+
+    # stream.dump to Path, TextIO, and BinaryIO with multi-batch iterator
+    expected_default = supacsv.dumps(dict_rows, newline=newline)
+    out_path = tmp_path / f"batch_{batch_size}_{len(newline)}.csv"
+    supacsv.stream.dump(
+        iter(dict_rows), out_path, newline=newline, batch_size=batch_size
+    )
+    assert out_path.read_bytes() == expected_default.encode("utf-8")
+
+    sio = io.StringIO()
+    supacsv.stream.dump(iter(dict_rows), sio, newline=newline, batch_size=batch_size)
+    assert sio.getvalue() == expected_default
+
+    bio = io.BytesIO()
+    supacsv.stream.dump(iter(dict_rows), bio, newline=newline, batch_size=batch_size)
+    assert bio.getvalue() == expected_default.encode("utf-8")
+
+
+def test_stream_dumps_parallel_fallback_and_mixed_unicode_batches(
+    tmp_path: Path,
+) -> None:
+    """Exercise parallel fallback, frozendict, and mixed Unicode across batches."""
+
+    class CustomVal:
+        def __init__(self, v: int) -> None:
+            self.v = v
+
+        def __str__(self) -> str:
+            return f"custom_{self.v}"
+
+    rows: list[dict[str, Any]] = []
+    for i in range(2200):
+        if i < 512:
+            text: Any = f"ascii_{i}"
+        elif i < 1024:
+            text = f"caf\u00e9_{i}"
+        elif i < 1536:
+            text = f"\u20ac{i}"
+        elif i == 1600:
+            text = CustomVal(i)
+        elif i < 2048:
+            text = f"\U0001f600_{i}"
+        else:
+            text = f"tail_{i}"
+        rows.append({"id": i, "val": i * 0.5, "text": text})
+
+    expected = supacsv.dumps(rows)
+    chunks = list(supacsv.stream.dumps(rows, batch_size=512))
+    assert len(chunks) == 5
+    assert "".join(chunks) == expected
+    assert "".join(supacsv.stream.dumps(iter(rows), batch_size=512)) == expected
+
+    bio = io.BytesIO()
+    supacsv.stream.dump(rows, bio, batch_size=512)
+    assert bio.getvalue() == expected.encode("utf-8")
+
+    out_path = tmp_path / "mixed_parallel.csv"
+    supacsv.stream.dump(rows, out_path, batch_size=512)
+    assert out_path.read_bytes() == expected.encode("utf-8")
+
+    # Parsed frozendict rows across parallel batches
+    parsed = supacsv.loads(expected)
+    assert "".join(supacsv.stream.dumps(parsed, batch_size=512)) == expected
+    assert "".join(supacsv.stream.dumps(iter(parsed), batch_size=512)) == expected
+
+
+def test_stream_dumps_empty_rows_and_encode_batch_py() -> None:
+    """Verify empty-row batches and _core.encode_batch_py prepend_newline semantics."""
+    from supacsv import _core
+
+    for empty_case in (
+        [[], [], []],
+        [[None], [1], [None], [2]],
+        [{}, {}, {}],
+        {"a": [None, 1, None, 2]},
+    ):
+        for header in (None, False, True):
+            expected = supacsv.dumps(empty_case, header=header)
+            assert (
+                "".join(supacsv.stream.dumps(empty_case, header=header, batch_size=1))
+                == expected
+            )
+
+    rows = [{"a": i, "b": f"v{i}"} for i in range(10)]
+    for nl in ("\r\n", "\n", "||"):
+        b0, keys = _core.encode_batch_py(
+            rows[:3], newline=nl, emit_header=True, prepend_newline=False
+        )
+        b1, _ = _core.encode_batch_py(
+            rows[3:7],
+            newline=nl,
+            emit_header=False,
+            prepend_newline=True,
+            explicit_keys=keys,
+        )
+        b2, _ = _core.encode_batch_py(
+            rows[7:],
+            newline=nl,
+            emit_header=False,
+            prepend_newline=True,
+            explicit_keys=keys,
+        )
+        assert b0 + b1 + b2 == supacsv.dumps(rows, newline=nl)

@@ -1,5 +1,5 @@
 use crate::core::detect::{detect_delimiter, detect_newline, is_blank_ws, strip_bom};
-use crate::core::skip::skip_rows;
+use crate::core::skip::{skip_rows, skip_rows_stream};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
@@ -1540,6 +1540,7 @@ pub struct StreamSplitter {
     skip_remaining: usize,
     skip_in_quote: bool,
     skip_pending_cr: bool,
+    skip_tail: Vec<u8>,
     delimiter: Option<Vec<u8>>,
     newline: Option<Vec<u8>>,
     standard_newline: bool,
@@ -1563,6 +1564,7 @@ impl StreamSplitter {
             skip_remaining: skip,
             skip_in_quote: false,
             skip_pending_cr: false,
+            skip_tail: Vec::new(),
             delimiter: delimiter.map(|d| d.to_vec()),
             newline: newline.map(|n| n.to_vec()),
             standard_newline,
@@ -1616,26 +1618,43 @@ impl StreamSplitter {
         chunk
     }
 
-    fn push_post_bom(&mut self, mut bytes: &[u8]) {
+    fn push_post_bom(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
-        if self.skip_remaining > 0 {
+        if self.skip_remaining > 0 || self.skip_pending_cr {
             let nl = self.newline.as_deref();
-            let res = skip_rows(
-                bytes,
+            let mut combined;
+            let input = if self.skip_tail.is_empty() {
+                bytes
+            } else {
+                combined = std::mem::take(&mut self.skip_tail);
+                combined.extend_from_slice(bytes);
+                &combined
+            };
+            let res = skip_rows_stream(
+                input,
                 self.skip_remaining,
                 self.skip_in_quote,
                 self.skip_pending_cr,
                 nl,
+                true,
             );
             self.skip_remaining = res.remaining;
             self.skip_in_quote = res.in_quote;
             self.skip_pending_cr = res.pending_cr;
-            bytes = &bytes[res.offset..];
-            if bytes.is_empty() {
+            let rest = &input[res.offset..];
+            if self.skip_remaining > 0 {
+                if !rest.is_empty() {
+                    self.skip_tail.extend_from_slice(rest);
+                }
                 return;
             }
+            if rest.is_empty() {
+                return;
+            }
+            self.buf.extend_from_slice(rest);
+            return;
         }
         self.buf.extend_from_slice(bytes);
     }
@@ -1644,7 +1663,7 @@ impl StreamSplitter {
     pub fn push_chunk<S: RowSink>(&mut self, chunk: &[u8], sink: &mut S) -> Result<(), S::Error> {
         let rest = self.consume_bom(chunk);
         self.push_post_bom(rest);
-        if self.skip_remaining > 0 {
+        if self.skip_remaining > 0 || self.skip_pending_cr {
             return Ok(());
         }
 

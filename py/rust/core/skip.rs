@@ -18,10 +18,28 @@ fn is_standard_line(line: Option<&[u8]>) -> bool {
 
 pub fn skip_rows(
     bytes: &[u8],
+    remaining: usize,
+    in_quote: bool,
+    pending_cr: bool,
+    line_delimiter: Option<&[u8]>,
+) -> SkipResult {
+    skip_rows_stream(
+        bytes,
+        remaining,
+        in_quote,
+        pending_cr,
+        line_delimiter,
+        false,
+    )
+}
+
+pub fn skip_rows_stream(
+    bytes: &[u8],
     mut remaining: usize,
     mut in_quote: bool,
     pending_cr: bool,
     line_delimiter: Option<&[u8]>,
+    partial: bool,
 ) -> SkipResult {
     let len = bytes.len();
     let mut offset = if pending_cr && !bytes.is_empty() && bytes[0] == b'\n' {
@@ -43,6 +61,9 @@ pub fn skip_rows(
         let nl = line_delimiter.unwrap();
         let width = nl.len();
         while offset < len && remaining > 0 {
+            if partial && !in_quote && len - offset < width {
+                break;
+            }
             if bytes[offset] == b'"' {
                 in_quote = !in_quote;
                 offset += 1;
