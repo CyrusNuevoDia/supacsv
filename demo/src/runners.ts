@@ -42,14 +42,30 @@ export interface ParserSpec {
   engineLabel: (sizeBytes: number) => string;
 }
 
+export const BENCHMARK_RUNS = 3;
+const ITERATION_GAP_MS = 180;
+
+export interface ParseRunSample {
+  wallMs: number;
+  maxFrameDeltaMs: number;
+  droppedFrames: number;
+}
+
 export interface ParseRunMetrics {
   parserId: ParserId;
   wallMs: number;
   throughputMBs: number;
   maxFrameDeltaMs: number;
   droppedFrames: number;
+  samples: Array<ParseRunSample>;
   rowCount: number;
   engineLabel: string;
+}
+
+export interface RunBenchmarkOptions {
+  runs?: number;
+  onProgress?: (runIndex: number, totalRuns: number) => void;
+  shouldAbort?: () => boolean;
 }
 
 const SUPA_WORKER_THRESHOLD = 3 * 1024 * 1024;
@@ -152,6 +168,18 @@ function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
 }
 
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function mean(values: ReadonlyArray<number>): number {
+  let sum = 0;
+  for (const v of values) {
+    sum += v;
+  }
+  return sum / values.length;
+}
+
 async function parsePapa(
   file: File,
   worker: boolean,
@@ -224,32 +252,67 @@ export async function runParserBenchmark(
   spec: ParserSpec,
   dataset: LoadedDataset,
   cast: boolean,
-  stage: BouncingStage
-): Promise<ParseRunMetrics> {
+  stage: BouncingStage,
+  options: RunBenchmarkOptions = {}
+): Promise<ParseRunMetrics | null> {
+  const totalRuns = Math.max(1, options.runs ?? BENCHMARK_RUNS);
   if (spec.id === "papaparse" || spec.id === "papaparse-worker") {
     await ensurePapaLoaded();
   }
-  await nextFrame();
-  await nextFrame();
 
-  stage.beginProbe(spec.shortName, spec.accent, spec.isSupacsv);
-  const t0 = performance.now();
-  const rows = await executeParser(spec, dataset, cast);
-  const wallMs = Math.max(0.1, performance.now() - t0);
+  const samples: Array<ParseRunSample> = [];
+  let rowCount = 0;
 
-  await nextFrame();
-  await nextFrame();
-  const probe = stage.endProbe();
+  for (let i = 0; i < totalRuns; i++) {
+    if (options.shouldAbort?.()) {
+      return null;
+    }
+    const runIndex = i + 1;
+    options.onProgress?.(runIndex, totalRuns);
+    await nextFrame();
+    await nextFrame();
 
+    stage.beginProbe(spec.shortName, spec.accent, spec.isSupacsv, {
+      showMarker: i === 0,
+      runIndex,
+      totalRuns,
+    });
+    const t0 = performance.now();
+    const rows = await executeParser(spec, dataset, cast);
+    const wallMs = Math.max(0.1, performance.now() - t0);
+
+    await nextFrame();
+    await nextFrame();
+    const probe = stage.endProbe();
+
+    rowCount = rows.length;
+    samples.push({
+      wallMs,
+      maxFrameDeltaMs: probe.maxFrameDeltaMs,
+      droppedFrames: probe.droppedFrames,
+    });
+
+    if (runIndex < totalRuns) {
+      if (options.shouldAbort?.()) {
+        return null;
+      }
+      await sleep(ITERATION_GAP_MS);
+    }
+  }
+
+  const avgWallMs = mean(samples.map((s) => s.wallMs));
+  const avgMaxFrameDeltaMs = mean(samples.map((s) => s.maxFrameDeltaMs));
+  const avgDroppedFrames = Math.round(mean(samples.map((s) => s.droppedFrames)));
   const mb = dataset.sizeBytes / (1024 * 1024);
 
   return {
     parserId: spec.id,
-    wallMs,
-    throughputMBs: mb / (wallMs / 1000),
-    maxFrameDeltaMs: probe.maxFrameDeltaMs,
-    droppedFrames: probe.droppedFrames,
-    rowCount: rows.length,
+    wallMs: avgWallMs,
+    throughputMBs: mb / (avgWallMs / 1000),
+    maxFrameDeltaMs: avgMaxFrameDeltaMs,
+    droppedFrames: avgDroppedFrames,
+    samples,
+    rowCount,
     engineLabel: spec.engineLabel(dataset.sizeBytes),
   };
 }

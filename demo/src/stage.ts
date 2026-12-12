@@ -75,6 +75,8 @@ export class BouncingStage {
   private activeProbe: {
     label: string;
     isSupacsv: boolean;
+    runIndex?: number;
+    totalRuns?: number;
     maxFrameDeltaMs: number;
     droppedFrames: number;
   } | null = null;
@@ -126,14 +128,24 @@ export class BouncingStage {
     this.resizeObserver.disconnect();
   }
 
-  beginProbe(label: string, accent: string, isSupacsv: boolean): void {
+  beginProbe(
+    label: string,
+    accent: string,
+    isSupacsv: boolean,
+    options: { showMarker?: boolean; runIndex?: number; totalRuns?: number } = {}
+  ): void {
+    const { showMarker = true, runIndex, totalRuns } = options;
     this.activeProbe = {
       label,
       isSupacsv,
+      runIndex,
+      totalRuns,
       maxFrameDeltaMs: TARGET_FRAME_MS,
       droppedFrames: 0,
     };
-    this.pendingMarker = { label, accent };
+    if (showMarker) {
+      this.pendingMarker = { label, accent };
+    }
     this.emitHud(TARGET_FRAME_MS, true);
   }
 
@@ -717,11 +729,18 @@ export class BouncingStage {
       return;
     }
     const stalled = rawDt > STALL_THRESHOLD_MS;
-    const status = this.activeProbe
-      ? `Parsing with ${this.activeProbe.label}`
-      : stalled
-        ? `Main thread blocked for ${Math.round(rawDt)}\u00A0ms`
-        : "Main thread free";
+    let status: string;
+    if (this.activeProbe) {
+      const iterSuffix =
+        this.activeProbe.runIndex !== undefined && this.activeProbe.totalRuns !== undefined
+          ? ` (${this.activeProbe.runIndex}/${this.activeProbe.totalRuns})`
+          : "";
+      status = `Parsing with ${this.activeProbe.label}${iterSuffix}`;
+    } else if (stalled) {
+      status = `Main thread blocked for ${Math.round(rawDt)}\u00A0ms`;
+    } else {
+      status = "Main thread free";
+    }
     this.onHud({
       status,
       fps: Math.max(1, Math.round(this.smoothFps)),

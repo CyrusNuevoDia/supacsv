@@ -138,6 +138,51 @@ body {
   color: var(--ink);
 }
 
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.how-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition-property: border-color, background-color, color, transform;
+  transition-duration: 140ms;
+  transition-timing-function: var(--ease-out);
+}
+
+.how-btn[hidden] {
+  display: none;
+}
+
+.how-btn:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .how-btn:hover {
+    border-color: var(--border-strong);
+    background: #fcfdff;
+    color: var(--ink);
+  }
+}
+
 .install-pill {
   appearance: none;
   display: inline-flex;
@@ -708,6 +753,24 @@ body {
   overflow: hidden;
 }
 
+.lanes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.lanes-head-note {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 .lanes {
   display: flex;
   flex-direction: column;
@@ -828,10 +891,26 @@ body {
 
 .lane-metrics {
   display: grid;
-  grid-template-columns: 92px 104px 1fr auto;
+  grid-template-columns: 118px 104px 132px 1fr auto;
   align-items: center;
   gap: 10px;
   font-variant-numeric: tabular-nums;
+}
+
+.metric-avg-tag {
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.metric-samples {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lane-metrics.is-idle {
@@ -895,9 +974,38 @@ body {
 }
 
 .lane-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 12px;
   font-weight: 500;
   color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.run-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.run-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(37, 99, 235, 0.2);
+  transition-property: background-color, transform;
+  transition-duration: 150ms;
+  transition-timing-function: var(--ease-out);
+}
+
+.run-dot.is-done {
+  background: var(--accent);
+}
+
+.run-dot.is-active {
+  background: var(--accent);
+  transform: scale(1.25);
 }
 
 .lane-error {
@@ -1181,6 +1289,158 @@ body {
   color: var(--accent);
 }
 
+/* ── Explainer Modal ─────────────────────────────────────────────────────── */
+
+.info-modal {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  max-width: min(520px, calc(100vw - 28px));
+  width: 100%;
+  color: var(--ink);
+  overflow: visible;
+}
+
+.info-modal::backdrop {
+  background: rgba(15, 23, 42, 0.45);
+  backdrop-filter: blur(4px);
+}
+
+.info-modal[open] .modal-card {
+  animation: modal-in 180ms var(--ease-out);
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.modal-card {
+  background: var(--surface);
+  border-radius: var(--radius-outer);
+  box-shadow:
+    0 0 0 1px oklch(0 0 0 / 0.08),
+    0 20px 50px -12px rgba(15, 23, 42, 0.28),
+    0 4px 16px -4px rgba(15, 23, 42, 0.1);
+  overflow: hidden;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 14px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.modal-close-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-inner);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition-property: background-color, color, transform;
+  transition-duration: 130ms;
+}
+
+.modal-close-btn:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .modal-close-btn:hover {
+    background: var(--surface-subtle);
+    color: var(--ink);
+  }
+}
+
+.modal-list {
+  margin: 0;
+  padding: 16px 20px 18px 38px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+
+.modal-list li::marker {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.modal-list strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.modal-list code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--surface-subtle);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+.modal-secondary-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 8px 14px;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  transition-property: border-color, color, background-color, transform;
+  transition-duration: 130ms;
+}
+
+.modal-secondary-btn:active {
+  transform: scale(0.96);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .modal-secondary-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--ink);
+  }
+}
+
 .mobile-only-label {
   display: none;
 }
@@ -1278,8 +1538,18 @@ body {
     gap: 6px 10px;
   }
 
+  .metric-samples {
+    grid-column: 1 / -1;
+    order: 5;
+  }
+
   .metric-ratio {
     justify-self: end;
+  }
+
+  .how-btn {
+    padding: 7px 11px;
+    font-size: 12.5px;
   }
 
   .bench-footnote {
@@ -1335,7 +1605,12 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .env-tab-indicator,
   .bar-fill,
-  .copy-icon-stack svg {
+  .copy-icon-stack svg,
+  .run-dot {
     transition-duration: 0ms;
+  }
+
+  .info-modal[open] .modal-card {
+    animation: none;
   }
 }

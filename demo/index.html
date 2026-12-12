@@ -31,14 +31,20 @@
 
     <section class="hero">
       <h1 id="hero-headline" class="hero-title">supacsv is the fastest CSV parser and encoder for Chrome—2.9× to 16.8× faster than the rest—up to 846&nbsp;MB/s for parsing and 1,168&nbsp;MB/s for encoding.</h1>
-      <button id="btn-install-copy" type="button" class="install-pill" aria-label="Copy install command">
-        <span id="install-prompt" class="install-prompt" aria-hidden="true">$</span>
-        <code id="install-cmd" class="install-cmd">npm install supacsv</code>
-        <span class="copy-icon-stack" aria-hidden="true">
-          <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5H3.75A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5"/></svg>
-          <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 8.5 6.5 11.75 12.75 4.75"/></svg>
-        </span>
-      </button>
+      <div class="hero-actions">
+        <button id="btn-install-copy" type="button" class="install-pill" aria-label="Copy install command">
+          <span id="install-prompt" class="install-prompt" aria-hidden="true">$</span>
+          <code id="install-cmd" class="install-cmd">npm install supacsv</code>
+          <span class="copy-icon-stack" aria-hidden="true">
+            <svg class="icon-copy" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.75A1.25 1.25 0 0 0 9.25 2.5H3.75A1.25 1.25 0 0 0 2.5 3.75v5.5A1.25 1.25 0 0 0 3.75 10.5H5.5"/></svg>
+            <svg class="icon-check" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 8.5 6.5 11.75 12.75 4.75"/></svg>
+          </span>
+        </button>
+        <button id="btn-how-it-works" type="button" class="how-btn">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.25"/><path d="M8 7.5v3.25"/><circle cx="8" cy="5.1" r="0.55" fill="currentColor" stroke="none"/></svg>
+          <span>How this works</span>
+        </button>
+      </div>
     </section>
 
     <main id="panel-chrome" class="panel" role="tabpanel">
@@ -80,6 +86,10 @@
       <div id="run-summary" class="run-summary" hidden></div>
 
       <section class="card lanes-card" aria-label="Browser parser comparison">
+        <div class="lanes-head">
+          <span>Parser</span>
+          <span class="lanes-head-note">Avg of 3 runs</span>
+        </div>
         <div id="chrome-lanes" class="lanes"></div>
       </section>
 
@@ -92,6 +102,42 @@
   <div id="drop-overlay" class="drop-overlay" hidden>
     <div class="drop-box">Drop a <code>.csv</code> or <code>.tsv</code> file to run the benchmark.</div>
   </div>
+
+  <dialog id="how-modal" class="info-modal" aria-labelledby="how-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="how-modal-title" class="modal-title">How this demo works</h2>
+        <button id="btn-how-close" type="button" class="modal-close-btn" aria-label="Close">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <ol class="modal-list">
+        <li>
+          <strong>Bouncing balls &amp; frame scope.</strong>
+          The canvas animates on the main thread at 60&nbsp;fps (16.7&nbsp;ms per frame). When a parser blocks the main thread, the balls freeze, flash red, and the bottom scope spikes with the stall duration. Move your pointer or click the canvas during a run to feel the freeze.
+        </li>
+        <li>
+          <strong>3 runs per library, avg reported.</strong>
+          Clicking <strong>Go</strong> (or <strong>Run</strong>) parses the same in-memory <code>File</code> three times per library and reports the average parse time, throughput, and peak frame time to smooth out first-run JIT and GC jitter.
+        </li>
+        <li>
+          <strong>Why supacsv stays smooth.</strong>
+          At 3&nbsp;MB and above, <code>supacsv</code> splits the bytes across Web Workers running WebAssembly SIMD128 so the main thread stays free. Smaller files parse inline fast enough to fit within one frame.
+        </li>
+        <li>
+          <strong>Same input, same output.</strong>
+          Every library produces row objects keyed by the header row. Toggle <strong>Autocast</strong> to compare typed values against raw strings (<code>@std/csv</code> returns strings only, so it appears when Autocast is off), or drop your own <code>.csv</code> or <code>.tsv</code> file anywhere on the page.
+        </li>
+      </ol>
+      <div class="modal-foot">
+        <button id="btn-how-dismiss" type="button" class="modal-secondary-btn">Close</button>
+        <button id="btn-how-run" type="button" class="go-btn">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 2.75a.75.75 0 0 1 1.14-.64l8.25 5.25a.75.75 0 0 1 0 1.28l-8.25 5.25A.75.75 0 0 1 4.5 13.25V2.75Z"/></svg>
+          <span>Run demo</span>
+        </button>
+      </div>
+    </div>
+  </dialog>
 
   <script type="module" src="./src/main.ts"></script>
 </body>

@@ -21,6 +21,7 @@ import {
   type SizeMB,
 } from "./datasets";
 import {
+  BENCHMARK_RUNS,
   getActiveParsers,
   runParserBenchmark,
   type ParseRunMetrics,
@@ -91,7 +92,7 @@ const TABS: ReadonlyArray<{
 ];
 
 const VALID_TABS = new Set<TabId>(TABS.map((t) => t.id));
-const SEQUENCE_GAP_MS = 620;
+const SEQUENCE_GAP_MS = 480;
 
 interface AppState {
   activeTab: TabId;
@@ -102,6 +103,7 @@ interface AppState {
   generating: boolean;
   sequenceRunning: boolean;
   runningParserId: ParserId | null;
+  runningIteration: { current: number; total: number } | null;
   abortSequence: boolean;
   results: Partial<Record<ParserId, ParseRunMetrics>>;
   errors: Partial<Record<ParserId, string>>;
@@ -120,6 +122,7 @@ const state: AppState = {
   generating: false,
   sequenceRunning: false,
   runningParserId: null,
+  runningIteration: null,
   abortSequence: false,
   results: {},
   errors: {},
@@ -211,6 +214,7 @@ function syncTabSelection(instant: boolean): void {
   el<HTMLElement>("hero-headline").textContent = meta.headline;
   el<HTMLElement>("install-prompt").textContent = meta.installPrompt;
   el<HTMLElement>("install-cmd").textContent = meta.installCmd;
+  el<HTMLElement>("btn-how-it-works").hidden = state.activeTab !== "chrome";
 }
 
 function setActiveTab(tab: TabId, options: { updateHash?: boolean; instant?: boolean } = {}): void {
@@ -275,16 +279,19 @@ function renderChromeRawPreview(): void {
 
 function renderChromeControls(): void {
   const goBtn = el<HTMLButtonElement>("btn-go");
+  const modalRunBtn = el<HTMLButtonElement>("btn-how-run");
   const busy = state.generating;
 
   if (state.sequenceRunning) {
     goBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/></svg><span>Stop</span>`;
     goBtn.classList.add("is-stop");
     goBtn.disabled = false;
+    modalRunBtn.disabled = true;
   } else {
     goBtn.innerHTML = `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 2.75a.75.75 0 0 1 1.14-.64l8.25 5.25a.75.75 0 0 1 0 1.28l-8.25 5.25A.75.75 0 0 1 4.5 13.25V2.75Z"/></svg><span>Go</span>`;
     goBtn.classList.remove("is-stop");
     goBtn.disabled = busy || !state.dataset || state.runningParserId !== null;
+    modalRunBtn.disabled = goBtn.disabled;
   }
 
   const presetGroup = el<HTMLElement>("preset-group");
@@ -365,7 +372,9 @@ function renderRunSummary(): void {
       ? `—${minR.toFixed(1)}× to ${maxR.toFixed(1)}× faster than the other parsers.`
       : `—up to ${maxR.toFixed(1)}× faster than the other parsers.`;
 
-  banner.textContent = `supacsv parsed ${supa.rowCount.toLocaleString()} rows in ${formatLatency(supa.wallMs)} ${frameNote}${speedText}`;
+  const runsCount = supa.samples.length;
+  const avgNote = runsCount > 1 ? ` (avg of ${runsCount} runs)` : "";
+  banner.textContent = `supacsv parsed ${supa.rowCount.toLocaleString()} rows in ${formatLatency(supa.wallMs)}${avgNote} ${frameNote}${speedText}`;
   banner.hidden = false;
 }
 
@@ -430,16 +439,25 @@ function renderChromeLanes(): void {
       if (err) {
         metricsRow = `<div class="lane-error">${escapeHtml(err)}</div>`;
       } else if (isRunning) {
-        metricsRow = `<div class="lane-running">Parsing now</div>`;
+        const current = state.runningIteration?.current ?? 1;
+        const total = state.runningIteration?.total ?? BENCHMARK_RUNS;
+        const dots = Array.from({ length: total }, (_, idx) => {
+          const step = idx + 1;
+          const cls = step < current ? "run-dot is-done" : step === current ? "run-dot is-active" : "run-dot";
+          return `<span class="${cls}"></span>`;
+        }).join("");
+        metricsRow = `<div class="lane-running"><span>Run ${current} of ${total}</span><span class="run-dots" aria-hidden="true">${dots}</span></div>`;
       } else if (metrics) {
+        const sampleText = metrics.samples.map((s) => formatLatency(s.wallMs)).join(" · ");
         metricsRow = `
           <div class="lane-bar-track" aria-hidden="true">
             <div class="${barFillClass}" style="transform: scaleX(${barScale.toFixed(4)})"></div>
           </div>
           <div class="lane-metrics">
-            <span class="metric-primary">${formatLatency(metrics.wallMs)}</span>
+            <span class="metric-primary" title="Avg of ${metrics.samples.length} runs: ${sampleText}">${formatLatency(metrics.wallMs)}<span class="metric-avg-tag"> avg</span></span>
             <span class="metric-secondary">${formatThroughput(metrics.throughputMBs)}</span>
             <span class="metric-frame">${formatFrameBadge(metrics)}</span>
+            <span class="metric-samples" title="Individual run times">${sampleText}</span>
             <span class="metric-ratio">${ratioHtml}</span>
           </div>`;
       } else {
@@ -513,22 +531,33 @@ async function selectCustomFile(file: File): Promise<void> {
   renderChromeLanes();
 }
 
-async function runSingleParser(spec: ParserSpec): Promise<void> {
+async function runSingleParser(spec: ParserSpec, allowAbort = false): Promise<void> {
   if (!state.dataset || !stage) {
     return;
   }
   state.runningParserId = spec.id;
+  state.runningIteration = { current: 1, total: BENCHMARK_RUNS };
   delete state.errors[spec.id];
   renderChromeControls();
   renderChromeLanes();
 
   try {
-    const metrics = await runParserBenchmark(spec, state.dataset, state.cast, stage);
-    state.results[spec.id] = metrics;
+    const metrics = await runParserBenchmark(spec, state.dataset, state.cast, stage, {
+      runs: BENCHMARK_RUNS,
+      onProgress: (current, total) => {
+        state.runningIteration = { current, total };
+        renderChromeLanes();
+      },
+      shouldAbort: allowAbort ? () => state.abortSequence : undefined,
+    });
+    if (metrics) {
+      state.results[spec.id] = metrics;
+    }
   } catch (err) {
     state.errors[spec.id] = err instanceof Error ? err.message : String(err);
   } finally {
     state.runningParserId = null;
+    state.runningIteration = null;
     renderChromeControls();
     renderChromeLanes();
   }
@@ -556,7 +585,7 @@ async function runAllSequentially(): Promise<void> {
     if (state.abortSequence) {
       break;
     }
-    await runSingleParser(parsers[i]!);
+    await runSingleParser(parsers[i]!, true);
     if (i < parsers.length - 1 && !state.abortSequence) {
       await sleep(SEQUENCE_GAP_MS);
     }
@@ -784,6 +813,26 @@ function wireEvents(): void {
 
   el<HTMLButtonElement>("btn-go").addEventListener("click", () => {
     void runAllSequentially();
+  });
+
+  const howModal = el<HTMLDialogElement>("how-modal");
+  el<HTMLButtonElement>("btn-how-it-works").addEventListener("click", () => {
+    if (!howModal.open) {
+      howModal.showModal();
+    }
+  });
+  el<HTMLButtonElement>("btn-how-close").addEventListener("click", () => howModal.close());
+  el<HTMLButtonElement>("btn-how-dismiss").addEventListener("click", () => howModal.close());
+  el<HTMLButtonElement>("btn-how-run").addEventListener("click", () => {
+    howModal.close();
+    if (!state.sequenceRunning && state.runningParserId === null && state.dataset && !state.generating) {
+      void runAllSequentially();
+    }
+  });
+  howModal.addEventListener("click", (e) => {
+    if (e.target === howModal) {
+      howModal.close();
+    }
   });
 
   el<HTMLElement>("preset-group").addEventListener("click", (e) => {
