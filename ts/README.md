@@ -108,6 +108,25 @@ const blob = new Blob(chunks, { type: "text/csv;charset=utf-8" });
 const url = URL.createObjectURL(blob); // ready for <a download="export.csv">
 ```
 
+### WebGPU Columnar Acceleration (`supacsv/webgpu`)
+
+For large numeric tables in browsers (no `COOP`/`COEP` headers required), `"supacsv/webgpu"` runs portable WGSL compute shaders for quote-aware RFC 4180 scanning and bit-exact IEEE-754 `f64` (pure 32-bit Eisel-Lemire) or native `f32` columnar parsing, with transparent CPU fallback for non-numeric columns or environments without WebGPU:
+
+```ts
+import { parseColumns, scanRows, isWebGPUAvailable, disposeGPU } from "supacsv/webgpu";
+
+// Bit-exact Float64Array columns on CPU (or precision: "f32" for Float32Array)
+const cols = await parseColumns(file, { precision: "f64", columns: ["axis_x", "temperature"] });
+
+// Zero-readback GPU-resident storage buffer for WebGPU shaders / ML / visualization
+const gpuCols = await parseColumns(file, { output: "gpu", precision: "f32", device });
+// Bind gpuCols.columns.axis_x.buffer directly in a compute or render pass
+gpuCols.dispose();
+
+// Quote-aware RFC 4180 structural row indexer
+const { rowCount, rowOffsets } = await scanRows(file);
+```
+
 ## API and subpath exports
 
 ```ts
@@ -129,6 +148,7 @@ import { parse, parseBytes, parseString, detectDelimiter, detectNewline } from "
 import { stringify } from "supacsv/stringify";
 import { bytes } from "supacsv/bytes";
 import { parse, stringify, bytes } from "supacsv/stream";
+import { parseColumns, scanRows, isWebGPUAvailable, disposeGPU } from "supacsv/webgpu";
 ```
 
 ### Options
