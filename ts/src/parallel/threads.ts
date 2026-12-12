@@ -103,7 +103,7 @@ export type {
 
 const IS_BUN = (globalThis as Record<string, unknown>).Bun !== undefined;
 const SHARED_F64_MAX_LANES = 32;
-const PARALLEL_MIN_BYTES = 2 * 1024 * 1024;
+const PARALLEL_MIN_BYTES = 3 * 1024 * 1024;
 const MIN_SLICE_BYTES = 128 * 1024;
 const HEAD_SAMPLE_BYTES = 64 * 1024;
 const MULTILINE_QUOTE_SCAN_BYTES = 16 * 1024;
@@ -1264,7 +1264,7 @@ async function tryParseRowsParallel(
 /**
  * Multi-core CSV/TSV parser powered by `node:worker_threads` + WASM SIMD128.
  *
- * Automatically runs inline below 2 MB and scales across worker threads on larger
+ * Automatically runs inline below 3 MB and scales across worker threads on larger
  * files or buffers when `layout: "columns"` is used.
  */
 export function parse(

@@ -88,9 +88,9 @@ describe("supacsv/parallel/threads", () => {
   });
 
   test("multi-worker file-backed and SharedArrayBuffer columnar parse matches core parse exactly", async () => {
-    // ~3.0 MB CSV (> 2 MB parallel threshold)
+    // ~3.5 MB CSV (> 3 MB parallel threshold)
     const payload = makeLargeCSV(55_000);
-    expect(payload.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+    expect(payload.byteLength).toBeGreaterThan(3 * 1024 * 1024);
 
     const tmpFile = path.join(os.tmpdir(), `supacsv-parallel-test-${Date.now()}.csv`);
     fs.writeFileSync(tmpFile, payload);
@@ -490,7 +490,7 @@ describe("supacsv/parallel/threads", () => {
   });
 
   test("concurrent numeric snapshots stay independent across pool reuse", async () => {
-    const rows = 150_000;
+    const rows = 200_000;
     const encode = (n: number) =>
       new TextEncoder().encode("a,b\n" + (n + "," + (n + 1) + "\n").repeat(rows));
     const parse = (n: number) => {
@@ -527,7 +527,7 @@ describe("supacsv/parallel/threads", () => {
 
   test("direct-write numeric outputSAB handles blank lines and mid-file demotion with exact parity", async () => {
     const baseRow = "1,2.5,-3,4.25\n";
-    const block = baseRow.repeat(40_000);
+    const block = baseRow.repeat(60_000);
     // 1. Blank line mid-file (exercises countLinesFast -> -1 fallback with caller mutation)
     const withBlank = new TextEncoder().encode("a,b,c,d\n" + block + "\n" + block + block + block);
     const expectedBlank = coreParse(withBlank, { layout: "columns", header: true, cast: true }) as Record<
@@ -541,7 +541,7 @@ describe("supacsv/parallel/threads", () => {
     expect((actualBlank.a as Float64Array).length).toBe(expectedBlank.a!.length);
     expect(Array.from(actualBlank.b as Float64Array)).toEqual(Array.from(expectedBlank.b!));
 
-    // 2. Late non-numeric demotion in a >2 MB quote-free numeric-looking file
+    // 2. Late non-numeric demotion in a >3 MB quote-free numeric-looking file
     const withDemote = new TextEncoder().encode("a,b,c,d\n" + block + block + "1,oops,-3,4.25\n" + block + block);
     const expectedDemote = coreParse(withDemote, { layout: "columns", header: true, cast: true }) as Record<
       string,
@@ -559,7 +559,7 @@ describe("supacsv/parallel/threads", () => {
   });
 
   test("shared-WASM direct path handles parallel file reads, projection, CRLF no-trailing-LF, and SharedArrayBuffer", async () => {
-    const rowCount = 90_000; // > 2.4 MB all-numeric
+    const rowCount = 120_000; // > 3.3 MB all-numeric
     const lines = new Array<string>(rowCount + 1);
     lines[0] = "a,b,c,d";
     for (let i = 0; i < rowCount; i++) {
@@ -571,7 +571,14 @@ describe("supacsv/parallel/threads", () => {
     }
     // CRLF without trailing newline at EOF
     const payload = new TextEncoder().encode(lines.join("\r\n"));
-    expect(payload.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+    expect(payload.byteLength).toBeGreaterThan(3 * 1024 * 1024);
+
+    // Payloads below 3 MB stay inline in auto mode (no SharedArrayBuffer worker offload)
+    const belowCutoff = new TextEncoder().encode(lines.slice(0, 70_001).join("\r\n"));
+    expect(belowCutoff.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+    expect(belowCutoff.byteLength).toBeLessThan(3 * 1024 * 1024);
+    const inlineResult = await parallelParse(belowCutoff, { layout: "columns" });
+    expect((inlineResult.a as Float64Array).buffer).not.toBeInstanceOf(SharedArrayBuffer);
 
     const tmpFile = path.join(os.tmpdir(), `supacsv-shared-f64-${crypto.randomUUID()}.csv`);
     fs.writeFileSync(tmpFile, payload);
@@ -619,20 +626,20 @@ describe("supacsv/parallel/threads", () => {
     const wideRow = "123456789012345,123456789012345,123456789012345,123456789012345\n";
     const denseRow = "1,2,3,4\n";
     const densePayload = new TextEncoder().encode(
-      "a,b,c,d\n" + wideRow.repeat(80) + denseRow.repeat(280_000)
+      "a,b,c,d\n" + wideRow.repeat(80) + denseRow.repeat(400_000)
     );
-    expect(densePayload.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+    expect(densePayload.byteLength).toBeGreaterThan(3 * 1024 * 1024);
     const denseRes = (await parallelParse(densePayload, {
       layout: "columns",
     }));
-    const totalDense = 80 + 280_000;
+    const totalDense = 80 + 400_000;
     expect((denseRes.a as Float64Array).length).toBe(totalDense);
     expect((denseRes.a as Float64Array)[0]).toBe(123_456_789_012_345);
     expect((denseRes.a as Float64Array)[80]).toBe(1);
     expect((denseRes.d as Float64Array)[totalDense - 1]).toBe(4);
 
     // 2. File-backed late quote ("42" must remain a string -> demotes column to StringColumn)
-    const block = "1,2.5,-3,4.25\n".repeat(45_000);
+    const block = "1,2.5,-3,4.25\n".repeat(60_000);
     const lateQuoteFile = path.join(os.tmpdir(), `supacsv-late-quote-${crypto.randomUUID()}.csv`);
     const lateQuotePayload = new TextEncoder().encode(
       "a,b,c,d\n" + block + block + '1,"42",-3,4.25\n' + block + block
@@ -645,7 +652,7 @@ describe("supacsv/parallel/threads", () => {
       }));
       expect(actQuote.a).toBeInstanceOf(Float64Array);
       expect(actQuote.b).toBeInstanceOf(StringColumn);
-      expect((actQuote.b as StringColumn).get(90_000)).toBe("42");
+      expect((actQuote.b as StringColumn).get(120_000)).toBe("42");
       expect((actQuote.b as StringColumn).length).toBe((expQuote.b as Array<string>).length);
       expect(Array.from(actQuote.c as Float64Array)).toEqual(Array.from(expQuote.c as Float64Array));
     } finally {
@@ -662,7 +669,7 @@ describe("supacsv/parallel/threads", () => {
     }));
     expect(actRagged.a).toBeInstanceOf(Float64Array);
     expect(Array.isArray(actRagged.d)).toBe(true);
-    expect((actRagged.d as Array<unknown>)[90_000]).toBeUndefined();
+    expect((actRagged.d as Array<unknown>)[120_000]).toBeUndefined();
     expect((actRagged.d as Array<unknown>).length).toBe((expRagged.d as Array<unknown>).length);
   });
 

@@ -29,7 +29,7 @@ export interface BooleanColumnChunk {
 export interface ParallelParseOptions extends CSVOptions {
   /**
    * Number of worker threads to use.
-   * - `"auto"` (default): runs inline below 2 MB and scales across worker threads above 2 MB.
+   * - `"auto"` (default): runs inline below 3 MB and scales across worker threads above 3 MB.
    * - `false` or `1`: always runs inline on the main thread.
    * - `number > 1`: uses up to that many worker threads.
    */

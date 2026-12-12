@@ -141,7 +141,7 @@ import { parse, stringify, bytes } from "supacsv/stream";
 - **`layout`** (`"rows" | "columns"`, default `"rows"`): Return `{ [column]: Float64Array | string[] | unknown[] }` with unboxed `Float64Array` storage for numeric columns and zero per-row objects.
 - **`skip`** (`number`, default `0`): Skip the first `N` physical rows before parsing headers or data (quote-aware, useful for preamble or metadata rows).
 - **`limit`** (`number`): Stop parsing after emitting at most `N` data rows (cancels underlying streams early).
-- **`worker`** (`"auto" | boolean | number`, browser default `"auto"` / `3 MB`) / **`workers`** (`"auto" | boolean | number`, Node/Bun default `"auto"` / `2 MB`): Offload large payloads to a warm worker pool; pass `false` to force inline execution.
+- **`worker`** (browser) / **`workers`** (Node/Bun) (`"auto" | boolean | number`, default `"auto"` / `3 MB`): Offload large payloads to a warm worker pool; pass `false` to force inline execution.
 
 ## Development
 

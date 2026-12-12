@@ -33,7 +33,7 @@ Pick the entrypoint that matches the call site's sync/async contract and bundle 
 
 ### Runtime behavior of root `"supacsv"`
 
-- **Node / Bun (`import` / `require`)**: `parse` accepts `string | URL | Uint8Array | SharedArrayBuffer | ArrayBuffer` (including file paths and `file:` URLs). Runs inline below `2 MB` and auto-scales across `node:worker_threads` at `>= 2 MB` (`workers?: "auto" | boolean | number`, default `"auto"`, plus `signal?: AbortSignal`, `idleTimeoutMs?: number`).
+- **Node / Bun (`import` / `require`)**: `parse` accepts `string | URL | Uint8Array | SharedArrayBuffer | ArrayBuffer` (including file paths and `file:` URLs). Runs inline below `3 MB` and auto-scales across `node:worker_threads` at `>= 3 MB` (`workers?: "auto" | boolean | number`, default `"auto"`, plus `signal?: AbortSignal`, `idleTimeoutMs?: number`).
 - **Browser (`browser`)**: `parse` accepts `File | Blob | Uint8Array | string`. Runs inline below `3 MB` and offloads `>= 3 MB` to a warm Web Worker pool (`worker?: "auto" | boolean | number`, default `"auto"`, plus `signal`, `onProgress`, `workerUrl`, `idleTimeoutMs`).
 - **Cloudflare Workers (`workerd`)**: Resolves to an inline async wrapper using static `.wasm` imports with no worker threads (`terminatePool()` is a no-op).
 - **`terminatePool()`**: Worker pools auto-teardown after `idleTimeoutMs` (default `10_000` ms). Call `await terminatePool()` in short-lived CLIs or test teardown so worker threads do not keep the event loop alive.
@@ -314,5 +314,5 @@ Run through these checks before finishing a migration:
 - [ ] **Cast parity**: Verify `cast: false` is set on every call site migrated from a string-only parser. Test values that silently change under `cast: true`: leading-zero strings (`"00123"`), `"true"`/`"false"` strings, and >53-bit integer IDs.
 - [ ] **Row & header parity**: Compare row counts, column names, empty-cell values (`""`), and `header: false` vs `header: true` shapes against the previous library.
 - [ ] **Newline & quoting edge cases**: Check whether tests or downstream consumers expect `"\n"` instead of default RFC 4180 `"\r\n"` on `stringify`/`bytes`, and verify embedded commas, quotes (`""`), and multiline quoted fields round-trip identically.
-- [ ] **Worker cleanup**: In Node/Bun CLIs or test suites using root `"supacsv"` on `>= 2 MB` payloads, verify processes exit cleanly (call `await terminatePool()` in teardown, or pass `workers: false` / import `supacsv/sync`).
+- [ ] **Worker cleanup**: In Node/Bun CLIs or test suites using root `"supacsv"` on `>= 3 MB` payloads, verify processes exit cleanly (call `await terminatePool()` in teardown, or pass `workers: false` / import `supacsv/sync`).
 - [ ] **Remove old dependency**: Uninstall the replaced CSV package and its `@types/*` package once tests pass.

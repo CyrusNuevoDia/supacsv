@@ -657,7 +657,7 @@ describe("adversarial hard edge cases (TypeScript)", () => {
     }
     expect(streamedBig).toEqual(expectedBig);
 
-    // Parallel worker_threads (>= 2 MB) with the same >95 KB multiline quote spanning slice boundary
+    // Parallel worker_threads (>= 3 MB) with the same >95 KB multiline quote spanning slice boundary
     expect(await parallelParse(bigBytes, { header: true, cast: true })).toEqual(expectedBig);
     expect(
       unpackColumns(await parallelParse(bigBytes, { header: true, cast: true, layout: "columns" }))
