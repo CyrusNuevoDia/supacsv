@@ -88,34 +88,36 @@ body {
   letter-spacing: -0.02em;
 }
 
-.version-pill {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--accent);
-  background: var(--accent-soft);
-  padding: 2px 7px;
-  border-radius: 999px;
-}
-
 .top-links {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .top-links a {
-  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
   text-decoration: none;
-  font-size: 13px;
-  font-weight: 500;
-  transition-property: color;
+  border-radius: 4px;
+  transition-property: opacity, transform;
   transition-duration: 140ms;
+  transition-timing-function: var(--ease-out);
+}
+
+.top-links a:active {
+  transform: scale(0.96);
+}
+
+.top-links img {
+  display: block;
+  height: 20px;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .top-links a:hover {
-    color: var(--ink);
+    opacity: 0.85;
   }
 }
 
@@ -1453,11 +1455,13 @@ body {
   }
 
   .topbar {
+    flex-wrap: wrap;
+    gap: 10px 12px;
     margin-bottom: 14px;
   }
 
   .top-links {
-    gap: 12px;
+    gap: 6px;
   }
 
   .env-tabs {
