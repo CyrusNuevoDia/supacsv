@@ -16,7 +16,7 @@ const require = createRequire(import.meta.url);
 describe("dist bundle smoke tests", () => {
   test("package.json exposes unified async root, ./sync, and granular sync subpaths (no /client or /parallel)", () => {
     const keys = Object.keys(pkgJson.exports);
-    expect(keys).toEqual([".", "./sync", "./parse", "./stringify", "./bytes", "./stream"]);
+    expect(keys).toEqual([".", "./sync", "./parse", "./stringify", "./bytes", "./stream", "./webgpu"]);
     expect(pkgJson.exports["./client"]).toBeUndefined();
     expect(pkgJson.exports["./client/stream"]).toBeUndefined();
     expect(pkgJson.exports["./parallel"]).toBeUndefined();

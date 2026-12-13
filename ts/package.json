@@ -95,6 +95,20 @@
         "types": "./dist/stream.d.cts",
         "default": "./dist/stream.cjs"
       }
+    },
+    "./webgpu": {
+      "workerd": {
+        "types": "./dist/webgpu.d.mts",
+        "default": "./dist/workerd/webgpu.mjs"
+      },
+      "import": {
+        "types": "./dist/webgpu.d.mts",
+        "default": "./dist/webgpu.mjs"
+      },
+      "require": {
+        "types": "./dist/webgpu.d.cts",
+        "default": "./dist/webgpu.cjs"
+      }
     }
   },
   "files": [

@@ -9,6 +9,7 @@ const syncCore = {
   stringify: "src/stringify.ts",
   bytes: "src/bytes.ts",
   stream: "src/stream.ts",
+  webgpu: "src/webgpu/index.ts",
 };
 
 const common = {
