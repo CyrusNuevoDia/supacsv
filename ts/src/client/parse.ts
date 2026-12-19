@@ -18,6 +18,7 @@ import {
   mainThreadUtf8Encoder,
   yieldMacrotask,
   pendingRequests,
+  poolIsIdle,
   createAbortError,
   terminatePool,
   scheduleIdleTerminate,
@@ -69,8 +70,9 @@ function canSlice(size: number, options: CSVOptions): boolean {
 }
 
 function getPreloadPoolWorkerCount(input: ClientCSVInput, options: CSVOptions, workerURL: URL): number {
-  return isBlobInput(input) && canSlice(input.size, options) && workerURL.href === resolveWorkerUrl().href
+  const count = isBlobInput(input) && canSlice(input.size, options) && workerURL.href === resolveWorkerUrl().href
     ? sliceCount(input.size) : 0;
+  return count >= 2 ? count : 0;
 }
 
 function isBlobInput(input: ClientCSVStreamInput): input is Blob {
@@ -724,21 +726,35 @@ async function parseOnMainThread<T>(
   return coreParse<T>(bytes, coreOptions);
 }
 
+function checkDispatchSignal(signal?: AbortSignal): void {
+  // A worker constructor can abort synchronously after acquisition cleared the idle timer.
+  if (signal?.aborted) {
+    scheduleIdleTerminate();
+    throw createAbortError(signal);
+  }
+}
+
+function cancelRequest(worker: Worker, id: number): void {
+  try {worker.postMessage({ type: "cancel", id } satisfies ClientToWorkerMessage);}
+  catch { /* Worker may have been terminated. */ }
+}
+
 function requestWorkerParse<T>(
   worker: Worker, message: Extract<ClientToWorkerMessage, { type: "parse" }>, transfer: Array<Transferable>, signal?: AbortSignal
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    throwIfAborted(signal);
+    checkDispatchSignal(signal);
     const { id } = message;
     const release = () => {
       pendingRequests.delete(id);
-      signal?.removeEventListener("abort", terminatePool);
+      signal?.removeEventListener("abort", abort);
       scheduleIdleTerminate();
     };
     const fail = (error: unknown) => { release(); reject(error); };
     const abort = () => {
+      cancelRequest(worker, id);
       fail(createAbortError(signal));
-      terminatePool();
+      if (poolIsIdle()) {terminatePool();}
     };
     pendingRequests.set(id, {
       receive(reply) {
@@ -764,7 +780,6 @@ function getParseWorkers(url: URL, timeout: number, count: number): Array<Worker
   try {
     return getOrCreateWorkerPool(url, timeout, count);
   } catch (error) {
-    scheduleIdleTerminate(timeout);
     throw new WorkerStartupError(error instanceof Error ? error.message : String(error), { cause: error });
   }
 }
@@ -777,12 +792,22 @@ async function parseColumnsInWorkerPool(
   plan: ParallelSlicePlan,
   signal?: AbortSignal
 ): Promise<ClientColumns | typeof SLICE_UNSAFE_SENTINEL> {
-  throwIfAborted(signal);
+  checkDispatchSignal(signal);
   const { slices, workerOptions, delimCode } = plan;
   const ids: Array<number> = [];
-  // The original abort reason must reach the caller before termination rejects sibling requests.
-  let aborted = false;
-  const abort = () => { aborted = true; terminatePool(); };
+  const cancelPending = (error: Error) => {
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      const request = pendingRequests.get(id);
+      if (!request) {continue;}
+      cancelRequest(workers[i]!, id);
+      request.reject(error);
+    }
+  };
+  const abort = () => {
+    cancelPending(createAbortError(signal));
+    if (poolIsIdle()) {terminatePool();}
+  };
   signal?.addEventListener("abort", abort, { once: true });
   try {
     const parts = await Promise.all(slices.map(([start, end], i) => {
@@ -796,18 +821,12 @@ async function parseColumnsInWorkerPool(
     }));
     return await mergeColumnarResults(parts, signal);
   } catch (error) {
-    for (let i = 0; i < ids.length; i++) {
-      const id = ids[i]!;
-      if (pendingRequests.delete(id)) {
-        try { workers[i]!.postMessage({ type: "cancel", id } satisfies ClientToWorkerMessage); }
-        catch { /* Worker may have been terminated. */ }
-      }
-    }
-    if (aborted) {throw createAbortError(signal);}
+    cancelPending(error instanceof Error ? error : createAbortError());
+    throwIfAborted(signal);
     if (error === SLICE_UNSAFE_SENTINEL) {return error;}
     throw error;
   } finally {
-    signal?.removeEventListener("abort", terminatePool);
+    signal?.removeEventListener("abort", abort);
     scheduleIdleTerminate();
   }
 }
@@ -863,6 +882,7 @@ export async function parse<T = unknown>(
     }
 
     const plan = await planParallelSlices(input, coreOptions, signal);
+    throwIfAborted(signal);
     if (plan && (isBlobInput(input) || input instanceof Uint8Array)) {
       const columnar = coreOptions.layout === "columns";
       const workers = getParseWorkers(workerUrl, idleTimeoutMs, plan.slices.length);
@@ -877,8 +897,8 @@ export async function parse<T = unknown>(
         return rows;
       }
     }
-    const worker = getParseWorkers(workerUrl, idleTimeoutMs, 1)[0]!;
     const { payload, transfer } = prepareWorkerPayload(input, signal);
+    const worker = getParseWorkers(workerUrl, idleTimeoutMs, 1)[0]!;
     if (coreOptions.layout === "columns") {
       const part = await requestWorkerParse<ColumnarPart>(
         worker,
@@ -956,6 +976,7 @@ function registerStreamSlot<T>(
       switch (reply.type) {
         case "stream-meta":
           onMeta?.(reply);
+          if (!reply.canSplit) {finish();}
           break;
         case "stream-batch":
           if (reply.headOffset !== undefined) {slot.headOffset = reply.headOffset;}
@@ -987,11 +1008,7 @@ function cancelSlots<T>(slots: Array<SliceStreamSlot<T>>, from: number): void {
     if (!slot || slot.done) {continue;}
     slot.done = true;
     pendingRequests.delete(slot.id);
-    try {
-      slot.worker.postMessage({ type: "cancel", id: slot.id } satisfies ClientToWorkerMessage);
-    } catch {
-      // The worker may already be terminated.
-    }
+    cancelRequest(slot.worker, slot.id);
   }
 }
 
@@ -1098,7 +1115,7 @@ function launchPreloadedSlices<T>(
 
   // Dispatch Slice 0 (head + parse) and preloads/early streams 1..count-1 simultaneously at t=0.
   const id0 = allocateRequestId();
-  const slot0 = register(0, id0,
+  register(0, id0,
     (meta) => {
       state.canSplit = meta.canSplit;
       if (state.canSplit) {
@@ -1111,7 +1128,6 @@ function launchPreloadedSlices<T>(
         dispatchRemaining();
       } else {
         cancelRange(1);
-        slot0.done = true;
       }
       wake(0);
     }
@@ -1163,7 +1179,7 @@ async function* readWorkerSlices<T>(
   idleTimeoutMs: number, signal: AbortSignal | undefined, source: SliceSource,
   target?: Array<T>, consume?: ConsumeBatch<T>
 ): AsyncIterableIterator<Array<T>> {
-  throwIfAborted(signal);
+  checkDispatchSignal(signal);
   const preload = source === "preload";
   const count = workers.length;
   const slots = new Array<SliceStreamSlot<T>>(count);
@@ -1199,11 +1215,22 @@ async function* readWorkerSlices<T>(
     slots[i] = registerStreamSlot<T>(id, workers[i]!, () => wake(i), onMeta);
 
   const fail = (error: Error) => {
-    failure = signal?.aborted ? createAbortError(signal) : error;
+    failure = error;
+    release();
     wake(-1);
   };
+  const release = () => {
+    if (!activeStreams.delete(fail)) {return;}
+    cancelRange(0);
+    signal?.removeEventListener("abort", abort);
+    scheduleIdleTerminate();
+  };
+  const abort = () => {
+    fail(createAbortError(signal));
+    if (poolIsIdle()) {terminatePool();}
+  };
   activeStreams.add(fail);
-  signal?.addEventListener("abort", terminatePool, { once: true });
+  signal?.addEventListener("abort", abort, { once: true });
 
   let retry = -1;
   try {
@@ -1298,10 +1325,7 @@ async function* readWorkerSlices<T>(
       }
     }
   } finally {
-    activeStreams.delete(fail);
-    cancelRange(0);
-    signal?.removeEventListener("abort", terminatePool);
-    scheduleIdleTerminate();
+    release();
   }
   if (retry >= 0) {
     throwIfAborted(signal);
@@ -1341,6 +1365,7 @@ async function* streamBatches<T>(
       }
 
       const plan = await planParallelSlices(input, core, signal);
+      throwIfAborted(signal);
       let batches: AsyncIterableIterator<Array<T>>;
       if (plan && (isBlobInput(input) || input instanceof Uint8Array)) {
         batches = readWorkerSlices<T>(getParseWorkers(url, timeout, plan.slices.length), input, core, url, timeout, signal, plan);
@@ -1462,6 +1487,7 @@ function iterateRows<T>(
   let finished = false;
   const doneResult: IteratorResult<T> = { value: undefined, done: true };
 
+  let pending: Promise<IteratorResult<T>> | undefined;
   const drainNext = async (): Promise<IteratorResult<T>> => {
     for (;;) {
       const res = await batches.next();
@@ -1478,11 +1504,27 @@ function iterateRows<T>(
           void batches.return?.();
           throw createAbortError(signal);
         }
-        current = batch;
+        current = batch.length > 1 ? batch : null;
         index = 1;
         return { value: batch[0]!, done: false };
       }
     }
+  };
+
+  const pull = (): Promise<IteratorResult<T>> => {
+    if (finished) {return Promise.resolve(doneResult);}
+    if (current !== null) {
+      if (signal?.aborted) {
+        finished = true;
+        current = null;
+        void batches.return?.();
+        return Promise.reject(createAbortError(signal));
+      }
+      const value = current[index++]!;
+      if (index >= current.length) {current = null;}
+      return Promise.resolve({ value, done: false });
+    }
+    return drainNext();
   };
 
   const iterator: AsyncIterableIterator<T> = {
@@ -1490,20 +1532,13 @@ function iterateRows<T>(
       return iterator;
     },
     next(): Promise<IteratorResult<T>> {
-      if (finished) {return Promise.resolve(doneResult);}
-      if (current !== null && index < current.length) {
-        if (signal?.aborted) {
-          finished = true;
-          current = null;
-          void batches.return?.();
-          return Promise.reject(createAbortError(signal));
-        }
-        const value = current[index++]!;
-        if (index >= current.length) {current = null;}
-        return Promise.resolve({ value, done: false });
-      }
-      current = null;
-      return drainNext();
+      // Only batch reads and overlapping pulls need a promise chain.
+      if (!pending && (current || finished)) {return pull();}
+      const result = pending ? pending.then(pull, pull) : pull();
+      pending = result;
+      const clear = () => {if (pending === result) {pending = undefined;}};
+      void result.then(clear, clear);
+      return result;
     },
     async return(): Promise<IteratorResult<T>> {
       finished = true;

@@ -215,6 +215,7 @@ interface WorkerScopeLike {
 
 // oxlint-disable-next-line quality/no-chained-type-assertions -- DedicatedWorkerGlobalScope is not in DOM lib
 const workerScope = self as unknown as WorkerScopeLike;
+const activeParseIds = new Set<number>();
 const cancelledIds = new Set<number>();
 
 interface StreamCreditState {
@@ -1168,6 +1169,7 @@ async function handleParse(
   delimCode?: number,
   packColumns?: boolean
 ): Promise<void> {
+  activeParseIds.add(id);
   try {
     const data = await resolvePayload(payload);
     if (cancelledIds.has(id)) {
@@ -1223,6 +1225,8 @@ async function handleParse(
   } catch (error) {
     cancelledIds.delete(id);
     postError(id, error);
+  } finally {
+    activeParseIds.delete(id);
   }
 }
 
@@ -2028,6 +2032,7 @@ async function handleStreamHead(
 ): Promise<void> {
   const { id, payload, nominalEnd, totalSize, options, batchSize, initialCredits, compactRows, checkBoundary } = msg;
   initStreamCredits(id, initialCredits);
+  activeParseIds.add(id);
   try {
     const bytes = new Uint8Array(await payload.arrayBuffer());
     if (cancelledIds.has(id)) {
@@ -2087,6 +2092,7 @@ async function handleStreamHead(
     cancelledIds.delete(id);
     postError(id, error);
   } finally {
+    activeParseIds.delete(id);
     streamCredits.delete(id);
   }
 }
@@ -2106,6 +2112,7 @@ async function handleStream(
   compactRows?: boolean
 ): Promise<void> {
   initStreamCredits(id, initialCredits);
+  activeParseIds.add(id);
   try {
     let data: string | Uint8Array;
     if (preloadId !== undefined) {
@@ -2162,6 +2169,7 @@ async function handleStream(
     cancelledIds.delete(id);
     postError(id, error);
   } finally {
+    activeParseIds.delete(id);
     streamCredits.delete(id);
   }
 }
@@ -2831,6 +2839,8 @@ workerScope.onmessage = (event: MessageEvent<ClientToWorkerMessage>) => {
   if (!msg) {return;}
 
   if (msg.type === "cancel") {
+    // A reply may already be in transit when the client cancels.
+    if (!activeParseIds.has(msg.id)) {return;}
     cancelledIds.add(msg.id);
     const credits = streamCredits.get(msg.id);
     if (credits) {

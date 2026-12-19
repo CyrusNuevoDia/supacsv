@@ -452,6 +452,14 @@ function createEncodeRowBatch(
   };
 }
 
+function projectedFieldRead(key: string | number, c: number): string {
+  const literal = JSON.stringify(key);
+  const value = typeof key === "string" && key in Object.prototype
+    ? `Object.hasOwn(row, ${literal}) ? row[${literal}] : undefined`
+    : `row[${literal}]`;
+  return `const v${c} = ${value};`;
+}
+
 function createProjectedEncodeBatch(
   sample: ClientCSVEncodeRow,
   fields: ReadonlyArray<string | number>,
@@ -463,11 +471,15 @@ function createProjectedEncodeBatch(
   const width = fields.length;
   const names = keys ?? [];
   const genericSchema = { keys: names, tags: tags || undefined };
+  let readers: Array<(row: Record<string, unknown>) => unknown> | undefined;
   const generic: EncodeRowBatch = (rows, start, end) => {
+    readers ??= fields.map(key => typeof key === "string" && key in Object.prototype
+      ? (row: Record<string, unknown>) => Object.hasOwn(row, key) ? row[key] : undefined
+      : (row: Record<string, unknown>) => row[key]);
     const columns = fields.map(() => [] as Array<unknown>);
     for (let r = start; r < end; r++) {
       const row = rows[r] as Record<string, unknown>;
-      for (let c = 0; c < width; c++) {columns[c]!.push(encodeCellPrimitive(row[fields[c]!]));}
+      for (let c = 0; c < width; c++) {columns[c]!.push(encodeCellPrimitive(readers[c]!(row)));}
     }
     return { schema: genericSchema, payload: { type: "encode-columnar", columns, rowCount: end - start } };
   };
@@ -495,7 +507,7 @@ function createProjectedEncodeBatch(
   let write: (rows: ReadonlyArray<ClientCSVEncodeRow>, start: number, end: number) => void;
   try {
     if (width <= ENCODE_JIT_TILE_COLS) {
-      const reads = fields.map((key, c) => `const v${c} = row[${JSON.stringify(key)}];`).join("\n");
+      const reads = fields.map(projectedFieldRead).join("\n");
       const load = columns.map((_, i) => `let c${i} = columns[${i}];`).join("\n");
       const writes = colMap.map((index, c) => {
         const value = `v${c}`;
@@ -532,7 +544,7 @@ function createProjectedEncodeBatch(
         const writes: Array<string> = [];
         for (let c = segStart; c < segEnd; c++) {
           const index = colMap[c]!;
-          reads.push(`const v${c} = row[${JSON.stringify(fields[c]!)}];`);
+          reads.push(projectedFieldRead(fields[c]!, c));
           if (numeric[c]) {
             usedCols.push(index);
             writes.push(`if (typeof v${c} === "number") c${index}[i] = v${c}; else c${index} = columns[${index}] = promote(c${index}, i, v${c});`);

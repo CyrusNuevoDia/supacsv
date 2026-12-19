@@ -11,9 +11,8 @@ interface PendingRequest {
   reject(error: Error): void;
 }
 
-const workerPool: Array<Worker> = [];
+const workerPools = new Map<string, Array<Worker>>();
 const bundledWorkers = new WeakSet<Worker>();
-let workerPoolUrl: string | undefined;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let lastIdleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
 let nextRequestId = 1;
@@ -76,7 +75,7 @@ export function poolIsIdle(): boolean {
 
 export function scheduleIdleTerminate(timeoutMs = lastIdleTimeoutMs): void {
   clearIdleTimer();
-  if (!poolIsIdle() || workerPool.length === 0) {return;}
+  if (!poolIsIdle() || workerPools.size === 0) {return;}
   if (timeoutMs <= 0) {
     terminatePool();
     return;
@@ -93,7 +92,10 @@ export function scheduleIdleTerminate(timeoutMs = lastIdleTimeoutMs): void {
 
 function closePool(error: Error): void {
   clearIdleTimer();
-  for (const worker of workerPool.splice(0)) {worker.terminate();}
+  for (const workers of workerPools.values()) {
+    for (const worker of workers) {worker.terminate();}
+  }
+  workerPools.clear();
 
   for (const fail of activeStreams) {fail(error);}
   activeStreams.clear();
@@ -116,6 +118,7 @@ function handleWorkerMessage({ data }: MessageEvent<WorkerToClientMessage>): voi
 }
 
 function spawnWorker(workerUrl: URL): Worker {
+  const key = workerUrl.href;
   const worker = new Worker(workerUrl, { type: "module" });
   if (workerUrl.href === resolveWorkerUrl().href) {bundledWorkers.add(worker);}
   let started = false;
@@ -125,7 +128,7 @@ function spawnWorker(workerUrl: URL): Worker {
   };
   const failPool = (error: Error) => {
     // Several blocked workers can report errors after a replacement pool starts.
-    if (!workerPool.includes(worker)) {return;}
+    if (!workerPools.get(key)?.includes(worker)) {return;}
     closePool(error);
   };
   worker.onerror = (event: ErrorEvent) => {
@@ -141,17 +144,21 @@ export function getOrCreateWorkerPool(
   idleTimeoutMs: number,
   targetSize: number
 ): Array<Worker> {
-  const urlStr = workerUrl.href;
+  const key = workerUrl.href;
+  const workers = workerPools.get(key) ?? [];
+  const originalSize = workers.length;
+  try {
+    while (workers.length < targetSize) {
+      workers.push(spawnWorker(workerUrl));
+    }
+  } catch (error) {
+    for (const worker of workers.splice(originalSize)) {worker.terminate();}
+    throw error;
+  }
+  if (!originalSize) {workerPools.set(key, workers);}
   lastIdleTimeoutMs = idleTimeoutMs;
   clearIdleTimer();
-
-  if (workerPool.length && workerPoolUrl !== urlStr && poolIsIdle()) {terminatePool();}
-
-  while (workerPool.length < targetSize) {
-    workerPool.push(spawnWorker(workerUrl));
-  }
-  workerPoolUrl = urlStr;
-  return workerPool.slice(0, targetSize);
+  return workers.slice(0, targetSize);
 }
 
 export function terminatePool(): void {
