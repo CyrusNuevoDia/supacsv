@@ -5,6 +5,7 @@ export interface DatasetPreviewMeta {
   githubUrl: string;
   githubLabel: string;
   downloadUrl?: string;
+  downloadLabel?: string;
   presetId?: PresetId;
 }
 
@@ -12,10 +13,10 @@ export const DATASET_PREVIEWS: Record<string, DatasetPreviewMeta> = {
   "iot-numeric-dense.csv": {
     "lines": [
       "sequence,sensor,axis_x,axis_y,axis_z,temperature,humidity,pressure,voltage,current,counter,gain,residual,channel,flags,samples",
-      "0,233,0.91780086,0.83908455,-0.79803491,102.07,86.7,966.1,3.07,4.79,23307,8,2.7e-7,8,8,201",
-      "1,688,0.20234674,0.16286918,0.03411468,87.36,97.7,914.7,1.07,0.65,89831,1,-6.6e-7,16,11,215",
-      "2,189,0.64720522,-0.99661609,-0.30899021,-8.09,86.5,1005.9,4.79,3.79,27511,7,8e-7,8,7,26",
-      "3,616,0.34132550,0.96403263,0.17060401,43.30,69.4,900.9,2.63,-3.54,39442,3,-6.3e-7,4,3,231"
+      "0,233,0.91780086,0.83908455,-0.79803491,102.07,86.7,966.1,3.07,4.79,2330,8,2.7e-7,8,8,201",
+      "1,688,0.20234674,0.16286918,0.03411468,87.36,97.7,914.7,1.07,0.65,8983,1,-6.6e-7,16,11,215",
+      "2,189,0.64720522,-0.99661609,-0.30899021,-8.09,86.5,1005.9,4.79,3.79,2751,7,8e-7,8,7,26",
+      "3,616,0.34132550,0.96403263,0.17060401,43.30,69.4,900.9,2.63,-3.54,3944,3,-6.3e-7,4,3,231"
     ],
     "githubUrl": "https://github.com/CyrusNuevoDia/supacsv/blob/master/datasets/prepare.ts#L313",
     "githubLabel": "View generator on GitHub",
@@ -24,7 +25,7 @@ export const DATASET_PREVIEWS: Record<string, DatasetPreviewMeta> = {
   "crm-multiline-crlf.csv": {
     "lines": [
       "contact_id,company,contact,email,owner,stage,updated_at,address,notes,activity_json,follow_up,segment,licensed_seats,contract_reference",
-      "C-0,\"Foundry Supply\",\"Evan Ortiz\",purchasing0@customer.example,Ruben Costa,active,2025-01-01T00:00:00.000Z,\"3572 Harbor Ave, Suite 299",
+      "C-0,\"Foundry Supply\",\"Evan Ortiz\",purchasing0@example.com,Ruben Costa,active,2025-01-01T00:00:00.000Z,\"3572 Harbor Ave, Suite 299",
       "Receiving Desk",
       "Boston, US\",\"Spoke with Evan Ortiz about the renewal terms.",
       "Customer said, \"\"Please confirm the revised paperwork before the next delivery.\"\""
@@ -101,6 +102,7 @@ export const DATASET_PREVIEWS: Record<string, DatasetPreviewMeta> = {
     ],
     "githubUrl": "https://github.com/gakudo-ai/open-datasets/blob/main/customers-100000.csv",
     "githubLabel": "View source file on GitHub",
+    "downloadLabel": "Download 100,000-row source CSV",
     "downloadUrl": "https://raw.githubusercontent.com/gakudo-ai/open-datasets/refs/heads/main/customers-100000.csv"
   },
   "customers-10000000.csv": {
@@ -113,6 +115,7 @@ export const DATASET_PREVIEWS: Record<string, DatasetPreviewMeta> = {
     ],
     "githubUrl": "https://github.com/gakudo-ai/open-datasets/blob/main/customers-100000.csv",
     "githubLabel": "View source file on GitHub",
+    "downloadLabel": "Download 100,000-row source CSV",
     "downloadUrl": "https://raw.githubusercontent.com/gakudo-ai/open-datasets/refs/heads/main/customers-100000.csv"
   }
 };

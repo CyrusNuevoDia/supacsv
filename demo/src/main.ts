@@ -104,7 +104,7 @@ interface AppState {
   sequenceRunning: boolean;
   runningParserId: ParserId | null;
   runningIteration: { current: number; total: number } | null;
-  abortSequence: boolean;
+  loadError: string | null;
   results: Partial<Record<ParserId, ParseRunMetrics>>;
   errors: Partial<Record<ParserId, string>>;
   chromeRawExpanded: boolean;
@@ -123,7 +123,7 @@ const state: AppState = {
   sequenceRunning: false,
   runningParserId: null,
   runningIteration: null,
-  abortSequence: false,
+  loadError: null,
   results: {},
   errors: {},
   chromeRawExpanded: false,
@@ -134,6 +134,9 @@ const state: AppState = {
 
 let stage: BouncingStage | null = null;
 let datasetLoadToken = 0;
+let activeRun: AbortController | null = null;
+let dragDepth = 0;
+let installCopyToken = 0;
 let installCopyTimer: ReturnType<typeof setTimeout> | undefined;
 let snippetCopyTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -219,8 +222,16 @@ function syncTabSelection(instant: boolean): void {
 
 function setActiveTab(tab: TabId, options: { updateHash?: boolean; instant?: boolean } = {}): void {
   const { updateHash = true, instant = false } = options;
-  if (tab !== "chrome" && state.sequenceRunning) {
-    state.abortSequence = true;
+  el<HTMLDialogElement>("how-modal").close();
+  if (tab !== state.activeTab) {
+    installCopyToken++;
+    clearTimeout(installCopyTimer);
+    el("btn-install-copy").classList.remove("is-copied");
+  }
+  if (tab !== "chrome") {
+    activeRun?.abort();
+    dragDepth = 0;
+    el("drop-overlay").hidden = true;
   }
   state.activeTab = tab;
   if (updateHash && window.location.hash !== `#${tab}`) {
@@ -323,13 +334,14 @@ function renderChromeControls(): void {
 
   const metaLine = el<HTMLElement>("dataset-meta");
   const actionsEl = el<HTMLElement>("dataset-actions");
-  if (state.generating) {
-    metaLine.textContent = "Generating dataset";
+  if (state.generating || state.loadError) {
+    metaLine.textContent = state.loadError ?? "Generating dataset";
     actionsEl.innerHTML = "";
   } else if (state.dataset) {
     metaLine.textContent = `${state.dataset.tagline}. Size: ${formatBytes(state.dataset.sizeBytes)}.`;
 
-    const previewMeta = DATASET_PREVIEWS[state.dataset.name];
+    const { name, isCustom } = state.dataset;
+    const previewMeta = !isCustom && Object.hasOwn(DATASET_PREVIEWS, name) ? DATASET_PREVIEWS[name] : undefined;
     const githubLink = previewMeta
       ? `<a class="meta-link" href="${previewMeta.githubUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(previewMeta.githubLabel)}<svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5h6v6"/><path d="M12.5 3.5 5 11"/></svg></a>`
       : "";
@@ -367,10 +379,12 @@ function renderRunSummary(): void {
       ? "with 0 dropped frames"
       : `with a peak frame time of ${Math.round(supa.maxFrameDeltaMs)}\u00A0ms`;
 
-  const speedText =
-    minR >= 1.05
-      ? `—${minR.toFixed(1)}× to ${maxR.toFixed(1)}× faster than the other parsers.`
-      : `—up to ${maxR.toFixed(1)}× faster than the other parsers.`;
+  let speedText = ".";
+  if (minR > 1.05) {
+    speedText = `—${minR.toFixed(1)}× to ${maxR.toFixed(1)}× faster than the other parsers.`;
+  } else if (maxR > 1.05) {
+    speedText = `—${maxR.toFixed(1)}× faster than the slowest parser.`;
+  }
 
   const runsCount = supa.samples.length;
   const avgNote = runsCount > 1 ? ` (avg of ${runsCount} runs)` : "";
@@ -403,7 +417,7 @@ function renderChromeLanes(): void {
     }
   }
 
-  const anyRunning = state.sequenceRunning || state.runningParserId !== null || state.generating;
+  const anyRunning = !state.dataset || state.sequenceRunning || state.runningParserId !== null || state.generating;
 
   container.innerHTML = parsers
     .map((spec) => {
@@ -484,117 +498,119 @@ function renderChromeLanes(): void {
   renderRunSummary();
 }
 
-async function selectPreset(presetId: PresetId, sizeMB: SizeMB): Promise<void> {
-  const token = ++datasetLoadToken;
+function selectPreset(presetId: PresetId, sizeMB: SizeMB): Promise<void> {
   state.presetId = presetId;
   state.sizeMB = sizeMB;
-  state.generating = true;
-  state.results = {};
-  state.errors = {};
-  stage?.clearTimeline();
-  renderChromeControls();
-  renderChromeLanes();
-
-  const dataset = await generatePresetDataset(presetId, sizeMB);
-  if (token !== datasetLoadToken) {
-    return;
-  }
-  const headText = await dataset.file.slice(0, 16384).text();
-  state.chromeRawLines = headText.replace(/^\uFEFF/, "").split(/\r?\n/).slice(0, 5);
-  state.dataset = dataset;
-  state.generating = false;
-  renderChromeControls();
-  renderChromeLanes();
+  return selectDataset(() => generatePresetDataset(presetId, sizeMB));
 }
 
 async function selectCustomFile(file: File): Promise<void> {
-  if (state.sequenceRunning || state.runningParserId !== null) {
-    return;
+  if (!activeRun) {
+    await selectDataset(() => loadCustomDataset(file));
   }
+}
+
+async function selectDataset(load: () => Promise<LoadedDataset>): Promise<void> {
   const token = ++datasetLoadToken;
+  activeRun?.abort();
   state.generating = true;
+  state.loadError = null;
+  state.dataset = null;
+  state.chromeRawLines = [];
   state.results = {};
   state.errors = {};
   stage?.clearTimeline();
-  renderChromeControls();
-  renderChromeLanes();
-
-  const dataset = await loadCustomDataset(file);
-  if (token !== datasetLoadToken) {
-    return;
-  }
-  const headText = await dataset.file.slice(0, 16384).text();
-  state.chromeRawLines = headText.replace(/^\uFEFF/, "").split(/\r?\n/).slice(0, 5);
-  state.dataset = dataset;
-  state.generating = false;
-  renderChromeControls();
-  renderChromeLanes();
-}
-
-async function runSingleParser(spec: ParserSpec, allowAbort = false): Promise<void> {
-  if (!state.dataset || !stage) {
-    return;
-  }
-  state.runningParserId = spec.id;
-  state.runningIteration = { current: 1, total: BENCHMARK_RUNS };
-  delete state.errors[spec.id];
   renderChromeControls();
   renderChromeLanes();
 
   try {
-    const metrics = await runParserBenchmark(spec, state.dataset, state.cast, stage, {
-      runs: BENCHMARK_RUNS,
-      onProgress: (current, total) => {
-        state.runningIteration = { current, total };
-        renderChromeLanes();
-      },
-      shouldAbort: allowAbort ? () => state.abortSequence : undefined,
-    });
-    if (metrics) {
-      state.results[spec.id] = metrics;
+    const dataset = await load();
+    if (token !== datasetLoadToken) {
+      return;
     }
-  } catch (err) {
-    state.errors[spec.id] = err instanceof Error ? err.message : String(err);
+    const headText = await dataset.file.slice(0, 16384).text();
+    if (token !== datasetLoadToken) {
+      return;
+    }
+    state.chromeRawLines = headText.replace(/^\uFEFF/, "").split(/\r?\n/).slice(0, 5);
+    state.dataset = dataset;
+  } catch {
+    if (token === datasetLoadToken) {
+      state.loadError = "Couldn’t load the dataset. Try again or choose another file.";
+    }
   } finally {
+    if (token === datasetLoadToken) {
+      state.generating = false;
+      renderChromeControls();
+      renderChromeLanes();
+    }
+  }
+}
+
+async function runSequence(single?: ParserSpec): Promise<void> {
+  const { dataset, cast } = state;
+  if (activeRun || state.activeTab !== "chrome" || state.generating || !dataset || !stage) {
+    return;
+  }
+
+  const token = datasetLoadToken;
+  const controller = new AbortController();
+  const shouldAbort = () =>
+    controller.signal.aborted || token !== datasetLoadToken || dataset !== state.dataset || cast !== state.cast;
+  const parsers = single ? [single] : getActiveParsers(cast);
+  activeRun = controller;
+  state.sequenceRunning = !single;
+  try {
+    if (!single) {
+      state.results = {};
+      state.errors = {};
+      stage.clearTimeline();
+    }
+    for (const spec of parsers) {
+      if (shouldAbort()) {
+        break;
+      }
+      state.runningParserId = spec.id;
+      state.runningIteration = { current: 1, total: BENCHMARK_RUNS };
+      delete state.errors[spec.id];
+      delete state.results[spec.id];
+      renderChromeControls();
+      renderChromeLanes();
+
+      try {
+        const metrics = await runParserBenchmark(spec, dataset, cast, stage, {
+          signal: controller.signal,
+          shouldAbort,
+          onProgress: (current, total) => {
+            state.runningIteration = { current, total };
+            renderChromeLanes();
+          },
+        });
+        if (metrics && !shouldAbort()) {
+          state.results[spec.id] = metrics;
+        }
+      } catch (err) {
+        if (!shouldAbort()) {
+          state.errors[spec.id] = err instanceof Error ? err.message : String(err);
+        }
+      }
+
+      if (shouldAbort() || spec === parsers.at(-1)) {
+        break;
+      }
+      state.runningParserId = null;
+      state.runningIteration = null;
+      renderChromeLanes();
+      await sleep(SEQUENCE_GAP_MS);
+    }
+  } finally {
+    activeRun = null;
+    state.sequenceRunning = false;
     state.runningParserId = null;
     state.runningIteration = null;
     renderChromeControls();
     renderChromeLanes();
   }
-}
-
-async function runAllSequentially(): Promise<void> {
-  if (!state.dataset || !stage) {
-    return;
-  }
-  if (state.sequenceRunning) {
-    state.abortSequence = true;
-    return;
-  }
-
-  state.sequenceRunning = true;
-  state.abortSequence = false;
-  state.results = {};
-  state.errors = {};
-  stage.clearTimeline();
-  renderChromeControls();
-  renderChromeLanes();
-
-  const parsers = getActiveParsers(state.cast);
-  for (let i = 0; i < parsers.length; i++) {
-    if (state.abortSequence) {
-      break;
-    }
-    await runSingleParser(parsers[i]!, true);
-    if (i < parsers.length - 1 && !state.abortSequence) {
-      await sleep(SEQUENCE_GAP_MS);
-    }
-  }
-
-  state.sequenceRunning = false;
-  state.abortSequence = false;
-  renderChromeControls();
-  renderChromeLanes();
 }
 
 // ── Published benchmark tabs (Node, Bun, Workerd, Python, Pyodide) ───────────
@@ -681,7 +697,7 @@ function renderStaticTab(tabId: StaticTargetId): void {
   let datasetPreviewHtml = "";
   if (previewMeta) {
     const downloadAction = previewMeta.downloadUrl
-      ? `<a class="snippet-action-link" href="${previewMeta.downloadUrl}" target="_blank" rel="noopener noreferrer" download>Download CSV</a>`
+      ? `<a class="snippet-action-link" href="${previewMeta.downloadUrl}" target="_blank" rel="noopener noreferrer" download>${previewMeta.downloadLabel ?? "Download CSV"}</a>`
       : previewMeta.presetId
         ? `<button type="button" class="snippet-copy-btn" data-download-preset="${previewMeta.presetId}">Download 1&nbsp;MB CSV</button>`
         : `<button type="button" class="snippet-copy-btn" data-download-sample="${escapeHtml(selectedDataset)}">Download 5-line sample</button>`;
@@ -804,7 +820,8 @@ function wireEvents(): void {
   el<HTMLButtonElement>("btn-install-copy").addEventListener("click", async () => {
     const btn = el<HTMLButtonElement>("btn-install-copy");
     const cmd = el<HTMLElement>("install-cmd").textContent ?? "npm install supacsv";
-    if (await copyText(cmd)) {
+    const token = ++installCopyToken;
+    if ((await copyText(cmd)) && token === installCopyToken) {
       btn.classList.add("is-copied");
       clearTimeout(installCopyTimer);
       installCopyTimer = setTimeout(() => btn.classList.remove("is-copied"), 1800);
@@ -812,7 +829,11 @@ function wireEvents(): void {
   });
 
   el<HTMLButtonElement>("btn-go").addEventListener("click", () => {
-    void runAllSequentially();
+    if (state.sequenceRunning) {
+      activeRun?.abort();
+    } else {
+      void runSequence();
+    }
   });
 
   const howModal = el<HTMLDialogElement>("how-modal");
@@ -825,8 +846,8 @@ function wireEvents(): void {
   el<HTMLButtonElement>("btn-how-dismiss").addEventListener("click", () => howModal.close());
   el<HTMLButtonElement>("btn-how-run").addEventListener("click", () => {
     howModal.close();
-    if (!state.sequenceRunning && state.runningParserId === null && state.dataset && !state.generating) {
-      void runAllSequentially();
+    if (state.activeTab === "chrome") {
+      void runSequence();
     }
   });
   howModal.addEventListener("click", (e) => {
@@ -883,7 +904,7 @@ function wireEvents(): void {
     }
     const spec = getActiveParsers(state.cast).find((p) => p.id === btn.dataset.runParser);
     if (spec) {
-      void runSingleParser(spec);
+      void runSequence(spec);
     }
   });
 
@@ -954,7 +975,6 @@ function wireEvents(): void {
   });
 
   const dropOverlay = el<HTMLElement>("drop-overlay");
-  let dragDepth = 0;
 
   window.addEventListener("dragenter", (e) => {
     if (state.activeTab !== "chrome") {
@@ -973,9 +993,6 @@ function wireEvents(): void {
   });
 
   window.addEventListener("dragleave", () => {
-    if (state.activeTab !== "chrome") {
-      return;
-    }
     dragDepth = Math.max(0, dragDepth - 1);
     if (dragDepth === 0) {
       dropOverlay.hidden = true;

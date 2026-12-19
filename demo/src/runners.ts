@@ -5,18 +5,25 @@ import { parse as supacsvParse } from "../../ts/dist/browser.mjs";
 import type { LoadedDataset } from "./datasets";
 import type { BouncingStage } from "./stage";
 
+interface PapaConfig {
+  header: boolean;
+  delimiter: string;
+  dynamicTyping: boolean;
+  skipEmptyLines: boolean;
+}
+
+interface PapaResult {
+  data: Array<Record<string, unknown>>;
+  errors: Array<{ code: string; message: string }>;
+}
+
 declare global {
   interface Window {
     Papa?: {
       parse: (
         input: File | string,
-        config: {
-          header?: boolean;
-          delimiter?: string;
-          dynamicTyping?: boolean;
-          skipEmptyLines?: boolean;
-          worker?: boolean;
-          complete: (results: { data: Array<Record<string, unknown>> }) => void;
+        config: PapaConfig & {
+          complete: (results: PapaResult) => void;
           error: (err: unknown) => void;
         }
       ) => void;
@@ -65,6 +72,7 @@ export interface ParseRunMetrics {
 export interface RunBenchmarkOptions {
   runs?: number;
   onProgress?: (runIndex: number, totalRuns: number) => void;
+  signal?: AbortSignal;
   shouldAbort?: () => boolean;
 }
 
@@ -77,9 +85,8 @@ function ensurePapaLoaded(): Promise<NonNullable<Window["Papa"]>> {
     return Promise.resolve(window.Papa);
   }
   if (!papaReadyPromise) {
-    papaReadyPromise = new Promise((resolve, reject) => {
-      const script = document.createElement("script");
-      // Classic script lets PapaParse resolve document.currentScript.src for worker: true.
+    const script = document.createElement("script");
+    papaReadyPromise = new Promise<NonNullable<Window["Papa"]>>((resolve, reject) => {
       script.src = "./papaparse.min.js";
       script.onload = () => {
         if (window.Papa) {
@@ -90,6 +97,10 @@ function ensurePapaLoaded(): Promise<NonNullable<Window["Papa"]>> {
       };
       script.onerror = () => reject(new Error("Could not load papaparse.min.js."));
       document.head.appendChild(script);
+    }).catch((err) => {
+      papaReadyPromise = null;
+      script.remove();
+      throw err;
     });
   }
   return papaReadyPromise;
@@ -180,30 +191,93 @@ function mean(values: ReadonlyArray<number>): number {
   return sum / values.length;
 }
 
+async function withAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) {
+      abort();
+    }
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+// Papa's worker mode hides the Worker handle and doesn't forward fatal errors.
+// Own the worker so Stop can terminate it even when Papa never calls complete.
+const PAPA_WORKER = `
+  self.onmessage = ({ data: { url, file, config } }) => {
+    importScripts(url);
+    self.Papa.parse(file, {
+      ...config,
+      complete: result => self.postMessage({ result }),
+      error: err => self.postMessage({ error: String(err) }),
+    });
+  };
+`;
+
+async function parsePapaWorker(
+  file: File,
+  config: PapaConfig,
+  signal?: AbortSignal
+): Promise<PapaResult> {
+  const workerURL = URL.createObjectURL(new Blob([PAPA_WORKER], { type: "text/javascript" }));
+  let worker: Worker;
+  try {
+    worker = new Worker(workerURL);
+  } finally {
+    URL.revokeObjectURL(workerURL);
+  }
+  try {
+    const result = new Promise<PapaResult>((resolve, reject) => {
+      worker.onmessage = ({ data }: MessageEvent<{ result: PapaResult } | { error: string }>) => {
+        if ("error" in data) {
+          reject(new Error(data.error));
+        } else {
+          resolve(data.result);
+        }
+      };
+      worker.onerror = (event) => reject(new Error(event.message || "PapaParse worker failed."));
+      worker.onmessageerror = () => reject(new Error("Couldn’t read the PapaParse worker result."));
+      worker.postMessage({ url: new URL("./papaparse.min.js", import.meta.url).href, file, config });
+    });
+    return await withAbort(result, signal);
+  } finally {
+    worker.terminate();
+  }
+}
+
 async function parsePapa(
   file: File,
   worker: boolean,
   delimiter: string,
-  cast: boolean
+  cast: boolean,
+  signal?: AbortSignal
 ): Promise<Array<Record<string, unknown>>> {
-  const Papa = await ensurePapaLoaded();
-  return new Promise((resolve, reject) => {
-    Papa.parse(file, {
-      header: true,
-      delimiter,
-      dynamicTyping: cast,
-      skipEmptyLines: true,
-      worker,
-      complete: (res) => resolve(res.data),
-      error: (err) => reject(err instanceof Error ? err : new Error(String(err))),
+  const config = { header: true, delimiter, dynamicTyping: cast, skipEmptyLines: true };
+  let result: PapaResult;
+  if (worker) {
+    result = await parsePapaWorker(file, config, signal);
+  } else {
+    const parsed = new Promise<PapaResult>((resolve, reject) => {
+      window.Papa!.parse(file, { ...config, complete: resolve, error: reject });
     });
-  });
+    result = await withAbort(parsed, signal);
+  }
+  const error = result.errors[0];
+  if (error) {
+    throw new Error(`${error.code}: ${error.message}`);
+  }
+  return result.data;
 }
 
 async function executeParser(
   spec: ParserSpec,
   dataset: LoadedDataset,
-  cast: boolean
+  cast: boolean,
+  signal?: AbortSignal
 ): Promise<Array<Record<string, unknown>>> {
   const { file, delimiter } = dataset;
 
@@ -214,6 +288,7 @@ async function executeParser(
         cast,
         delimiter,
         worker: "auto",
+        signal,
       })) as Array<Record<string, unknown>>;
 
     case "d3-dsv": {
@@ -223,10 +298,8 @@ async function executeParser(
     }
 
     case "papaparse":
-      return await parsePapa(file, false, delimiter, cast);
-
     case "papaparse-worker":
-      return await parsePapa(file, true, delimiter, cast);
+      return parsePapa(file, spec.id === "papaparse-worker", delimiter, cast, signal);
 
     case "std-csv": {
       const text = await file.text();
@@ -256,15 +329,19 @@ export async function runParserBenchmark(
   options: RunBenchmarkOptions = {}
 ): Promise<ParseRunMetrics | null> {
   const totalRuns = Math.max(1, options.runs ?? BENCHMARK_RUNS);
+  const shouldAbort = () => options.signal?.aborted || options.shouldAbort?.();
+  if (shouldAbort()) {
+    return null;
+  }
   if (spec.id === "papaparse" || spec.id === "papaparse-worker") {
-    await ensurePapaLoaded();
+    await withAbort(ensurePapaLoaded(), options.signal);
   }
 
   const samples: Array<ParseRunSample> = [];
   let rowCount = 0;
 
   for (let i = 0; i < totalRuns; i++) {
-    if (options.shouldAbort?.()) {
+    if (shouldAbort()) {
       return null;
     }
     const runIndex = i + 1;
@@ -272,45 +349,51 @@ export async function runParserBenchmark(
     await nextFrame();
     await nextFrame();
 
+    if (shouldAbort()) {
+      return null;
+    }
     stage.beginProbe(spec.shortName, spec.accent, spec.isSupacsv, {
       showMarker: i === 0,
       runIndex,
       totalRuns,
     });
-    const t0 = performance.now();
-    const rows = await executeParser(spec, dataset, cast);
-    const wallMs = Math.max(0.1, performance.now() - t0);
-
-    await nextFrame();
-    await nextFrame();
-    const probe = stage.endProbe();
-
-    rowCount = rows.length;
-    samples.push({
-      wallMs,
-      maxFrameDeltaMs: probe.maxFrameDeltaMs,
-      droppedFrames: probe.droppedFrames,
-    });
-
-    if (runIndex < totalRuns) {
-      if (options.shouldAbort?.()) {
+    let wallMs: number;
+    let probe;
+    try {
+      if (shouldAbort()) {
         return null;
       }
+      const t0 = performance.now();
+      const rows = await executeParser(spec, dataset, cast, options.signal);
+      wallMs = Math.max(0.1, performance.now() - t0);
+      rowCount = rows.length;
+      if (shouldAbort()) {
+        return null;
+      }
+      await nextFrame();
+      await nextFrame();
+    } finally {
+      probe = stage.endProbe();
+    }
+
+    if (shouldAbort() || !probe.maxFrameDeltaMs) {
+      return null;
+    }
+    samples.push({ wallMs, ...probe });
+    if (runIndex < totalRuns) {
       await sleep(ITERATION_GAP_MS);
     }
   }
 
   const avgWallMs = mean(samples.map((s) => s.wallMs));
-  const avgMaxFrameDeltaMs = mean(samples.map((s) => s.maxFrameDeltaMs));
-  const avgDroppedFrames = Math.round(mean(samples.map((s) => s.droppedFrames)));
   const mb = dataset.sizeBytes / (1024 * 1024);
 
   return {
     parserId: spec.id,
     wallMs: avgWallMs,
     throughputMBs: mb / (avgWallMs / 1000),
-    maxFrameDeltaMs: avgMaxFrameDeltaMs,
-    droppedFrames: avgDroppedFrames,
+    maxFrameDeltaMs: Math.max(...samples.map((s) => s.maxFrameDeltaMs)),
+    droppedFrames: samples.reduce((total, s) => total + s.droppedFrames, 0),
     samples,
     rowCount,
     engineLabel: spec.engineLabel(dataset.sizeBytes),

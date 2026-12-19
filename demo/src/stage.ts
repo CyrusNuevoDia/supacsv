@@ -140,7 +140,7 @@ export class BouncingStage {
       isSupacsv,
       runIndex,
       totalRuns,
-      maxFrameDeltaMs: TARGET_FRAME_MS,
+      maxFrameDeltaMs: 0,
       droppedFrames: 0,
     };
     if (showMarker) {
@@ -152,9 +152,10 @@ export class BouncingStage {
   endProbe(): FrameProbeResult {
     const probe = this.activeProbe;
     this.activeProbe = null;
+    this.pendingMarker = null;
     this.emitHud(TARGET_FRAME_MS, true);
     if (!probe) {
-      return { maxFrameDeltaMs: TARGET_FRAME_MS, droppedFrames: 0 };
+      return { maxFrameDeltaMs: 0, droppedFrames: 0 };
     }
     return {
       maxFrameDeltaMs: probe.maxFrameDeltaMs,
@@ -163,6 +164,7 @@ export class BouncingStage {
   }
 
   clearTimeline(): void {
+    this.pendingMarker = null;
     this.buckets = [];
     this.stallFlash = 0;
   }
