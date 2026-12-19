@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.3](https://github.com/CyrusNuevoDia/supacsv/compare/ts-v0.1.2...ts-v0.1.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **ts:** resolve client worker pool, preload, abort, and cursor defects ([e6631ce](https://github.com/CyrusNuevoDia/supacsv/commit/e6631cedff3fe9af5c06d9cbb9a7d7f384851d3e))
+* **ts:** resolve core parser, streaming, BOM, projection, and encoder defects ([d5d15a2](https://github.com/CyrusNuevoDia/supacsv/commit/d5d15a228c89a360c6dda7246a0aa0506a3f399a))
+* **ts:** resolve parallel thread pool, shared-f64 barrier, header, and encode defects ([a884289](https://github.com/CyrusNuevoDia/supacsv/commit/a88428996d52ca55557f832b63ccd8608564427b))
+
 ## [0.1.2](https://github.com/CyrusNuevoDia/supacsv/compare/ts-v0.1.1...ts-v0.1.2) (2026-12-11)
 
 
