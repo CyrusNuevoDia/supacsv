@@ -67,7 +67,7 @@ export class StringColumn implements Iterable<string> {
   }
 
   private locate(index: number): { chunk: StringColumnChunk; local: number } | null {
-    if (index < 0 || index >= this.length) {return null;}
+    if (!Number.isInteger(index) || index < 0 || index >= this.length) {return null;}
     const chunks = this.chunks;
     const n = chunks.length;
     if (n === 1) {return { chunk: chunks[0]!, local: index };}

@@ -521,6 +521,7 @@ function encodeProjectedDirectBytes(
     buf[p++] = 10;
   }
 
+  // Restore the fixed-width budget after each variable-length field.
   const rowGuard = width * 28 + 32;
   let li = 0;
   let tPos = 0;
@@ -564,7 +565,7 @@ function encodeProjectedDirectBytes(
         if (arr === undefined && isPacked) {
           const len = packedLengths[li++]!;
           if (len >= PACKED_NULL) {return null;}
-          if (p + len + 32 > buf.length) {ensure(len + 32);}
+          if (p + len + rowGuard > buf.length) {ensure(len + rowGuard);}
           buf[p++] = 34;
           for (let k = 0; k < len; k++) {
             const ch = packedText.charCodeAt(tPos + k);
@@ -578,7 +579,7 @@ function encodeProjectedDirectBytes(
           const v = arr !== undefined ? arr[r] : cells![si + cellOffs[c]!];
           if (typeof v !== "string") {return null;}
           const len = v.length;
-          if (p + len + 32 > buf.length) {ensure(len + 32);}
+          if (p + len + rowGuard > buf.length) {ensure(len + rowGuard);}
           buf[p++] = 34;
           for (let k = 0; k < len; k++) {
             const ch = v.charCodeAt(k);
@@ -603,6 +604,12 @@ function encodeProjectedDirectBytes(
   }
 
   return buf.subarray(0, p);
+}
+
+function decodeDirect(bytes: Uint8Array, header: string): string {
+  // Direct writers accept only ASCII cells, but the header is encoded separately.
+  const encoding = /[\u0080-\uFFFF]/.test(header) ? "utf8" : "latin1";
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(encoding);
 }
 
 function refineFlatTags(
@@ -1142,7 +1149,7 @@ if (parentPort) {
                 msg.packedText, msg.packedLengths
               );
               text = direct !== null
-                ? Buffer.from(direct.buffer, direct.byteOffset, direct.byteLength).toString("latin1")
+                ? decodeDirect(direct, useHdr ? hdr : "")
                 : encodePackedString();
             } else {
               text = encodePackedString();
@@ -1214,7 +1221,7 @@ if (parentPort) {
                 msg.numCols, msg.cells, msg.colMap, msg.stride, msg.rowCount, tags, resolved, hdr, useHdr
               );
               if (direct !== null) {
-                text = Buffer.from(direct.buffer, direct.byteOffset, direct.byteLength).toString("latin1");
+                text = decodeDirect(direct, useHdr ? hdr : "");
               } else {
                 const fn = getFlatEncodeBatchFn(msg.stride, msg.colMap, tags, resolved.cellDelimiter, resolved.lineDelimiter);
                 text = fn !== null
@@ -1331,7 +1338,7 @@ if (parentPort) {
           if (direct !== null) {
             if (msg.asString) {
               const text = HAS_NODE_BUFFER
-                ? Buffer.from(direct.buffer, direct.byteOffset, direct.byteLength).toString("latin1")
+                ? decodeDirect(direct, useHdr ? hdr : "")
                 : new TextDecoder().decode(direct);
               const response: EncodeStringResponse = {
                 id: msg.id,

@@ -9,12 +9,11 @@ import {
   CELL_FALSE,
   CELL_NUM,
   CELL_TRUE,
-  parseBytesJS,
   parseRowsSlicePacked,
 } from "../parse/bytes";
 import type { PackedRowsSlice } from "../parse/bytes";
 import { createObjectRowBuilder } from "../parse/row-builder";
-import { DEFAULT_DESERIALIZE, POW10_F64 } from "../parse/cast";
+import { POW10_F64 } from "../parse/cast";
 import { detectCellDelimiterBytes, detectLineDelimiterBytes } from "../parse/detect";
 import { detectDelimiter, detectNewline, parse as coreParse } from "../parse/index";
 import { bytes as coreStreamBytes, parse as coreStreamParse, stringify as coreStreamStringify } from "../stream";
@@ -33,6 +32,7 @@ import { BooleanColumn } from "./boolean-column";
 import { createFileSlice, parseBytesPackedColumnar, unpackWorkerGroups, StringColumn } from './string-column';
 import type { PackedColumnResult, PackedSliceResult } from './string-column';
 import {
+  abortSharedF64,
   runSharedF64Lane,
   SHARED_CTRL_ABORT,
   SHARED_CTRL_COL_COUNT,
@@ -121,7 +121,7 @@ const PACKED_OTHER = 0xff_ff_ff_ff;
 
 interface PoolWorker {
   worker: Worker;
-  busy: boolean;
+  retired: boolean;
   sabBusy: boolean;
   numericInput?: SharedArrayBuffer;
   pending: Map<
@@ -138,9 +138,12 @@ let nextReqId = 1;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedWorkerURL: URL | null = null;
 let sharedF64ScratchMem: WebAssembly.Memory | null = null;
-let sharedF64ScratchBusy = false;
+let generation = 0;
+let activeOperations = 0;
+// Each acquisition returns a unique worker array, even when it reuses every worker.
+let sharedF64Owner: Array<PoolWorker> | null = null;
 let rowInputSab: SharedArrayBuffer | null = null;
-let rowInputSabBusy = false;
+let rowInputOwner: Array<PoolWorker> | null = null;
 
 function resolveWorkerURL(): URL {
   if (cachedWorkerURL !== null) {return cachedWorkerURL;}
@@ -198,13 +201,17 @@ function clearIdleTimer(): void {
   }
 }
 
-function scheduleIdleTeardown(timeoutMs: number): void {
+function releasePool(ownerGeneration: number, timeoutMs: number): void {
+  if (ownerGeneration !== generation) {return;}
+  activeOperations--;
+  if (activeOperations !== 0) {return;}
   clearIdleTimer();
   if (pool.length === 0) {return;}
   for (let i = 0; i < pool.length; i++) {
     pool[i]!.worker.unref();
   }
   idleTimer = setTimeout(() => {
+    if (generation !== ownerGeneration || activeOperations !== 0) {return;}
     idleTimer = null;
     void terminatePool();
   }, timeoutMs);
@@ -223,7 +230,7 @@ function createPoolWorker(workerURL: URL, workerData?: WorkerModules): PoolWorke
   const worker = new Worker(workerURL, { execArgv: [], workerData });
   const entry: PoolWorker = {
     worker,
-    busy: false,
+    retired: false,
     sabBusy: false,
     pending: new Map(),
   };
@@ -232,7 +239,6 @@ function createPoolWorker(workerURL: URL, workerData?: WorkerModules): PoolWorke
     const req = entry.pending.get(msg.id);
     if (!req) {return;}
     entry.pending.delete(msg.id);
-    if (entry.pending.size === 0) {entry.busy = false;}
     if (msg.kind === "error") {
       req.reject(new Error(msg.message));
     } else {
@@ -240,16 +246,20 @@ function createPoolWorker(workerURL: URL, workerData?: WorkerModules): PoolWorke
     }
   });
 
-  worker.on("error", (err) => {
-    for (const req of entry.pending.values()) {
-      req.reject(err instanceof Error ? err : new Error(String(err)));
-    }
-    entry.pending.clear();
-    entry.busy = false;
-    pool = pool.filter((w) => w !== entry);
+  worker.on("error", (error) => {
+    retireWorker(entry, error instanceof Error ? error : new Error(String(error)));
   });
-
+  worker.on("exit", (code) => retireWorker(entry, new Error(`Worker exited with code ${code}`)));
   return entry;
+}
+
+function retireWorker(entry: PoolWorker, error: Error): void {
+  if (entry.retired) {return;}
+  entry.retired = true;
+  const index = pool.indexOf(entry);
+  if (index !== -1) {pool.splice(index, 1);}
+  for (const req of entry.pending.values()) {req.reject(error);}
+  entry.pending.clear();
 }
 
 function getPool(count: number, workerData?: WorkerModules): Array<PoolWorker> {
@@ -262,6 +272,7 @@ function getPool(count: number, workerData?: WorkerModules): Array<PoolWorker> {
   for (let i = 0; i < selected.length; i++) {
     selected[i]!.worker.ref();
   }
+  activeOperations++;
   return selected;
 }
 
@@ -278,12 +289,17 @@ function dispatchWorker<T extends ThreadWorkerResponse>(
   transfer: Array<ArrayBuffer> = []
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    pw.busy = true;
+    if (pw.retired) {throw new Error("Worker retired before dispatch");}
     pw.pending.set(msg.id, {
       resolve: resolve as (v: ThreadWorkerResponse) => void,
       reject,
     });
-    pw.worker.postMessage(msg, transfer);
+    try {
+      pw.worker.postMessage(msg, transfer);
+    } catch (error) {
+      pw.pending.delete(msg.id);
+      throw error;
+    }
   });
 }
 
@@ -291,18 +307,17 @@ function dispatchWorker<T extends ThreadWorkerResponse>(
 export async function terminatePool(): Promise<void> {
   clearIdleTimer();
   sharedF64ScratchMem = null;
-  sharedF64ScratchBusy = false;
+  generation++;
+  activeOperations = 0;
+  sharedF64Owner = null;
   rowInputSab = null;
-  rowInputSabBusy = false;
+  rowInputOwner = null;
   resetSharedPackerCache();
   const current = pool;
   pool = [];
   await Promise.all(
     current.map((pw) => {
-      for (const req of pw.pending.values()) {
-        req.reject(new Error("Worker pool terminated"));
-      }
-      pw.pending.clear();
+      retireWorker(pw, new Error("Worker pool terminated"));
       return pw.worker.terminate();
     })
   );
@@ -368,8 +383,10 @@ function inspectHeaderBytes(
 
   const firstQuote = head.indexOf(34, headerStart);
   if (firstQuote === -1) {
-    const nl = head.indexOf(10, headerStart);
-    firstLineEnd = nl !== -1 ? nl + 1 : totalLength;
+    const lf = head.indexOf(10, headerStart);
+    const cr = head.subarray(0, lf === -1 ? head.length : lf).indexOf(13, headerStart);
+    if (cr !== -1) {firstLineEnd = cr + (lf === cr + 1 ? 2 : 1);}
+    else if (lf !== -1) {firstLineEnd = lf + 1;}
   } else {
     let inQuotes = false;
     let atFieldStart = true;
@@ -416,14 +433,15 @@ function inspectHeaderBytes(
       }
       if (firstLineEnd !== -1 && i >= scanLimit) {break;}
     }
-    if (firstLineEnd === -1) {firstLineEnd = totalLength;}
   }
-  const firstRow = (
-    parseBytesJS(
-      head.subarray(headerStart, Math.min(firstLineEnd, head.length)),
-      { header: false, cast: false, cellDelimiter: cellDelim, lineDelimiter: lineDelim },
-      DEFAULT_DESERIALIZE
-    ) as Array<Array<string>>
+  if (firstLineEnd === -1) {
+    if (head.length < totalLength) {return null;}
+    firstLineEnd = totalLength;
+  }
+  // Decode the original prefix so only a BOM at absolute offset zero is stripped.
+  const firstRow = coreParse<Array<string>>(
+    Buffer.from(head.buffer, head.byteOffset, firstLineEnd).toString("utf8"),
+    { header: false, cast: false, delimiter: cellDelim, newline: lineDelim }
   )[0];
   if (!firstRow || firstRow.length === 0) {return null;}
 
@@ -1171,14 +1189,11 @@ async function tryParseRowsParallel(
   // Prepare SharedArrayBuffer for zero-copy worker reads
   let sab: SharedArrayBuffer;
   let sabBaseOffset = 0;
-  let ownsReusableSab = false;
   if (inputSAB !== null) {
     sab = inputSAB;
   } else {
     const bodyLen = totalSize - headerInfo.dataStart;
-    if (!rowInputSabBusy) {
-      rowInputSabBusy = true;
-      ownsReusableSab = true;
+    if (rowInputOwner === null) {
       if (rowInputSab === null || rowInputSab.byteLength < bodyLen) {
         rowInputSab = new SharedArrayBuffer(bodyLen);
       }
@@ -1200,7 +1215,9 @@ async function tryParseRowsParallel(
     : estimateAvgRowBytes(headBytes, headerInfo.dataStart, headerInfo.colCount);
   const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
 
+  const ownerGeneration = generation;
   const workers = getPool(workerSliceCount);
+  if (sab === rowInputSab) {rowInputOwner = workers;}
   try {
     const promises = new Array<Promise<ParseRowsSliceResponse>>(workerSliceCount);
     const decodedStrings = new Array<string | null>(slices.length).fill(null);
@@ -1254,10 +1271,10 @@ async function tryParseRowsParallel(
     const allSlices: Array<PackedRowsSlice> = [...remoteRes, localRes];
     return unpackPackedRowsSlices(allSlices, headerInfo.headers, decodedStrings);
   } finally {
-    if (ownsReusableSab) {
-      rowInputSabBusy = false;
+    if (rowInputOwner === workers) {
+      rowInputOwner = null;
     }
-    scheduleIdleTeardown(idleMs);
+    releasePool(ownerGeneration, idleMs);
   }
 }
 
@@ -1295,15 +1312,18 @@ export async function parse(
   const layout = options?.layout;
   const maxWorkers = resolveWorkerCount(options?.workers);
   const hasCustomCast = Array.isArray(options?.cast);
+  const newline = options?.newline;
+  const customNewline = newline !== undefined && newline !== "\n" && newline !== "\r" && newline !== "\r\n";
   const hasSkipOrLimit =
     (options?.skip !== undefined && options.skip > 0) || options?.limit !== undefined;
 
   // Non-columnar row-object parsing or custom cast/skip/limit
-  if (layout !== "columns" || hasCustomCast || hasSkipOrLimit) {
+  if (layout !== "columns" || hasCustomCast || hasSkipOrLimit || customNewline) {
     if (
       layout !== "columns" &&
       !hasCustomCast &&
       !hasSkipOrLimit &&
+      !customNewline &&
       options?.columns === undefined &&
       maxWorkers > 1
     ) {
@@ -1558,7 +1578,7 @@ export async function parse(
     const canTrySharedF64 =
       numericColumns &&
       sharedProjectionOk &&
-      !sharedF64ScratchBusy &&
+      sharedF64Owner === null &&
       sharedPackerModule !== null &&
       typeof SharedArrayBuffer !== "undefined" &&
       targetTasks >= 2 &&
@@ -1632,6 +1652,7 @@ export async function parse(
     const workerSliceCount = callerTakesSlice ? slices.length - 1 : slices.length;
     const poolCount = Math.min(effectiveWorkers, workerSliceCount);
     const scannerModule = getCompiledScannerModule();
+    const ownerGeneration = generation;
     const workers = getPool(poolCount, {
       scannerModule,
       packerModule: scannerModule && getCompiledPackerModule(),
@@ -1767,7 +1788,7 @@ export async function parse(
         if (sharedMem !== null) {
           const estRows = Math.ceil((totalSpanLen / avgRowBytes) * 1.05) + 256;
           const outSab = new SharedArrayBuffer(outColCount * estRows * 8);
-          sharedF64ScratchBusy = true;
+          sharedF64Owner = workers;
           try {
             const ctrl = new Int32Array(
               sharedMem.buffer,
@@ -1835,11 +1856,12 @@ export async function parse(
               return dispatchWorker<ParseSliceResponse | ParseDirectResponse>(pw, req);
             });
 
+            let localTask: SharedF64LaneResult | Promise<SharedF64LaneResult> | undefined;
             let localLane: SharedF64LaneResult | undefined;
             let remoteRes: Array<ParseSliceResponse | ParseDirectResponse>;
             try {
               if (callerTakesSlice) {
-                localLane = runSharedF64Lane({
+                localTask = runSharedF64Lane({
                   sharedMem,
                   outSab,
                   laneScratchOff: scratchBase + workerSliceCount * laneScratchBytes,
@@ -1858,15 +1880,21 @@ export async function parse(
                   fileStart: filePath !== null ? slices[workerSliceCount]![0] : undefined,
                   inputSab: inputSAB ?? undefined,
                   inputSabStart: inputSAB !== null ? slices[workerSliceCount]![0] : undefined,
-                });
+                }, true);
                 if (openFd !== null) {
                   fs.closeSync(openFd);
                   openFd = null;
                 }
               }
-              remoteRes = await Promise.all(parsePromises);
+              if (localTask instanceof Promise) {
+                [remoteRes, localLane] = await Promise.all([Promise.all(parsePromises), localTask]);
+              } else {
+                localLane = localTask;
+                remoteRes = await Promise.all(parsePromises);
+              }
             } catch (error) {
-              await Promise.allSettled(parsePromises);
+              abortSharedF64(ctrl);
+              await Promise.allSettled([...parsePromises, localTask]);
               throw error;
             }
             throwIfAborted(options?.signal);
@@ -1903,15 +1931,8 @@ export async function parse(
 
             // If we skipped the full-file quote scan optimistically and quotes actually appeared
             // after the 64 KB head sample, naive LF cuts may have split a multiline quoted field.
-            if (
-              optimisticQuoteFree &&
-              Buffer.from(
-                sharedBytes!.buffer,
-                sharedBytes!.byteOffset,
-                sharedBytes!.byteLength
-              ).indexOf(34, headerInfo.dataStart) !== -1
-            ) {
-              const body = sharedBytes!.subarray(headerInfo.dataStart);
+            const body = Buffer.from(sharedMem.buffer, inputBase, totalSpanLen);
+            if (optimisticQuoteFree && body.indexOf(34) !== -1) {
               const slice = parseBytesPackedColumnar(
                 body,
                 headerInfo.delimCode,
@@ -1963,7 +1984,7 @@ export async function parse(
             }
             return mergePackedSlices(fallbackSlices, outNames);
           } finally {
-            sharedF64ScratchBusy = false;
+            if (sharedF64Owner === workers) {sharedF64Owner = null;}
           }
         }
       }
@@ -2047,7 +2068,7 @@ export async function parse(
       for (let i = 0; i < acquiredSabWorkers.length; i++) {
         acquiredSabWorkers[i]!.sabBusy = false;
       }
-      scheduleIdleTeardown(idleMs);
+      releasePool(ownerGeneration, idleMs);
     }
   } finally {
     if (openFd !== null) {
@@ -2735,11 +2756,13 @@ function prepareEncodePlan(
   const projectorPlan =
     layout === null ? createRowProjector(data as ReadonlyArray<unknown>, resolved.header) : null;
   // Without a compiled projector (e.g. No-JIT CSP or >1024 cols), structured-cloning raw JS
-  // objects across worker_threads costs more than encoding inline.
+  // objects across worker_threads costs more than encoding inline. Even explicit workers
+  // must stay inline for empty schemas or each slice infers its own keys.
   if (
     layout === null &&
     projectorPlan === null &&
-    (options?.workers === undefined || options?.workers === "auto")
+    (options?.workers === undefined || options?.workers === "auto" ||
+      extractObjectKeys((data as ReadonlyArray<unknown>)[0], resolved.header)?.length === 0)
   ) {
     return null;
   }
@@ -2800,6 +2823,7 @@ async function* streamBytes(
   }
 
   const { resolved, layout, projector, totalRows, workerCount, coreOpts } = plan;
+  const ownerGeneration = generation;
   const workers = getPool(workerCount);
   const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const nlBytes = new TextEncoder().encode(resolved.lineDelimiter);
@@ -2850,7 +2874,7 @@ async function* streamBytes(
       yield localBytes;
     }
   } finally {
-    scheduleIdleTeardown(idleMs);
+    releasePool(ownerGeneration, idleMs);
   }
 }
 
@@ -2884,6 +2908,7 @@ export async function bytes(
   }
 
   const { resolved, layout, projector, totalRows, workerCount, coreOpts } = plan;
+  const ownerGeneration = generation;
   const workers = getPool(workerCount);
   const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const nlBytes = new TextEncoder().encode(resolved.lineDelimiter);
@@ -3003,7 +3028,7 @@ export async function bytes(
         )
       );
     }
-    scheduleIdleTeardown(idleMs);
+    releasePool(ownerGeneration, idleMs);
   }
 }
 
@@ -3019,6 +3044,7 @@ export async function stringify(
   }
 
   const { resolved, layout, projector, totalRows, workerCount, coreOpts } = plan;
+  const ownerGeneration = generation;
   const workers = getPool(workerCount);
   const idleMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
 
@@ -3066,7 +3092,7 @@ export async function stringify(
     }
     return out.join(resolved.lineDelimiter);
   } finally {
-    scheduleIdleTeardown(idleMs);
+    releasePool(ownerGeneration, idleMs);
   }
 }
 
