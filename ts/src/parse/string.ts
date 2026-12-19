@@ -25,11 +25,11 @@ function hasShortFields(text: string, pos: number, cols: number): boolean {
   return (nl === -1 ? len : nl) - pos <= cols * 9;
 }
 
-function isBlankString(text: string): boolean {
+export function isBlankString(text: string, delimiter: string): boolean {
   for (let i = 0, len = text.length; i < len; i++) {
     if (text.charCodeAt(i) > 32) {return false;}
   }
-  return true;
+  return !text.includes(delimiter);
 }
 
 function castCellByKind(
@@ -324,7 +324,6 @@ export interface StringStreamState {
   cb: ((row: unknown, index: number) => void) | undefined;
   requestedColumns: ReadonlyArray<string> | null;
   projection: ColumnProjection | null;
-  stripCellBOM?: boolean;
 }
 
 export function createStringStreamState(
@@ -706,14 +705,13 @@ function parseGeneral(
   let nextQuote = text.indexOf(QUOTE_CHAR, 0);
   let nextDelimiter = -1;
 
-  const stripCellBOM = streamState?.stripCellBOM === true;
   const standardRows = standardNewline && delimLen === 1;
   const ordinaryRows = standardRows && columnar === null && requestedColumns === null;
   const syntaxDelimiter = delim0 === QUOTE_CODE || delim0 === 10 || delim0 === 13;
   const crSyntax = ordinaryRows && cr < len && syntaxDelimiter;
   const lfSyntax = ordinaryRows && cr === len && syntaxDelimiter && nextQuote >= 0;
-  let truncateUnquoted = ordinaryRows && nextQuote < 0 && headers !== null;
-  let trySimpleQuotes = !stripCellBOM && ordinaryRows && compiledCasts === null && !syntaxDelimiter;
+  if (compiledCasts && headers && compiledCasts.length > headerLen) {compiledCasts.length = headerLen;}
+  let trySimpleQuotes = ordinaryRows && compiledCasts === null && !syntaxDelimiter;
   let simpleQuoteFails = 0;
   let rawReader: StringUnquotedRawRowReader | null | undefined = streamState?.rawReader ?? undefined;
   let castReader: StringUnquotedCastRowReader | null | undefined = streamState?.castReader ?? undefined;
@@ -801,7 +799,7 @@ function parseGeneral(
         }
         if (++simpleQuoteFails >= 8) {trySimpleQuotes = false;}
       }
-      if (!stripCellBOM && !needHeader && (nextQuote === -1 || nextQuote >= lineEnd)) {
+      if (!needHeader && (nextQuote === -1 || nextQuote >= lineEnd)) {
         if (ordinaryRows && headers !== null && compiledCasts === null) {
           let record;
           if (!castBool) {
@@ -828,9 +826,9 @@ function parseGeneral(
         const vals = scratchValues ?? [];
         let col = 0;
         let cur = pos;
-        const stopAfter = keepMask !== null ? maxKeep : truncateUnquoted ? headerLen - 1 : -1;
+        const stopAfter = keepMask !== null ? maxKeep : headers !== null ? headerLen - 1 : -1;
 
-        if ((keepMask !== null || truncateUnquoted) && stopAfter < 0) {
+        if ((keepMask !== null || headers !== null) && stopAfter < 0) {
           // Projection requests 0 existing columns (e.g. columns: [] or all missing)
           col = 0;
         } else {
@@ -969,13 +967,9 @@ function parseGeneral(
           cellValue = sampleCount >= SAMPLE_ROWS && colKinds !== null && col < colKinds.length
             ? castCellByKind(text, start, cellEnd, colKinds[col]!)
             : castUnquotedString(text, start, cellEnd);
-          if (stripCellBOM && typeof cellValue === "string" && cellValue.charCodeAt(0) === 0xfe_ff) {
-            cellValue = cellValue.slice(1);
-          }
         } else {
           let raw = quoted ? unescapeQuoted(text, start, contentEnd, escaped) : sliceStr(text, start, cellEnd);
           if (quoted && tailStart < cellEnd) {raw += text.slice(tailStart, cellEnd);}
-          if (stripCellBOM && raw.charCodeAt(0) === 0xfe_ff) {raw = raw.slice(1);}
           cellValue = !needHeader && compiledCasts !== null && col < compiledCasts.length ? compiledCasts[col]!(raw) : raw;
         }
       }
@@ -1003,7 +997,7 @@ function parseGeneral(
 
       if (pos === len) {
         const trailing =
-          !needHeader && compiledCasts !== null && col < compiledCasts.length
+          !needHeader && compiledCasts !== null && col < compiledCasts.length && (keepMask === null || keepMask[col] === 1)
             ? compiledCasts[col]!("")
             : "";
         if (vals !== null) {
@@ -1020,6 +1014,7 @@ function parseGeneral(
       const hdrs = row as Array<string>;
       headers = hdrs;
       headerLen = hdrs.length;
+      if (compiledCasts && compiledCasts.length > headerLen) {compiledCasts.length = headerLen;}
       if (requestedColumns !== null) {
         projection = createColumnProjection(hdrs, requestedColumns);
         keepMask = projection.keepMask;
@@ -1043,12 +1038,11 @@ function parseGeneral(
         streamState.headerLen = headerLen;
         streamState.needHeader = false;
       }
-      if (!stripCellBOM && ordinaryRows && pos < len && text.indexOf(QUOTE_CHAR, pos) === -1) {
+      if (ordinaryRows && pos < len && text.indexOf(QUOTE_CHAR, pos) === -1) {
         if (text.indexOf("\r", pos) < 0) {
           return parseUnquotedLF(text, pos, delim, castBool, compiledCasts, headers, rowBuilder,
             scratchValues, out, rowIndex, callback);
         }
-        truncateUnquoted = true;
       }
       continue;
     }
@@ -1076,7 +1070,7 @@ function parseGeneral(
       if (inferredWidth === 0 && col > 0) {inferredWidth = col;}
       if (out !== null) {out.push(rowData);}
       else {callback!(rowData, rowIndex++);}
-      if (!stripCellBOM && ordinaryRows && rowIndex === 1 && pos < len && text.indexOf(QUOTE_CHAR, pos) < 0 && text.indexOf("\r", pos) < 0) {
+      if (ordinaryRows && rowIndex === 1 && pos < len && text.indexOf(QUOTE_CHAR, pos) < 0 && text.indexOf("\r", pos) < 0) {
         return parseUnquotedLF(text, pos, delim, castBool, compiledCasts, null, null, null, out, rowIndex, callback);
       }
     }
@@ -1095,20 +1089,18 @@ export function parseStringChunk(
 }
 
 export function parseString(
-  rawText: string,
+  text: string,
   options: ResolvedParseOptions,
   deserialize: CSVDeserializeMap,
   callback?: (row: unknown, index: number) => void,
   state?: StringStreamState
 ): Array<unknown> | CSVColumnarResult | Array<CSVColumnData> | undefined {
-  const text = !state && rawText.charCodeAt(0) === 0xfe_ff ? rawText.slice(1) : rawText;
-
   const hasHeader = state?.needHeader ?? (options.header === true || Array.isArray(options.header));
   const initialHeaders = !state && Array.isArray(options.header) ? options.header : null;
   const requestedColumns = state ? state.requestedColumns : hasHeader ? options.columns ?? null : null;
   const isColumnar = !state && !callback && options.layout === "columns";
 
-  if (!state && isBlankString(text)) {
+  if (!state && isBlankString(text, options.cellDelimiter)) {
     if (callback) {return undefined;}
     if (isColumnar) {
       return emptyColumnarResult(options.header, options.columns);
@@ -1122,8 +1114,7 @@ export function parseString(
   const nl = options.lineDelimiter;
   const standardNewline = nl === "\r\n" || nl === "\n" || nl === "\r";
 
-  const stripCellBOM = state?.stripCellBOM === true;
-  if (!stripCellBOM && !isColumnar && requestedColumns === null && standardNewline && delim.length === 1 && !text.includes(QUOTE_CHAR)) {
+  if (!isColumnar && requestedColumns === null && standardNewline && delim.length === 1 && !text.includes(QUOTE_CHAR)) {
     return parseUnquotedStandard(text, delim, hasHeader, initialHeaders, castBool, compiledCasts, callback, state) as
       | Array<unknown>
       | CSVColumnarResult
@@ -1143,7 +1134,7 @@ export function parseStringRows(
   source: string, options: ResolvedParseOptions, deserialize: CSVDeserializeMap,
   callback?: (row: unknown, index: number) => void, readDecoded?: () => string | undefined
 ): void {
-  if (!readDecoded && isBlankString(source)) {return;}
+  if (!readDecoded && isBlankString(source, options.cellDelimiter)) {return;}
   const state = createStringStreamState(options, callback);
   const delim = options.cellDelimiter;
   const line = options.lineDelimiter;
@@ -1176,12 +1167,11 @@ export function parseStringRows(
         const lf = source.slice(end - 1024, end).lastIndexOf("\n");
         if (lf >= 0) {end += lf + 1 - 1024;}
       }
-      const start = offset === 0 && source.charCodeAt(0) === 0xfe_ff ? 1 : offset;
-      part = source.slice(start, end);
+      part = source.slice(offset, end);
       offset = end;
     }
     const text = carry + part;
-    if (!seenContent && isBlankString(part)) {
+    if (!seenContent && isBlankString(part, delim)) {
       carry = text;
       continue;
     }
@@ -1209,16 +1199,16 @@ export function parseStringRows(
         i += ch === 13 && text.charCodeAt(i + 1) === 10 ? 2 : 1;
         end = i;
         fieldStart = true;
+      } else if (ch === delim.charCodeAt(0) && i + delim.length > text.length) {
+        break;
+      } else if (text.startsWith(delim, i)) {
+        i += delim.length;
+        fieldStart = true;
       } else if (!standard && ch === line.charCodeAt(0) && i + line.length > text.length) {
         break;
       } else if (!standard && text.startsWith(line, i)) {
         i += line.length;
         end = i;
-        fieldStart = true;
-      } else if (ch === delim.charCodeAt(0) && i + delim.length > text.length) {
-        break;
-      } else if (text.startsWith(delim, i)) {
-        i += delim.length;
         fieldStart = true;
       } else {
         fieldStart = false;

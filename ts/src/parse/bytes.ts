@@ -16,14 +16,14 @@ import {
 } from './row-builder';
 import type { CompiledWASMColumnarReader, CompiledWASMRowChunkReader, ObjectRowBuilder, WASMUnquotedRawChunkReader } from './row-builder';
 import { parseString, parseStringRows } from "./string";
-import { skipRowsBytes as skipRowsBytesJS, skipRowsString as skipRowsStringJS } from './skip';
+import { isSkipDelimiter, skipRowsBytes as skipRowsBytesJS, skipRowsString as skipRowsStringJS } from './skip';
 import type { SkipState } from './skip';
 import type { CSVCell, CSVColumnData, CSVColumnarResult, CSVDeserializeMap, ResolvedParseOptions } from "../types";
-import { WASM_CHUNK_SIZE, WASM_CROSSOVER_BYTES, WASM_INPUT_OFFSET, getWASMSIMDScanner, isWASMSIMDKnownUnavailable } from './wasm-simd';
+import { WASM_CHUNK_SIZE, WASM_CROSSOVER_BYTES, WASM_INPUT_OFFSET, enterWASMScan, getWASMSIMDScanner, isWASMSIMDKnownUnavailable, leaveWASMScan } from './wasm-simd';
 import type { WASMSIMDScanner } from './wasm-simd';
 import { WASM_COL_MAP_OFFSET, WASM_POW10_OFFSET, WASM_SCRATCH_OFFSET } from './wasm-simd-bytes';
 
-const UTF8_DECODER = /* @__PURE__ */ new TextDecoder("utf-8");
+const UTF8_DECODER = /* @__PURE__ */ new TextDecoder("utf-8", { ignoreBOM: true });
 const ASCII_DECODER = /* @__PURE__ */ new TextDecoder("ascii");
 const LATIN1_DECODER = /* @__PURE__ */ new TextDecoder("latin1");
 const HAS_NODE_BUFFER = typeof Buffer !== "undefined";
@@ -132,7 +132,7 @@ function isShortASCIIField(bytes: Uint8Array, start: number, end: number): boole
   return true;
 }
 
-function stripBOMBytes(bytes: Uint8Array): Uint8Array {
+export function stripBOMBytes(bytes: Uint8Array): Uint8Array {
   if (
     bytes.length >= 3 &&
     bytes[0] === 0xef &&
@@ -144,11 +144,13 @@ function stripBOMBytes(bytes: Uint8Array): Uint8Array {
   return bytes;
 }
 
-function isBlankBytes(bytes: Uint8Array): boolean {
+export function isBlankBytes(bytes: Uint8Array, delimiter: string): boolean {
   for (let i = 0, len = bytes.length; i < len; i++) {
     if (bytes[i]! > 32) {return false;}
   }
-  return true;
+  const first = delimiter.charCodeAt(0);
+  if (first > 32 || !bytes.includes(first)) {return true;}
+  return delimiter.length > 1 && !UTF8_DECODER.decode(bytes).includes(delimiter);
 }
 
 function decodeUTF8(bytes: Uint8Array, start: number, end: number): string {
@@ -157,10 +159,6 @@ function decodeUTF8(bytes: Uint8Array, start: number, end: number): string {
 }
 
 function decodeBufferUTF8(bytes: Uint8Array, start: number, end: number): string {
-  // Match TextDecoder's BOM handling even when a quoted cell begins with a BOM.
-  if (end - start >= 3 && bytes[start] === 0xef && bytes[start + 1] === 0xbb && bytes[start + 2] === 0xbf) {
-    start += 3;
-  }
   return (bytes as Buffer).toString("utf8", start, end);
 }
 
@@ -651,17 +649,11 @@ function parseChunkUnquotedCastASCII(
             scanner.castTags(-1);
             const rowsDone = hdr[7]!;
             if (rowsDone > 0) {
-              const prevNumLen = activeNumF64Length;
-              if (callback !== undefined) {activeNumF64Length = rowsDone * numCols;}
-              try {
-                wasmCastReader.fn(
-                  chunkStr, bytes, chunkStart, totalLen, tapeU32, eventCount, cur, out, callback,
-                  parseNumberFromBytes, parseBooleanFromBytes, CAST_LEAD, POW10_F64, castLeadCellBytes,
-                  getScannerNumF64(scanner), rowsDone, fallbackWASMNumCell
-                );
-              } finally {
-                activeNumF64Length = prevNumLen;
-              }
+              wasmCastReader.fn(
+                chunkStr, bytes, chunkStart, totalLen, tapeU32, eventCount, cur, out, callback,
+                parseNumberFromBytes, parseBooleanFromBytes, CAST_LEAD, POW10_F64, castLeadCellBytes,
+                getScannerNumF64(scanner), rowsDone, fallbackWASMNumCell
+              );
             }
           }
         } else {
@@ -1147,7 +1139,8 @@ function parseChunkQuotedCastASCII(
   chunkStart: number,
   chunkEnd: number,
   eventCount: number,
-  chunkCanonical = false
+  chunkCanonical: boolean,
+  tagged: boolean
 ): void {
   const { bytes, totalLen, tapeU32, out, callback } = st;
   let chunkStr: string | null = null;
@@ -1233,7 +1226,7 @@ function parseChunkQuotedCastASCII(
             colKinds,
             out !== null,
             false,
-            activeTapeLength === eventCount * 2
+            tagged
           );
         }
         const qCast = st.wasmQuotedCastReader;
@@ -1738,11 +1731,9 @@ function parseChunkGeneral(
       }
     }
 
-    const keep =
-      needHeader || keepMask === null || (col < keepMask.length && keepMask[col] === 1);
-
-    if (keep) {
-      const cast = !needHeader ? compiledCasts?.[col] : undefined;
+    if (keepMask === null || keepMask[col] === 1) {
+      const cast = compiledCasts && !needHeader && (rowBuilder === null || col < headerLen)
+        ? compiledCasts[col] : undefined;
       let val: unknown;
       if (state === STATE_AFTER_QUOTE) {
         let raw = readField(contentStart, contentEnd);
@@ -1870,35 +1861,42 @@ function createWASMParseState(
   return st;
 }
 
-let activeTapeLength = 0;
-let activeMapLength = 0;
-let activeNumF64Length = 0;
-
 /** Scan only quotes and record separators when discarding a long byte prefix. */
 export function skipRowsBytes(
   bytes: Uint8Array,
   remaining: number,
   inQuote = false,
   pendingCR = false,
-  lineDelimiter?: string
+  lineDelimiter?: string,
+  cellDelimiter?: string,
+  fieldStart = true
 ): SkipState {
   const standardLine = !lineDelimiter || lineDelimiter === "\n" ||
     lineDelimiter === "\r\n" || lineDelimiter === "\r";
+  const delim = cellDelimiter ? cellDelimiter.charCodeAt(0) : -1;
   const scanner = remaining >= 64 && bytes.length >= WASM_CROSSOVER_BYTES &&
-    standardLine && activeTapeLength === 0 ? getWASMSIMDScanner() : null;
+    standardLine && (!cellDelimiter || (cellDelimiter.length === 1 && delim < 128)) ? getWASMSIMDScanner() : null;
   if (scanner === null) {
-    return skipRowsBytesJS(bytes, remaining, inQuote, pendingCR, lineDelimiter);
+    return skipRowsBytesJS(bytes, remaining, inQuote, pendingCR, lineDelimiter, cellDelimiter, fieldStart);
   }
 
-  return scanSkippedBytes(scanner, bytes, remaining, inQuote, pendingCR);
+  return scanSkippedBytes(scanner, bytes, remaining, inQuote, pendingCR, delim, fieldStart);
 }
 
 function scanSkippedBytes(
-  scanner: WASMSIMDScanner, bytes: Uint8Array, remaining: number, inQuote: boolean, pendingCR: boolean
+  scanner: WASMSIMDScanner, bytes: Uint8Array, remaining: number, inQuote: boolean, pendingCR: boolean,
+  delim: number, fieldStart: boolean
 ): SkipState {
   const { memoryU8, tapeU32 } = scanner;
   const length = bytes.length;
   let start = pendingCR && bytes[0] === 10 ? 1 : 0;
+  // A quote immediately after a closing quote is the second half of an escape.
+  let afterQuote = -1;
+  function atFieldStart(pos: number): boolean {
+    if (pos === 0) {return fieldStart;}
+    const prev = bytes[pos - 1]!;
+    return pos === afterQuote || prev === 10 || prev === 13 || isSkipDelimiter(prev, delim);
+  }
   while (start < length) {
     // Bound the speculative scan when the target lies near the beginning.
     const size = Math.min(length - start, WASM_CHUNK_SIZE, Math.max(WASM_CROSSOVER_BYTES, remaining * 128));
@@ -1910,40 +1908,51 @@ function scanSkippedBytes(
     for (let k = 0; k < count; k++) {
       const event = tapeU32[k]!;
       const kind = event & 3;
+      const pos = start + (event >>> 2);
       if (kind === 3) {
-        inQuote = !inQuote;
+        if (inQuote) {
+          inQuote = false;
+          afterQuote = pos + 1;
+        } else if (atFieldStart(pos)) {
+          inQuote = true;
+        }
         continue;
       }
       if (inQuote) {continue;}
-      const pos = start + (event >>> 2);
       if (kind === 1 && pos > 0 && bytes[pos - 1] === 13) {continue;}
       if (--remaining === 0) {
         let offset = pos + 1;
         const pendingCR = kind === 2 && offset === length;
         if (kind === 2 && bytes[offset] === 10) {offset++;}
-        return { offset, remaining, inQuote, pendingCR };
+        return { offset, remaining, inQuote, pendingCR, fieldStart: true };
       }
     }
     start += size;
   }
-  return { offset: length, remaining, inQuote, pendingCR: !inQuote && bytes[length - 1] === 13 };
+  return {
+    offset: length, remaining, inQuote, pendingCR: !inQuote && bytes[length - 1] === 13,
+    fieldStart: !inQuote && atFieldStart(length),
+  };
 }
 
 let skipEncoder: TextEncoder | undefined;
 
 export function skipRowsString(
-  text: string, remaining: number, inQuote = false, pendingCR = false, lineDelimiter?: string
+  text: string, remaining: number, inQuote = false, pendingCR = false, lineDelimiter?: string,
+  cellDelimiter?: string, fieldStart = true
 ): SkipState {
   const standardLine = !lineDelimiter || lineDelimiter === "\n" ||
     lineDelimiter === "\r\n" || lineDelimiter === "\r";
-  if (remaining < 64 || text.length < WASM_CROSSOVER_BYTES || !standardLine || activeTapeLength !== 0) {
-    return skipRowsStringJS(text, remaining, inQuote, pendingCR, lineDelimiter);
+  const delim = cellDelimiter ? cellDelimiter.charCodeAt(0) : -1;
+  if (remaining < 64 || text.length < WASM_CROSSOVER_BYTES || !standardLine ||
+      (cellDelimiter && (cellDelimiter.length !== 1 || delim >= 128))) {
+    return skipRowsStringJS(text, remaining, inQuote, pendingCR, lineDelimiter, cellDelimiter, fieldStart);
   }
   // Native string searches are cheaper for sparse separators or non-ASCII text.
   const sample = text.slice(0, 1024);
   // oxlint-disable-next-line eslint/no-control-regex -- intentional ASCII 0x00-0x7f range check
   const scanner = /[\r\n]/.test(sample) && !/[^\u0000-\u007f]/.test(sample) ? getWASMSIMDScanner() : null;
-  if (scanner === null) {return skipRowsStringJS(text, remaining, inQuote, pendingCR, lineDelimiter);}
+  if (scanner === null) {return skipRowsStringJS(text, remaining, inQuote, pendingCR, lineDelimiter, cellDelimiter, fieldStart);}
   const encoder = skipEncoder ??= new TextEncoder();
 
   const target = scanner.memoryU8.subarray(WASM_INPUT_OFFSET, WASM_INPUT_OFFSET + WASM_CHUNK_SIZE);
@@ -1959,14 +1968,15 @@ export function skipRowsString(
     const encoded = encoder.encodeInto(input, target);
     if (encoded.read !== size || encoded.written !== size) {
       // UTF-8 and UTF-16 offsets agree only for ASCII.
-      const res = skipRowsStringJS(text.slice(start), remaining, inQuote, pendingCR, lineDelimiter);
+      const res = skipRowsStringJS(text.slice(start), remaining, inQuote, pendingCR, lineDelimiter, cellDelimiter, fieldStart);
       return { ...res, offset: start + res.offset };
     }
-    const res = scanSkippedBytes(scanner, target.subarray(0, size), remaining, inQuote, false);
+    const res = scanSkippedBytes(scanner, target.subarray(0, size), remaining, inQuote, false, delim, fieldStart);
     start += res.offset;
     remaining = res.remaining;
     inQuote = res.inQuote;
     pendingCR = res.pendingCR;
+    fieldStart = res.fieldStart;
     if (remaining === 0) {
       if (pendingCR && start < text.length) {
         if (text.charCodeAt(start) === 10) {start++;}
@@ -1975,7 +1985,7 @@ export function skipRowsString(
       break;
     }
   }
-  return { offset: start, remaining, inQuote, pendingCR };
+  return { offset: start, remaining, inQuote, pendingCR, fieldStart };
 }
 
 function processWASMRange(
@@ -1994,10 +2004,7 @@ function processWASMRange(
   const blockSize = st.callback && end - start > 65_472 ? CALLBACK_BLOCK_SIZE : WASM_CHUNK_SIZE;
   const { memoryU8, headerI32 } = scanner;
 
-  // A user callback or cast may enter another parser before the outer chunk finishes.
-  const outerTape = activeTapeLength ? scanner.tapeU32.slice(0, activeTapeLength) : null;
-  const outerMap = outerTape ? scanner.nonAsciiMap.slice(0, activeMapLength) : null;
-  const outerNumF64 = activeNumF64Length ? getScannerNumF64(scanner).slice(0, activeNumF64Length) : null;
+  const snapshot = enterWASMScan(scanner);
   try {
     for (let nextStart = start; nextStart < end;) {
       const chunkStart = nextStart;
@@ -2026,8 +2033,6 @@ function processWASMRange(
         delimCode !== 10 &&
         delimCode !== 13;
       const eventCount = scanner.scan(chunkLen, useCanonical ? (delimCode | 256) : delimCode);
-      activeTapeLength = eventCount;
-      activeMapLength = (chunkLen + 63) >>> 6;
       const chunkNonAscii = headerI32[0]! !== 0;
       const chunkHasQuotes = headerI32[1]! !== 0;
       const chunkCanonical = headerI32[2]! !== 0;
@@ -2050,6 +2055,7 @@ function processWASMRange(
         if (!castBool) {
           parseChunkQuotedRawASCII(st, chunkStart, chunkEnd, eventCount, chunkCanonical);
         } else {
+          let tagged = false;
           if (!chunkCanonical) {
             const qr = st.wasmQuotedCastReader;
             if (
@@ -2057,13 +2063,13 @@ function processWASMRange(
               (qr === undefined ? st.callback !== undefined : Boolean(qr?.tagged))
             ) {
               scanner.castTags(eventCount);
-              activeTapeLength = eventCount * 2;
+              tagged = true;
             } else if (qr?.tagged) {
               parseChunkGeneral(st, chunkStart, chunkEnd, eventCount, false, chunkHasQuotes, true, null);
               continue;
             }
           }
-          parseChunkQuotedCastASCII(st, chunkStart, chunkEnd, eventCount, chunkCanonical);
+          parseChunkQuotedCastASCII(st, chunkStart, chunkEnd, eventCount, chunkCanonical, tagged);
         }
         continue;
       }
@@ -2071,21 +2077,12 @@ function processWASMRange(
       parseChunkGeneral(st, chunkStart, chunkEnd, eventCount, chunkNonAscii, chunkHasQuotes, castBool, compiledCasts, chunkCanonical);
     }
   } finally {
-    if (outerTape && outerMap) {
-      scanner.tapeU32.set(outerTape);
-      scanner.nonAsciiMap.set(outerMap);
-    }
-    if (outerNumF64) {
-      getScannerNumF64(scanner).set(outerNumF64);
-    }
-    activeTapeLength = outerTape?.length ?? 0;
-    activeMapLength = outerMap?.length ?? 0;
-    activeNumF64Length = outerNumF64?.length ?? 0;
+    leaveWASMScan(scanner, snapshot);
   }
 }
 
-function isOmittedField(st: WASMParseState, casts: Array<CompiledParseCastFn> | null): boolean {
-  return !casts && st.keepMask !== null && !st.keepMask[st.col];
+function isOmittedField(st: WASMParseState): boolean {
+  return st.keepMask !== null && !st.keepMask[st.col];
 }
 
 function finalizeWASMParseState(
@@ -2099,7 +2096,7 @@ function finalizeWASMParseState(
   if (st.state === STATE_CELL_START && st.cellStart >= totalLen && col === 0) {
     return columnar !== null ? columnar.finish() : (out ?? undefined);
   }
-  if (isOmittedField(st, compiledCasts)) {
+  if (isOmittedField(st) || (st.rowBuilder !== null && col >= st.headerLen)) {
     col++;
   } else if (st.state === STATE_CELL_START && st.cellStart < totalLen && castBool && !st.needHeader) {
     activeRow[col++] = castUnquotedBytes(bytes, st.cellStart, totalLen, decodeUTF8);
@@ -2207,7 +2204,7 @@ export function createWASMStreamParser(
     const fieldStart = st.state === STATE_CELL_START ? st.cellStart : st.contentStart;
     // Projection needs only the quote state and deferred lookahead byte of
     // an omitted field. Its start still distinguishes an empty row at EOF.
-    const keepFrom = isOmittedField(st, compiledCasts) ? end : Math.max(0, Math.min(fieldStart, end));
+    const keepFrom = isOmittedField(st) ? end : Math.max(0, Math.min(fieldStart, end));
     const keepLen = length - keepFrom;
     if (keepLen > 0) {
       if (bytes === pending) {
@@ -2295,12 +2292,21 @@ export function parseBytesJS(
   byteRowMode = false
 ): unknown {
   const bytes = stripBOMBytes(rawBytes);
+  if (isBlankBytes(bytes, options.cellDelimiter)) {return emptyByteResult(options, callback);}
+  return parseScalarBytes(bytes, options, deserialize, callback, byteRowMode);
+}
+
+function parseScalarBytes(
+  bytes: Uint8Array,
+  options: ResolvedParseOptions,
+  deserialize: CSVDeserializeMap,
+  callback?: (row: unknown, index: number) => void,
+  byteRowMode = false
+): unknown {
   const hasHeader = options.header === true || Array.isArray(options.header);
   const initialHeaders = Array.isArray(options.header) ? options.header : null;
   const requestedColumns = hasHeader && options.columns !== undefined ? options.columns : null;
   const isColumnar = !callback && options.layout === "columns";
-
-  if (isBlankBytes(bytes)) {return emptyByteResult(options, callback);}
 
   const len = bytes.length;
   const delimBytes = new TextEncoder().encode(options.cellDelimiter);
@@ -2409,9 +2415,7 @@ export function parseBytesJS(
         pos++;
       }
 
-      // Limited byte rows follow the stream reader: projection skips delimited
-      // cells, while the final unterminated cell still goes through its cast.
-      if (byteRowMode && projection !== null && !projection.keepMask[col] && pos < len) {
+      if (projection !== null ? !projection.keepMask[col] : rowBuilder !== null && col >= headerLen) {
         row.push(undefined);
       } else if (quoted === undefined && castBool && !needHeader) {
         row.push(castUnquotedBytes(bytes, start, pos, decodeUTF8));
@@ -2471,19 +2475,18 @@ function hasDenseUTF8(bytes: Uint8Array): boolean {
 }
 
 export function parseBytes(
-  rawBytes: Uint8Array,
+  bytes: Uint8Array,
   options: ResolvedParseOptions,
   deserialize: CSVDeserializeMap,
   callback?: (row: unknown, index: number) => void,
   byteRowMode = false
 ): unknown {
-  const bytes = stripBOMBytes(rawBytes);
   const hasHeader = options.header === true || Array.isArray(options.header);
   const initialHeaders = Array.isArray(options.header) ? options.header : null;
   const requestedColumns = hasHeader && options.columns !== undefined ? options.columns : null;
   const isColumnar = !callback && options.layout === "columns";
 
-  if (isBlankBytes(bytes)) {return emptyByteResult(options, callback);}
+  if (isBlankBytes(bytes, options.cellDelimiter)) {return emptyByteResult(options, callback);}
 
   const standardNewline =
     options.lineDelimiter === "\r\n" ||
@@ -2492,18 +2495,14 @@ export function parseBytes(
 
   const standard = standardNewline && options.cellDelimiter.length === 1 && options.cellDelimiter.charCodeAt(0) < 128;
   if (bytes.length < WASM_CROSSOVER_BYTES) {
-    if (!byteRowMode || rawBytes.length < 3) {
+    if (!byteRowMode || bytes.length < 3) {
       return parseString(UTF8_DECODER.decode(bytes), options, deserialize, callback);
     }
-    // The byte scanner strips field-leading BOMs. Its scalar counterpart can do
-    // the same for short callback inputs without initializing the WASM module.
-    if (standard && !isWASMSIMDKnownUnavailable()) {return parseBytesJS(rawBytes, options, deserialize, callback, true);}
+    if (standard && !isWASMSIMDKnownUnavailable()) {return parseScalarBytes(bytes, options, deserialize, callback, true);}
   } else if (standard) {
     if (!callback && !isColumnar && requestedColumns === null &&
         !Array.isArray(options.cast) && hasDenseUTF8(bytes)) {
-      const text = UTF8_DECODER.decode(rawBytes);
-      // The byte readers also recognize a BOM at the start of individual cells.
-      if (!text.includes("\uFEFF")) {return parseString(text, options, deserialize);}
+      return parseString(UTF8_DECODER.decode(bytes), options, deserialize);
     }
     const scanner = getWASMSIMDScanner();
     if (scanner !== null) {
@@ -2537,7 +2536,7 @@ export function parseBytes(
       return text;
     });
   }
-  return parseBytesJS(rawBytes, options, deserialize, callback);
+  return parseScalarBytes(bytes, options, deserialize, callback);
 }
 
 export const CELL_NUM = 0xff_ff_ff_fc;

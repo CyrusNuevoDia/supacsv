@@ -87,7 +87,7 @@ export function parse<T = unknown>(
 function isAsyncIterable<T>(value: T): value is Extract<T, AsyncIterable<CSVEncodeRow>> {
   return (
     value !== null &&
-    typeof value === "object" &&
+    (typeof value === "object" || typeof value === "function") &&
     Symbol.asyncIterator in value &&
     typeof (value as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
   );
@@ -96,7 +96,7 @@ function isAsyncIterable<T>(value: T): value is Extract<T, AsyncIterable<CSVEnco
 function isSyncIterable<T>(value: T): value is Extract<T, Iterable<CSVEncodeRow>> {
   return (
     value !== null &&
-    typeof value === "object" &&
+    (typeof value === "object" || typeof value === "function") &&
     Symbol.iterator in value &&
     typeof (value as Iterable<unknown>)[Symbol.iterator] === "function"
   );

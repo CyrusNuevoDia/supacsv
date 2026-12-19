@@ -21,7 +21,7 @@ export type CSVColumnarEncodeInput = Record<string, Float64Array | ReadonlyArray
  * while rejecting `{}` and arbitrary plain objects so `new CSV({})` still throws.
  */
 export function isColumnarInput<T>(data: T): data is Extract<T, CSVColumnarEncodeInput> {
-  if (data === null || typeof data !== "object") {return false;}
+  if (data === null || (typeof data !== "object" && typeof data !== "function")) {return false;}
   if (Array.isArray(data) || ArrayBuffer.isView(data)) {return false;}
   const record = data as Record<PropertyKey, unknown>;
   if (
@@ -62,6 +62,11 @@ export function encodeUTF8(str: string): Uint8Array {
 
 const BYTES_BATCH_ROWS = 512;
 
+function endsWithHighSurrogate(text: string): boolean {
+  const last = text.charCodeAt(text.length - 1);
+  return last >= 0xd8_00 && last <= 0xdb_ff;
+}
+
 function encodeRangeToBytes<Data, Extra extends Array<unknown>>(
   write: RangeTree<Data, Extra>,
   data: Data,
@@ -77,10 +82,10 @@ function encodeRangeToBytes<Data, Extra extends Array<unknown>>(
     return encodeUTF8(write(data, start, end, useHeader ? header! : "", hasPrefix, formatDecimal, ...extra));
   }
   const firstEnd = start + BYTES_BATCH_ROWS;
-  const firstBytes = encodeUTF8(
-    write(data, start, firstEnd, useHeader ? header! : "", hasPrefix, formatDecimal, ...extra)
-  );
-  if (firstEnd >= end) {return firstBytes;}
+  // A custom cast and newline can put a surrogate pair across a page boundary.
+  const first = write(data, start, firstEnd, useHeader ? header! : "", hasPrefix, formatDecimal, ...extra);
+  let pending = endsWithHighSurrogate(first) ? first.slice(-1) : "";
+  const firstBytes = encodeUTF8(pending ? first.slice(0, -1) : first);
 
   const estPerRow = Math.ceil((firstBytes.byteLength / BYTES_BATCH_ROWS) * 1.15);
   let cap = Math.max(firstBytes.byteLength + 4096, estPerRow * rowCount + 4096);
@@ -91,7 +96,10 @@ function encodeRangeToBytes<Data, Extra extends Array<unknown>>(
 
   for (let r = firstEnd; r < end; r += BYTES_BATCH_ROWS) {
     const stop = Math.min(r + BYTES_BATCH_ROWS, end);
-    const chunkStr = write(data, r, stop, "", true, formatDecimal, ...extra);
+    let chunkStr = write(data, r, stop, "", true, formatDecimal, ...extra);
+    if (pending) {chunkStr = pending + chunkStr;}
+    pending = stop < end && endsWithHighSurrogate(chunkStr) ? chunkStr.slice(-1) : "";
+    if (pending) {chunkStr = chunkStr.slice(0, -1);}
     const maxBytes = chunkStr.length * 3;
     if (offset + maxBytes > cap) {
       out = growUint8Array(out, offset, offset + maxBytes, 4096);
@@ -215,13 +223,39 @@ function resolveHeaderLine(
 
 type CompiledEncodeFn = (value: unknown) => unknown;
 
+type EncodeCell = (value: unknown, column: number) => unknown;
+
+function overlapsSeparator(text: string, token: string): boolean {
+  if (text.includes(token)) {return true;}
+  // A prefix can complete against the next separator (e.g. 1 followed by 11).
+  for (let n = Math.min(text.length, token.length - 1); n > 0; n--) {
+    if (text.endsWith(token.slice(0, n))) {return true;}
+  }
+  return false;
+}
+
+function createSeparatorEncoder(delim: string, nl: string): CompiledEncodeFn {
+  return value => {
+    if (typeof value !== "number" && typeof value !== "boolean") {return encodeCellDefault(value);}
+    const text = String(value);
+    return overlapsSeparator(text, delim) || overlapsSeparator(text, nl) ? escapeCSVString(text) : text;
+  };
+}
+
+// Keep primitive quoting out of the generated numeric and boolean fast paths.
+const PRIMITIVE_CHAR = /[0-9.+eEtrufalsNIniy-]/;
+
 function compileEncodeCasts(
-  cast: ReadonlyArray<unknown>,
+  options: ResolvedEncodeOptions,
   serialize: CSVSerializeMap
-): Array<CompiledEncodeFn> {
+): EncodeCell | null {
+  const quote = PRIMITIVE_CHAR.test(options.cellDelimiter) || PRIMITIVE_CHAR.test(options.lineDelimiter);
+  const cast = options.cast;
+  const fallback = quote ? createSeparatorEncoder(options.cellDelimiter, options.lineDelimiter) : encodeCellDefault;
+  if (!Array.isArray(cast)) {return quote ? fallback : null;}
   const compiled = new Array<CompiledEncodeFn>(cast.length);
   for (let i = 0; i < cast.length; i++) {
-    const entry = cast[i];
+    const entry: unknown = cast[i];
     if (typeof entry === "function") {
       compiled[i] = (entry as (this: CSVSerializeMap, v: unknown) => unknown).bind(serialize);
     } else if (typeof entry === "string") {
@@ -232,10 +266,14 @@ function compileEncodeCasts(
       }
       compiled[i] = (fn as CompiledEncodeFn).bind(serialize);
     } else {
-      compiled[i] = (val: unknown) => encodeCellDefault(val);
+      compiled[i] = fallback;
     }
   }
-  return compiled;
+  if (!quote) {return (value, column) => (compiled[column] ?? fallback)(value);}
+  return (value, column) => {
+    const encoded = (compiled[column] ?? fallback)(value);
+    return typeof encoded === "number" || typeof encoded === "boolean" ? fallback(encoded) : encoded;
+  };
 }
 
 type CompiledObjectTreeFn = ((
@@ -289,7 +327,11 @@ const arrayTreeCache = new Map<string, CompiledArrayTreeFn>();
 const columnarTreeCache = new Map<string, CompiledColumnarTreeFn>();
 
 function propAccessExpr(key: string): string {
-  if (SAFE_IDENT.test(key) && key !== "__proto__") {
+  if (hasPrototypeKey(key)) {
+    const literal = JSON.stringify(key);
+    return `(Object.hasOwn(o, ${literal}) ? o[${literal}] : undefined)`;
+  }
+  if (SAFE_IDENT.test(key)) {
     return `o.${key}`;
   }
   const kLit = JSON.stringify(key)
@@ -2170,15 +2212,14 @@ function encodeArrayRowDefault(row: ReadonlyArray<unknown>, delim: string): stri
 function encodeArrayRowCasts(
   row: ReadonlyArray<unknown>,
   delim: string,
-  compiledCasts: ReadonlyArray<CompiledEncodeFn>,
-  castLen: number
+  encode: EncodeCell
 ): string {
   const rLen = row.length;
   if (rLen === 0) {return "";}
-  const firstVal = 0 < castLen ? compiledCasts[0]!(row[0]) : encodeCellDefault(row[0]);
+  const firstVal = encode(row[0], 0);
   let line = String(firstVal ?? "");
   for (let c = 1; c < rLen; c++) {
-    const val = c < castLen ? compiledCasts[c]!(row[c]) : encodeCellDefault(row[c]);
+    const val = encode(row[c], c);
     line += delim + String(val ?? "");
   }
   return line;
@@ -2270,15 +2311,13 @@ function encodeObjectRowCasts(
   keys: ReadonlyArray<string>,
   kLen: number,
   delim: string,
-  compiledCasts: ReadonlyArray<CompiledEncodeFn>,
-  castLen: number
+  encode: EncodeCell
 ): string {
-  const firstVal =
-    0 < castLen ? compiledCasts[0]!(obj[keys[0]!]) : encodeCellDefault(obj[keys[0]!]);
+  const firstVal = encode(obj[keys[0]!], 0);
   let line = String(firstVal ?? "");
   for (let c = 1; c < kLen; c++) {
     const v = obj[keys[c]!];
-    const encoded = c < castLen ? compiledCasts[c]!(v) : encodeCellDefault(v);
+    const encoded = encode(v, c);
     line += delim + String(encoded ?? "");
   }
   return line;
@@ -2404,7 +2443,7 @@ function encodeBlankRows(count: number, hdr: string, useHeader: boolean, nl: str
 }
 
 function createFallbackArrayWriter(
-  compiledCasts: ReadonlyArray<CompiledEncodeFn> | null,
+  compiledCasts: EncodeCell | null,
   delim: string,
   nl: string
 ): SessionWriter<ReadonlyArray<ReadonlyArray<unknown>>> {
@@ -2412,16 +2451,60 @@ function createFallbackArrayWriter(
     if (compiledCasts === null) {
       return joinRows(start, end, hdr, useHdr, nl, (r) => encodeArrayRowDefault(rows[r]!, delim));
     }
-    const castLen = compiledCasts.length;
     return joinRows(start, end, hdr, useHdr, nl, (r) =>
-      encodeArrayRowCasts(rows[r]!, delim, compiledCasts, castLen)
+      encodeArrayRowCasts(rows[r]!, delim, compiledCasts)
     );
   };
 }
 
+function hasPrototypeKey(key: string): boolean {
+  return key in Object.prototype;
+}
+
+function createGuardedObjectRow(keys: ReadonlyArray<string>, delim: string, encode: EncodeCell) {
+  const readers = keys.map((key, c) => hasPrototypeKey(key)
+    ? (row: Record<string, unknown>) => encode(Object.hasOwn(row, key) ? row[key] : undefined, c)
+    : (row: Record<string, unknown>) => encode(row[key], c));
+  return (row: Record<string, unknown>) => {
+    let line = String(readers[0]!(row) ?? "");
+    for (let c = 1; c < readers.length; c++) {line += delim + String(readers[c]!(row) ?? "");}
+    return line;
+  };
+}
+
+function createObjectWriter(
+  rows: ReadonlyArray<Record<string, unknown>>,
+  keys: ReadonlyArray<string>,
+  compiledCasts: EncodeCell | null,
+  delim: string,
+  nl: string
+): SessionWriter<typeof rows> {
+  const width = keys.length;
+  const guarded = keys.some(hasPrototypeKey);
+  const large = rows.length >= 1024;
+  // Packed and interpreted page writers read properties directly. For guarded
+  // schemas use the generated own-property expressions or their CSP equivalent.
+  const tags = compiledCasts === null && width > 0 && width <= JIT_MAX_KEYS && (!jitDisabled || large)
+    ? guarded ? "x".repeat(width) : inferSchemaTags(rows, rows.length, width, "object", keys)
+    : null;
+  if (tags !== null) {
+    const tree = getObjectTreeEncoder(keys, tags, delim, nl, large && !guarded);
+    if (tree) {return tree;}
+  }
+  if (guarded) {
+    const encode = createGuardedObjectRow(keys, delim, compiledCasts ?? encodeCellDefault);
+    return (data, start, end, hdr, useHdr) =>
+      joinRows(start, end, hdr, useHdr, nl, r => encode(data[r]!));
+  }
+  const fallback = createFallbackObjectWriter(keys, compiledCasts, delim, nl);
+  return compiledCasts === null && width > 0
+    ? wrapInterpretedObjectWriter(fallback, keys, tags, delim, nl, rows.length)
+    : fallback;
+}
+
 function createFallbackObjectWriter(
   keys: ReadonlyArray<string>,
-  compiledCasts: ReadonlyArray<CompiledEncodeFn> | null,
+  compiledCasts: EncodeCell | null,
   delim: string,
   nl: string
 ): SessionWriter<ReadonlyArray<Record<string, unknown>>> {
@@ -2438,9 +2521,8 @@ function createFallbackObjectWriter(
         encodeObjectRowDefault(rows[r]!, keys, kLen, delim)
       );
     }
-    const castLen = compiledCasts.length;
     return joinRows(start, end, hdr, useHdr, nl, (r) =>
-      encodeObjectRowCasts(rows[r]!, keys, kLen, delim, compiledCasts, castLen)
+      encodeObjectRowCasts(rows[r]!, keys, kLen, delim, compiledCasts)
     );
   };
 }
@@ -2482,9 +2564,7 @@ export function createEncodeSession(
   const headerOpt = options.header;
   const sample: unknown = data[0];
   const isArrayMode = arrayRows ?? Array.isArray(sample);
-  const compiledCasts = Array.isArray(options.cast)
-    ? compileEncodeCasts(options.cast, serialize)
-    : null;
+  const compiledCasts = compileEncodeCasts(options, serialize);
 
   const objectKeys = extractObjectKeys(sample, headerOpt, isArrayMode, explicitObjectKeys);
 
@@ -2506,26 +2586,9 @@ export function createEncodeSession(
 
   if (objectKeys !== null) {
     const objData = data as ReadonlyArray<Record<string, unknown>>;
-    const keys = objectKeys;
-    const kLen = keys.length;
-    const schemaTags =
-      compiledCasts === null && kLen > 0 && kLen <= JIT_MAX_KEYS && (!jitDisabled || len >= 1024)
-        ? inferSchemaTags(objData, objData.length, keys.length, "object", keys)
-        : null;
-    const objTreeFn =
-      schemaTags !== null
-        ? getObjectTreeEncoder(keys, schemaTags, delim, nl, len >= 1024)
-        : null;
-
-    const fallbackWrite = createFallbackObjectWriter(keys, compiledCasts, delim, nl);
-
-    const write: SessionWriter<typeof objData> =
-      objTreeFn ??
-      (compiledCasts === null && kLen > 0
-        ? wrapInterpretedObjectWriter(fallbackWrite, keys, schemaTags, delim, nl, len)
-        : fallbackWrite);
+    const write = createObjectWriter(objData, objectKeys, compiledCasts, delim, nl);
     const asciiBoundary = compiledCasts === null && isAsciiStr(delim) && isAsciiStr(nl);
-    return createRangeSession(len, nl, keys, header, objData, delim, write, asciiBoundary);
+    return createRangeSession(len, nl, objectKeys, header, objData, delim, write, asciiBoundary);
   }
 
   return {
@@ -2605,15 +2668,14 @@ function encodeColumnarRowCasts(
   cLen: number,
   rowIdx: number,
   delim: string,
-  compiledCasts: ReadonlyArray<CompiledEncodeFn>,
-  castLen: number
+  encode: EncodeCell
 ): string {
   const firstRaw = cols[0]![rowIdx];
-  const firstVal = 0 < castLen ? compiledCasts[0]!(firstRaw) : encodeCellDefault(firstRaw);
+  const firstVal = encode(firstRaw, 0);
   let line = String(firstVal ?? "");
   for (let c = 1; c < cLen; c++) {
     const raw = cols[c]![rowIdx];
-    const encoded = c < castLen ? compiledCasts[c]!(raw) : encodeCellDefault(raw);
+    const encoded = encode(raw, c);
     line += delim + String(encoded ?? "");
   }
   return line;
@@ -2634,9 +2696,7 @@ export function createColumnarEncodeSession(
   }
 
   const headerOpt = options.header;
-  const compiledCasts = Array.isArray(options.cast)
-    ? compileEncodeCasts(options.cast, serialize)
-    : null;
+  const compiledCasts = compileEncodeCasts(options, serialize);
 
   const header = resolveHeaderLine(headerOpt, keys, delim);
 
@@ -2653,9 +2713,8 @@ export function createColumnarEncodeSession(
         encodeColumnarRowDefault(data, cLen, r, delim)
       );
     }
-    const castLen = compiledCasts.length;
     return joinRows(start, end, hdr, useHdr, nl, (r) =>
-      encodeColumnarRowCasts(data, cLen, r, delim, compiledCasts, castLen)
+      encodeColumnarRowCasts(data, cLen, r, delim, compiledCasts)
     );
   });
   const asciiBoundary = compiledCasts === null && isAsciiStr(delim) && isAsciiStr(nl);
@@ -2672,28 +2731,19 @@ export function extractColumnarLayout(
   data: CSVColumnarEncodeInput,
   headerOpt: boolean | ReadonlyArray<string>
 ): ColumnarLayout {
-  const keys = Array.isArray(headerOpt)
-    ? (headerOpt as ReadonlyArray<string>).slice()
-    : Object.keys(data);
-  const columns = new Array<Float64Array | ReadonlyArray<unknown>>(keys.length);
+  const keys = Object.keys(data);
   let rowCount = 0;
-  for (let i = 0; i < keys.length; i++) {
-    const col = data[keys[i]!];
-    if (col !== undefined) {
-      columns[i] = col;
-      if (col.length > rowCount) {rowCount = col.length;}
-    } else {
-      columns[i] = [];
-    }
-  }
-  // If explicit header omitted all existing keys, still inspect existing columns for rowCount.
-  if (rowCount === 0 && Array.isArray(headerOpt)) {
-    for (const key of Object.keys(data)) {
-      const col = data[key];
-      if (col && col.length > rowCount) {rowCount = col.length;}
-    }
-  }
-  return { keys, columns, rowCount };
+  const columns = keys.map(key => {
+    const column = data[key]!;
+    rowCount = Math.max(rowCount, column.length);
+    return column;
+  });
+  if (!Array.isArray(headerOpt)) {return { keys, columns, rowCount };}
+
+  // Projection changes field order and width, never the number of records.
+  const byKey = new Map(keys.map((key, i) => [key, columns[i]!]));
+  const selected = (headerOpt as ReadonlyArray<string>).slice();
+  return { keys: selected, columns: selected.map(key => byKey.get(key) ?? []), rowCount };
 }
 
 function encodeAll(
@@ -2733,9 +2783,7 @@ export function encodeData(
     }
     const delim = options.cellDelimiter;
     const headerOpt = options.header;
-    const compiledCasts = Array.isArray(options.cast)
-      ? compileEncodeCasts(options.cast, serialize)
-      : null;
+    const compiledCasts = compileEncodeCasts(options, serialize);
     let lineIdx = 0;
     if (headerOpt) {
       const headerFields = Array.isArray(headerOpt)
@@ -2757,10 +2805,9 @@ export function encodeData(
         callback(encodeColumnarRowDefault(columns, cLen, r, delim), lineIdx++);
       }
     } else {
-      const castLen = compiledCasts.length;
       for (let r = 0; r < rowCount; r++) {
         callback(
-          encodeColumnarRowCasts(columns, cLen, r, delim, compiledCasts, castLen),
+          encodeColumnarRowCasts(columns, cLen, r, delim, compiledCasts),
           lineIdx++
         );
       }
@@ -2777,9 +2824,7 @@ export function encodeData(
   const headerOpt = options.header;
   const sample: unknown = (data as ReadonlyArray<unknown>)[0];
   const isArrayMode = Array.isArray(sample);
-  const compiledCasts = Array.isArray(options.cast)
-    ? compileEncodeCasts(options.cast, serialize)
-    : null;
+  const compiledCasts = compileEncodeCasts(options, serialize);
 
   const objectKeys = extractObjectKeys(sample, headerOpt, isArrayMode);
 
@@ -2800,9 +2845,8 @@ export function encodeData(
         callback(encodeArrayRowDefault(arrData[r]!, delim), lineIdx++);
       }
     } else {
-      const castLen = compiledCasts.length;
       for (let r = 0; r < len; r++) {
-        callback(encodeArrayRowCasts(arrData[r]!, delim, compiledCasts, castLen), lineIdx++);
+        callback(encodeArrayRowCasts(arrData[r]!, delim, compiledCasts), lineIdx++);
       }
     }
     return undefined;
@@ -2815,6 +2859,11 @@ export function encodeData(
       for (let r = 0; r < len; r++) {
         callback("", lineIdx++);
       }
+      return undefined;
+    }
+    if (objectKeys.some(hasPrototypeKey)) {
+      const encode = createGuardedObjectRow(objectKeys, delim, compiledCasts ?? encodeCellDefault);
+      for (let r = 0; r < len; r++) {callback(encode(objData[r]!), lineIdx++);}
       return undefined;
     }
     if (compiledCasts === null) {
@@ -2831,10 +2880,9 @@ export function encodeData(
       }
       return undefined;
     }
-    const castLen = compiledCasts.length;
     for (let r = 0; r < len; r++) {
       callback(
-        encodeObjectRowCasts(objData[r]!, objectKeys, kLen, delim, compiledCasts, castLen),
+        encodeObjectRowCasts(objData[r]!, objectKeys, kLen, delim, compiledCasts),
         lineIdx++
       );
     }
@@ -2921,9 +2969,7 @@ export function createStreamEncodeSession(
     delim = resolved.cellDelimiter;
     const sample: unknown = batch[0];
     const isArrayMode = Array.isArray(sample);
-    const compiledCasts = Array.isArray(resolved.cast)
-      ? compileEncodeCasts(resolved.cast, serialize)
-      : null;
+    const compiledCasts = compileEncodeCasts(resolved, serialize);
     asciiBoundary = compiledCasts === null && isAsciiStr(delim) && isAsciiStr(lineDelimiter);
     const objectKeys = extractObjectKeys(sample, resolved.header, isArrayMode);
     header = resolveHeaderLine(resolved.header, objectKeys, delim);
@@ -2943,23 +2989,7 @@ export function createStreamEncodeSession(
 
     if (objectKeys !== null) {
       const objData = batch as ReadonlyArray<Record<string, unknown>>;
-      const keys = objectKeys;
-      const kLen = keys.length;
-      const schemaTags =
-        compiledCasts === null && kLen > 0 && kLen <= JIT_MAX_KEYS && (!jitDisabled || batch.length >= 1024)
-          ? inferSchemaTags(objData, objData.length, kLen, "object", keys)
-          : null;
-      // Streaming iterables routinely produce many batches; enable large-table writers
-      // immediately when batch.length >= 1024 (e.g. STREAM_ENCODE_CHUNK_ROWS = 2000).
-      const objTreeFn =
-        schemaTags !== null
-          ? getObjectTreeEncoder(keys, schemaTags, delim, lineDelimiter, batch.length >= 1024)
-          : null;
-      const fallbackWrite = createFallbackObjectWriter(keys, compiledCasts, delim, lineDelimiter);
-      write = (objTreeFn ??
-        (compiledCasts === null && kLen > 0
-          ? wrapInterpretedObjectWriter(fallbackWrite, keys, schemaTags, delim, lineDelimiter, batch.length)
-          : fallbackWrite)) as SessionWriter<ReadonlyArray<unknown>>;
+      write = createObjectWriter(objData, objectKeys, compiledCasts, delim, lineDelimiter) as SessionWriter<ReadonlyArray<unknown>>;
     }
   };
 

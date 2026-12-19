@@ -20,6 +20,21 @@ export interface WASMSIMDScanner {
   castTags(eventCount: number): void;
 }
 
+let scannerInUse = false;
+
+// A stream acquired before a callback may be resumed inside it. Only that case
+// needs a snapshot. Fresh nested parses cannot acquire the active scanner.
+export function enterWASMScan(scanner: WASMSIMDScanner): Uint8Array | null {
+  if (scannerInUse) {return scanner.memoryU8.slice();}
+  scannerInUse = true;
+  return null;
+}
+
+export function leaveWASMScan(scanner: WASMSIMDScanner, snapshot: Uint8Array | null): void {
+  if (snapshot) {scanner.memoryU8.set(snapshot);}
+  else {scannerInUse = false;}
+}
+
 let cachedAttempted = false;
 let cachedScanner: WASMSIMDScanner | null = null;
 
@@ -69,6 +84,7 @@ export function getCompiledScannerModule(): WebAssembly.Module | null {
  * Returns null transparently if WebAssembly SIMD128 is unsupported or blocked by CSP.
  */
 export function getWASMSIMDScanner(module?: WebAssembly.Module): WASMSIMDScanner | null {
+  if (scannerInUse) {return null;}
   if (cachedAttempted) {return cachedScanner;}
   cachedAttempted = true;
 

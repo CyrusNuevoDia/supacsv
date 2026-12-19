@@ -1,20 +1,21 @@
 export const CELL_DELIMITERS = [",", ";", "\t", "|", "^"] as const;
 export const LINE_DELIMITERS = ["\r\n", "\r", "\n"] as const;
 
-const SAMPLE_BYTE_LIMIT = 8192;
+export const SAMPLE_BYTE_LIMIT = 8192;
 const SAMPLE_LINE_LIMIT = 20;
 
-function detectLine(length: number, codeAt: (index: number) => number): string {
-  const limit = Math.min(length, SAMPLE_BYTE_LIMIT);
+function detectLine(length: number, codeAt: (index: number) => number, start: number, delimiter?: string): string {
+  const limit = Math.min(length, start + SAMPLE_BYTE_LIMIT);
   let inQuotes = false;
 
-  for (let i = 0; i < limit; i++) {
+  for (let i = start; i < limit; i++) {
     const ch = codeAt(i);
     if (ch === 34) {
-      if (inQuotes && i + 1 < limit && codeAt(i + 1) === 34) {
-        i++;
-      } else {
-        inQuotes = !inQuotes;
+      if (inQuotes) {
+        if (codeAt(i + 1) === 34) {i++;}
+        else {inQuotes = false;}
+      } else if (i === start || (delimiter ? followsToken(i, codeAt, delimiter) : DELIM_MAP[codeAt(i - 1)])) {
+        inQuotes = true;
       }
       continue;
     }
@@ -22,20 +23,34 @@ function detectLine(length: number, codeAt: (index: number) => number): string {
     if (ch === 13) {
       return i + 1 < length && codeAt(i + 1) === 10 ? "\r\n" : "\r";
     }
-    if (ch === 10) {
-      return "\n";
-    }
+    if (ch === 10) {return "\n";}
   }
 
   return "\r\n";
 }
 
-export function detectLineDelimiter(text: string): string {
-  return detectLine(text.length, i => text.charCodeAt(i));
+function followsToken(index: number, codeAt: (index: number) => number, token: string): boolean {
+  for (let i = 0; i < token.length; i++) {
+    if (codeAt(index - token.length + i) !== token.charCodeAt(i)) {return false;}
+  }
+  return true;
 }
 
-export function detectLineDelimiterBytes(bytes: Uint8Array): string {
-  return detectLine(bytes.length, i => bytes[i]!);
+// Public detectors receive a file. Whole and streaming readers pass offset zero
+// because their sample already starts after the file signature and skipped rows.
+function byteStart(bytes: Uint8Array): number {
+  return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+}
+
+export function detectLineDelimiter(text: string, delimiter?: string, start = text.charCodeAt(0) === 0xfe_ff ? 1 : 0): string {
+  return detectLine(text.length, i => text.charCodeAt(i), start, delimiter);
+}
+
+export function detectLineDelimiterBytes(bytes: Uint8Array, delimiter?: string, start = byteStart(bytes)): string {
+  if (delimiter && /[\u0080-\uffff]/.test(delimiter)) {
+    return detectLineDelimiter(sampleDecoder.decode(bytes.subarray(start, start + SAMPLE_BYTE_LIMIT)), delimiter, 0);
+  }
+  return detectLine(bytes.length, i => bytes[i]!, start, delimiter);
 }
 
 const DELIM_CODES = [44, 59, 9, 124, 94] as const; // , ; \t | ^
@@ -57,12 +72,15 @@ const SCRATCH_CONSISTENT_LINES = /*#__PURE__*/ new Int32Array(5);
 function pickBestDelimiter(
   totals: Int32Array,
   consistentLines: Int32Array,
-  lineCount: number
+  lineCount: number,
+  excluded: string
 ): string {
-  let bestIdx = 0;
+  let bestIdx = -1;
   let bestScore = -1;
 
   for (let i = 0; i < DELIM_CODES.length; i++) {
+    if (excluded.includes(CELL_DELIMITERS[i]!)) {continue;}
+    if (bestIdx < 0) {bestIdx = i;}
     const total = totals[i]!;
     if (total === 0) {continue;}
     // Reward delimiters that appear consistently across lines over raw count
@@ -74,7 +92,7 @@ function pickBestDelimiter(
     }
   }
 
-  return CELL_DELIMITERS[bestIdx]!;
+  return CELL_DELIMITERS[bestIdx] ?? ",";
 }
 
 function recordDelimiterLine(
@@ -99,12 +117,13 @@ function recordDelimiterLine(
   }
 }
 
-export function detectCellDelimiter(text: string, _lineDelimiter: string): string {
-  let start = text.charCodeAt(0) === 0xfe_ff ? 1 : 0;
+export function detectCellDelimiter(text: string, lineDelimiter: string, start = text.charCodeAt(0) === 0xfe_ff ? 1 : 0): string {
   while (text.charCodeAt(start) === 10 || text.charCodeAt(start) === 13) {start++;}
   const limit = Math.min(text.length, start + SAMPLE_BYTE_LIMIT);
+  const custom = lineDelimiter && lineDelimiter !== "\n" && lineDelimiter !== "\r" && lineDelimiter !== "\r\n" ? lineDelimiter : "";
+  const first = custom.charCodeAt(0);
   // A sample with no alternative candidate can only score comma or fall back to it.
-  if (!/[;\t|^]/.test(text.slice(start, limit))) {return ",";}
+  if (!custom.includes(",") && !/[;\t|^]/.test(text.slice(start, limit))) {return ",";}
   const totals = SCRATCH_TOTALS;
   const lineCounts = SCRATCH_LINE_COUNTS;
   const firstLineCounts = SCRATCH_FIRST_LINE_COUNTS;
@@ -117,11 +136,14 @@ export function detectCellDelimiter(text: string, _lineDelimiter: string): strin
   let inQuotes = false;
   let lineHasContent = false;
   let linesSeen = 0;
+  let lineStart = start;
 
   for (let i = start; i < limit; i++) {
     const ch = text.charCodeAt(i);
-    if (!inQuotes && (ch === 13 || ch === 10)) {
-      if (ch === 13 && i + 1 < limit && text.charCodeAt(i + 1) === 10) {i++;}
+    if (!inQuotes && (custom ? ch === first && text.startsWith(custom, i) : ch === 13 || ch === 10)) {
+      if (custom) {i += custom.length - 1;}
+      else if (ch === 13 && i + 1 < limit && text.charCodeAt(i + 1) === 10) {i++;}
+      lineStart = i + 1;
       if (lineHasContent) {
         recordDelimiterLine(linesSeen, lineCounts, firstLineCounts, consistentLines);
         lineCounts.fill(0);
@@ -134,7 +156,7 @@ export function detectCellDelimiter(text: string, _lineDelimiter: string): strin
     if (ch === 34) {
       if (inQuotes && i + 1 < limit && text.charCodeAt(i + 1) === 34) {
         i++;
-      } else {
+      } else if (inQuotes || i === lineStart || DELIM_MAP[text.charCodeAt(i - 1)]) {
         inQuotes = !inQuotes;
       }
       continue;
@@ -160,15 +182,13 @@ export function detectCellDelimiter(text: string, _lineDelimiter: string): strin
     }
   }
 
-  return pickBestDelimiter(totals, consistentLines, linesSeen);
+  return pickBestDelimiter(totals, consistentLines, linesSeen, custom);
 }
 
-// All candidate delimiters, quotes and line breaks are ASCII. Decoding an
-// already-bounded UTF-8 sample preserves those characters, including on malformed input.
-const sampleDecoder = /*#__PURE__*/ new TextDecoder();
+// Decode only the bounded sample so custom record separators can be non-ASCII.
+const sampleDecoder = /*#__PURE__*/ new TextDecoder("utf-8", { ignoreBOM: true });
 
-export function detectCellDelimiterBytes(bytes: Uint8Array, lineDelimiter: string): string {
-  let start = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+export function detectCellDelimiterBytes(bytes: Uint8Array, lineDelimiter: string, start = byteStart(bytes)): string {
   while (bytes[start] === 10 || bytes[start] === 13) {start++;}
-  return detectCellDelimiter(sampleDecoder.decode(bytes.subarray(start, start + SAMPLE_BYTE_LIMIT)), lineDelimiter);
+  return detectCellDelimiter(sampleDecoder.decode(bytes.subarray(start, start + SAMPLE_BYTE_LIMIT)), lineDelimiter, 0);
 }

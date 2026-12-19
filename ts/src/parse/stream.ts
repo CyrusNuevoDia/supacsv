@@ -1,13 +1,14 @@
 import { compileParseCasts } from "./cast";
 import {
+  SAMPLE_BYTE_LIMIT,
   detectCellDelimiter,
   detectCellDelimiterBytes,
   detectLineDelimiter,
   detectLineDelimiterBytes,
 } from "./detect";
-import { createWASMStreamParser, parseBytes, skipRowsBytes, skipRowsString } from './bytes';
+import { createWASMStreamParser, isBlankBytes, parseBytes, skipRowsBytes, skipRowsString, stripBOMBytes } from './bytes';
 import type { WASMStreamParser } from './bytes';
-import { createStringStreamState, parseStringChunk } from "./string";
+import { createStringStreamState, isBlankString, parseStringChunk } from "./string";
 import type {
   CSVDeserializeMap,
   CSVOptions,
@@ -125,40 +126,14 @@ function* stringSlices(text: string, size: number, align: boolean): IterableIter
   }
 }
 
-function stripLeadingBOMBytes(bytes: Uint8Array): Uint8Array {
-  if (
-    bytes.length >= 3 &&
-    bytes[0] === 0xef &&
-    bytes[1] === 0xbb &&
-    bytes[2] === 0xbf
-  ) {
-    return bytes.subarray(3);
-  }
-  return bytes;
-}
-
-function hasNonBlankByte(bytes: Uint8Array): boolean {
-  for (let i = 0, len = bytes.length; i < len; i++) {
-    if (bytes[i]! > 32) {return true;}
-  }
-  return false;
-}
-
-function hasNonBlankChar(text: string): boolean {
-  for (let i = 0, len = text.length; i < len; i++) {
-    if (text.charCodeAt(i) > 32) {return true;}
-  }
-  return false;
-}
-
 function resolveOptionsFromBytes(
   sample: Uint8Array,
   options: CSVOptions
 ): ResolvedParseOptions {
   const header = options.header ?? true;
   const cast = options.cast ?? true;
-  const lineDelimiter = options.newline || detectLineDelimiterBytes(sample);
-  const cellDelimiter = options.delimiter || detectCellDelimiterBytes(sample, lineDelimiter);
+  const lineDelimiter = options.newline || detectLineDelimiterBytes(sample, options.delimiter, 0);
+  const cellDelimiter = options.delimiter || detectCellDelimiterBytes(sample, lineDelimiter, 0);
   return { header, cast, lineDelimiter, cellDelimiter, columns: options.columns };
 }
 
@@ -168,8 +143,8 @@ function resolveOptionsFromString(
 ): ResolvedParseOptions {
   const header = options.header ?? true;
   const cast = options.cast ?? true;
-  const lineDelimiter = options.newline || detectLineDelimiter(sample);
-  const cellDelimiter = options.delimiter || detectCellDelimiter(sample, lineDelimiter);
+  const lineDelimiter = options.newline || detectLineDelimiter(sample, options.delimiter, 0);
+  const cellDelimiter = options.delimiter || detectCellDelimiter(sample, lineDelimiter, 0);
   return { header, cast, lineDelimiter, cellDelimiter, columns: options.columns };
 }
 
@@ -188,7 +163,6 @@ class StringStreamSplitter {
   private scanIdx = 0;
   private inQuote = false;
   private atCellStart = true;
-  private seenContent = false;
   private readonly state;
   private readonly delim: string;
   private readonly delimLen: number;
@@ -201,8 +175,7 @@ class StringStreamSplitter {
   constructor(
     private readonly opts: ResolvedParseOptions,
     private readonly deserialize: CSVDeserializeMap,
-    callback: (row: unknown, index: number) => void,
-    private readonly stripCellBOM = false
+    callback: (row: unknown, index: number) => void
   ) {
     this.state = createStringStreamState(opts, callback);
     this.delim = opts.cellDelimiter;
@@ -219,14 +192,6 @@ class StringStreamSplitter {
     if (chunk.length === 0) {return;}
 
     const text = this.carry.length === 0 ? chunk : this.carry + chunk;
-    if (!this.seenContent) {
-      if (!hasNonBlankChar(chunk)) {
-        this.carry = text;
-        return;
-      }
-      this.seenContent = true;
-    }
-
     const len = text.length;
     const { standardNewline, delimLen, delim0, nlLen, nl0, delim, nl } = this;
 
@@ -341,6 +306,26 @@ class StringStreamSplitter {
           continue;
         }
 
+        // The field parser skips empty records at row start. Within a row,
+        // a delimiter wins, including when its prefix is a whole newline.
+        if (ch === delim0) {
+          if (ch === nl0 && i === lastSafeSplit && (i !== 0 || this.fragments.length === 0)) {
+            if (len - i < nlLen && nl.startsWith(text.slice(i))) {break;}
+            if (text.startsWith(nl, i)) {
+              i += nlLen;
+              lastSafeSplit = i;
+              atCellStart = true;
+              continue;
+            }
+          }
+          if (len - i < delimLen && delim.startsWith(text.slice(i))) {break;}
+          if (delimLen === 1 || text.startsWith(delim, i)) {
+            atCellStart = true;
+            i += delimLen;
+            continue;
+          }
+        }
+
         if (standardNewline) {
           if (ch === 10) {
             i++;
@@ -358,26 +343,11 @@ class StringStreamSplitter {
             continue;
           }
         } else if (ch === nl0) {
-          if (len - i < nlLen) {break;}
+          if (len - i < nlLen && nl.startsWith(text.slice(i))) {break;}
           if (text.startsWith(nl, i)) {
             i += nlLen;
             lastSafeSplit = i;
             atCellStart = true;
-            continue;
-          }
-        }
-
-        if (delimLen === 1) {
-          if (ch === delim0) {
-            atCellStart = true;
-            i++;
-            continue;
-          }
-        } else if (ch === delim0) {
-          if (len - i < delimLen) {break;}
-          if (text.startsWith(delim, i)) {
-            atCellStart = true;
-            i += delimLen;
             continue;
           }
         }
@@ -411,20 +381,11 @@ class StringStreamSplitter {
       text = this.fragments.join("");
       this.fragments.length = 0;
     }
-    if (this.stripCellBOM && text.includes("\uFEFF")) {
-      this.state.stripCellBOM = true;
-      try {
-        parseStringChunk(text, this.opts, this.deserialize, this.state);
-      } finally {
-        this.state.stripCellBOM = false;
-      }
-    } else {
-      parseStringChunk(text, this.opts, this.deserialize, this.state);
-    }
+    parseStringChunk(text, this.opts, this.deserialize, this.state);
   }
 
   finish(): void {
-    if (this.seenContent && (this.carry.length > 0 || this.fragments.length > 0)) {
+    if (this.carry.length > 0 || this.fragments.length > 0) {
       this.parseComplete(this.carry);
     }
     this.carry = "";
@@ -437,10 +398,13 @@ class StringStreamSplitter {
 class ChunkStreamMachine {
   private mode: "unset" | "bytes-init" | "bytes-wasm" | "bytes-decode" | "string-init" | "string" = "unset";
   private readonly needDetect: boolean;
+  private readonly blankDelimiter: string;
   private byteInitBuffer = EMPTY_BYTES;
   private byteInitLen = 0;
   private bomStripped = false;
   private seenNonBlank = false;
+  private sampleStart = -1;
+  private probeOffset = 0;
   private wasmParser: WASMStreamParser | null = null;
   private textDecoder: FastUTF8StreamDecoder | null = null;
   private stringSample = "";
@@ -449,6 +413,7 @@ class ChunkStreamMachine {
   private skipRemaining: number;
   private skipInQuote = false;
   private skipPendingCR = false;
+  private skipFieldStart = true;
   private skipByteTail: Uint8Array = EMPTY_BYTES;
   private skipStringTail = "";
   private readonly skipLineDelim: string | undefined;
@@ -463,6 +428,8 @@ class ChunkStreamMachine {
     private maxBatchSize = Infinity
   ) {
     this.needDetect = !options.newline || !options.delimiter;
+    // Tab is the only auto-detected delimiter made entirely of whitespace.
+    this.blankDelimiter = options.delimiter || "\t";
     this.skipRemaining =
       options.skip !== undefined && options.skip > 0 ? Math.floor(options.skip) : 0;
     this.skipLineDelim = options.newline;
@@ -505,7 +472,7 @@ class ChunkStreamMachine {
       const size = Math.min(ROW_BATCH_SIZE / 2, this.maxBatchSize) - buffered;
       const head = typeof chunk === "string" ? chunk.slice(0, size) : chunk.subarray(0, size);
       // A split UTF-8 BOM alone cannot start the parser.
-      if (typeof head === "string" ? hasNonBlankChar(head) : hasNonBlankByte(head.subarray(3))) {
+      if (typeof head === "string" ? !isBlankString(head, this.blankDelimiter) : !isBlankBytes(head.subarray(3), this.blankDelimiter)) {
         this.push(head);
         const tail = typeof chunk === "string" ? chunk.slice(size) : chunk.subarray(size);
         if (this.maxBatchSize === Infinity) {this.push(tail);}
@@ -605,17 +572,44 @@ class ChunkStreamMachine {
       this.skipRemaining,
       this.skipInQuote,
       this.skipPendingCR,
-      this.skipLineDelim
+      this.skipLineDelim,
+      this.options.delimiter,
+      this.skipFieldStart
     );
     this.skipRemaining = res.remaining;
     this.skipInQuote = res.inQuote;
     this.skipPendingCR = res.pendingCR;
+    this.skipFieldStart = res.fieldStart;
     if (partial && res.remaining > 0 && res.offset < skipBuf.length) {
-      this.skipByteTail = skipBuf.slice(res.offset);
+      this.skipByteTail = Uint8Array.from(skipBuf.subarray(res.offset));
       return null;
     }
     if (res.remaining > 0 || res.offset >= skipBuf.length) {return null;}
     return skipBuf.subarray(res.offset);
+  }
+
+  // A full buffer can still end halfway through the first useful record.
+  // Resume the quote-aware probe on each push, bounded like whole-file detection.
+  private sampleReady(sample: string | Uint8Array): boolean {
+    if (!this.needDetect) {return true;}
+    if (this.sampleStart < 0) {
+      let start = 0;
+      if (typeof sample === "string") {
+        while (sample.charCodeAt(start) === 10 || sample.charCodeAt(start) === 13) {start++;}
+      } else {
+        while (sample[start] === 10 || sample[start] === 13) {start++;}
+      }
+      this.sampleStart = this.probeOffset = start;
+    }
+    if (sample.length - this.sampleStart >= SAMPLE_BYTE_LIMIT) {return true;}
+    const { newline, delimiter } = this.options;
+    const res = typeof sample === "string"
+      ? skipRowsString(sample.slice(this.probeOffset), 1, this.skipInQuote, false, newline, delimiter, this.skipFieldStart)
+      : skipRowsBytes(sample.subarray(this.probeOffset), 1, this.skipInQuote, false, newline, delimiter, this.skipFieldStart);
+    this.probeOffset += res.offset;
+    this.skipInQuote = res.inQuote;
+    this.skipFieldStart = res.fieldStart;
+    return res.remaining === 0;
   }
 
   private pushBytes(chunk: Uint8Array): void {
@@ -633,7 +627,7 @@ class ChunkStreamMachine {
           this.bufferBytes(chunk);
           return;
         }
-        skipBuf = stripLeadingBOMBytes(this.takeBytes(chunk));
+        skipBuf = stripBOMBytes(this.takeBytes(chunk));
         this.bomStripped = true;
       }
       const rest = this.advanceByteSkip(skipBuf, true);
@@ -642,28 +636,33 @@ class ChunkStreamMachine {
     }
 
     const minBootstrap = this.needDetect ? DETECT_SAMPLE_LIMIT : 3;
-    // Once the bootstrap threshold has been reached, only an entirely blank
-    // prefix can still be waiting here. Check each new chunk once.
-    const blankPrefix = this.byteInitLen >= minBootstrap;
-    if (
-      this.byteInitLen + chunk.length < minBootstrap ||
-      (blankPrefix && !hasNonBlankByte(chunk))
-    ) {
+    if (this.byteInitLen + chunk.length < minBootstrap ||
+        (this.byteInitLen >= minBootstrap && !this.seenNonBlank && isBlankBytes(chunk, this.blankDelimiter))) {
       this.bufferBytes(chunk);
       return;
     }
 
-    let buf = this.takeBytes(chunk);
-    if (!this.bomStripped) {
-      buf = stripLeadingBOMBytes(buf);
-      this.bomStripped = true;
+    let buf = chunk;
+    if (this.byteInitLen > 0) {
+      this.bufferBytes(chunk);
+      buf = this.byteInitBuffer.subarray(0, this.byteInitLen);
     }
-    if (!blankPrefix && !hasNonBlankByte(buf)) {
-      this.bufferBytes(buf);
+    if (!this.bomStripped) {
+      buf = stripBOMBytes(buf);
+      this.bomStripped = true;
+      if (this.byteInitLen > 0 && buf.length !== this.byteInitLen) {
+        this.byteInitBuffer = this.byteInitBuffer.subarray(3);
+        this.byteInitLen = buf.length;
+      }
+    }
+    if (!this.seenNonBlank) {this.seenNonBlank = !isBlankBytes(buf, this.blankDelimiter);}
+    if (!this.seenNonBlank || !this.sampleReady(buf)) {
+      if (this.byteInitLen === 0) {this.bufferBytes(buf);}
       return;
     }
 
-    this.seenNonBlank = true;
+    this.byteInitBuffer = EMPTY_BYTES;
+    this.byteInitLen = 0;
     this.startBytesPipeline(buf, false);
   }
 
@@ -712,8 +711,7 @@ class ChunkStreamMachine {
       this.stringSplitter = new StringStreamSplitter(
         resolvedOpts,
         this.deserialize,
-        this.emitRow,
-        denseUTF8
+        this.emitRow
       );
       this.mode = "bytes-decode";
     }
@@ -755,11 +753,14 @@ class ChunkStreamMachine {
         this.skipRemaining,
         this.skipInQuote,
         this.skipPendingCR,
-        this.skipLineDelim
+        this.skipLineDelim,
+        this.options.delimiter,
+        this.skipFieldStart
       );
       this.skipRemaining = res.remaining;
       this.skipInQuote = res.inQuote;
       this.skipPendingCR = res.pendingCR;
+      this.skipFieldStart = res.fieldStart;
       if (res.remaining > 0 && res.offset < skipText.length) {
         this.skipStringTail = skipText.slice(res.offset);
         return;
@@ -768,12 +769,12 @@ class ChunkStreamMachine {
       chunk = skipText.slice(res.offset);
     }
     this.stringSample += chunk;
-    if (!this.seenNonBlank && hasNonBlankChar(chunk)) {
+    if (!this.seenNonBlank && !isBlankString(chunk, this.blankDelimiter)) {
       this.seenNonBlank = true;
     }
 
     const minChars = this.needDetect ? DETECT_SAMPLE_LIMIT : 1;
-    if (!this.seenNonBlank || this.stringSample.length < minChars) {
+    if (!this.seenNonBlank || this.stringSample.length < minChars || !this.sampleReady(this.stringSample)) {
       return;
     }
 
@@ -805,11 +806,11 @@ class ChunkStreamMachine {
     ) {
       let skipBuf = this.takeBytes(EMPTY_BYTES);
       if (!this.bomStripped) {
-        skipBuf = stripLeadingBOMBytes(skipBuf);
+        skipBuf = stripBOMBytes(skipBuf);
         this.bomStripped = true;
       }
       const rest = this.advanceByteSkip(skipBuf, false);
-      if (rest === null || !hasNonBlankByte(rest)) {return;}
+      if (rest === null || isBlankBytes(rest, this.blankDelimiter)) {return;}
       this.startBytesPipeline(rest, true);
       return;
     }
@@ -817,14 +818,13 @@ class ChunkStreamMachine {
     if (this.skipRemaining > 0) {return;}
 
     if (this.mode === "bytes-init") {
-      const minBootstrap = this.needDetect ? DETECT_SAMPLE_LIMIT : 3;
-      if (this.byteInitLen === 0 || this.byteInitLen >= minBootstrap) {return;}
+      if (this.byteInitLen === 0) {return;}
       let buf = this.takeBytes(EMPTY_BYTES);
       if (!this.bomStripped) {
-        buf = stripLeadingBOMBytes(buf);
+        buf = stripBOMBytes(buf);
         this.bomStripped = true;
       }
-      if (!hasNonBlankByte(buf)) {return;}
+      if (isBlankBytes(buf, this.blankDelimiter)) {return;}
       this.startBytesPipeline(buf, true);
       return;
     }
@@ -845,8 +845,9 @@ class ChunkStreamMachine {
     }
 
     if (this.mode === "string-init") {
-      if (!this.seenNonBlank || this.stringSample.length === 0) {return;}
       const sample = this.stringSample;
+      // A whitespace delimiter can be split across individually blank chunks.
+      if (!this.seenNonBlank && isBlankString(sample, this.blankDelimiter)) {return;}
       this.stringSample = "";
       const opts = resolveOptionsFromString(sample, this.options);
       parseStringChunk(sample, opts, this.deserialize, createStringStreamState(opts, this.emitRow));
@@ -884,19 +885,19 @@ function isNodeReadable(source: CSVStreamInput): source is NodeReadableLike & CS
 }
 
 type ClassifiedSource =
-  | { isAsync: false; iter: Iterator<Uint8Array | string> }
-  | { isAsync: true; iter: AsyncIterator<Uint8Array | string>; stream?: undefined; nodeReadable?: undefined }
-  | { isAsync: true; iter?: undefined; stream: ReadableStream<Uint8Array | string>; nodeReadable?: undefined }
-  | { isAsync: true; iter?: undefined; stream?: undefined; nodeReadable: NodeReadableLike };
+  | { isAsync: false; chunks: Iterable<Uint8Array | string> }
+  | { isAsync: true; chunks: AsyncIterable<Uint8Array | string>; stream?: undefined; nodeReadable?: undefined }
+  | { isAsync: true; chunks?: undefined; stream: ReadableStream<Uint8Array | string>; nodeReadable?: undefined }
+  | { isAsync: true; chunks?: undefined; stream?: undefined; nodeReadable: NodeReadableLike };
 
 function classifySource(source: CSVStreamInput, callback: boolean, options: CSVOptions): ClassifiedSource {
   if (typeof source === "string" && source.length > ROW_BATCH_SIZE) {
     const align = !(options.skip && options.skip > 0);
     const size = callback || !align ? SLICE_CHUNK_SIZE : ROW_BATCH_SIZE;
-    return { isAsync: false, iter: stringSlices(source, size, align) };
+    return { isAsync: false, chunks: stringSlices(source, size, align) };
   }
   if (typeof source === "string" || source instanceof Uint8Array) {
-    return { isAsync: false, iter: [source].values() };
+    return { isAsync: false, chunks: [source] };
   }
   if (
     source !== null &&
@@ -915,7 +916,7 @@ function classifySource(source: CSVStreamInput, callback: boolean, options: CSVO
   ) {
     return {
       isAsync: false,
-      iter: (source as Iterable<Uint8Array | string>)[Symbol.iterator](),
+      chunks: source as Iterable<Uint8Array | string>,
     };
   }
   if (callback && isNodeReadable(source)) {
@@ -932,34 +933,46 @@ function classifySource(source: CSVStreamInput, callback: boolean, options: CSVO
   ) {
     return {
       isAsync: true,
-      iter: (source as AsyncIterable<Uint8Array | string>)[Symbol.asyncIterator](),
+      chunks: source as AsyncIterable<Uint8Array | string>,
     };
   }
   throw new Error("Incompatible format!");
 }
 
+// An iterator's cleanup error is observable only if parsing succeeded.
+function closeSync(iter: Iterator<Uint8Array | string>, failed: boolean): void {
+  try {iter.return?.();} catch (error) {if (!failed) {throw error;}}
+}
+
+async function closeAsync(iter: AsyncIterator<Uint8Array | string>, failed: boolean): Promise<void> {
+  try {await iter.return?.();} catch (error) {if (!failed) {throw error;}}
+}
+
 function runSyncCallback(
-  iter: Iterator<Uint8Array | string>,
+  chunks: Iterable<Uint8Array | string>,
   options: CSVOptions,
   deserialize: CSVDeserializeMap,
   callback: (row: unknown, index: number) => void
 ): void {
   const machine = new ChunkStreamMachine(options, deserialize, callback);
+  const iter = chunks[Symbol.iterator]();
   let completed = false;
+  let failed = false;
   try {
     while (!completed && !machine.limitReached) {
       const next = iter.next();
       completed = machine.consume(next);
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    if (!completed && typeof iter.return === "function") {
-      iter.return();
-    }
+    if (!completed) {closeSync(iter, failed);}
   }
 }
 
 function* generateSyncRows(
-  iter: Iterator<Uint8Array | string>,
+  chunks: Iterable<Uint8Array | string>,
   options: CSVOptions,
   deserialize: CSVDeserializeMap
 ): IterableIterator<unknown> {
@@ -967,22 +980,27 @@ function* generateSyncRows(
   const machine = new ChunkStreamMachine(options, deserialize, (row) => {
     batch.push(row);
   }, FIRST_ROW_BATCH_SIZE);
+  const iter = chunks[Symbol.iterator]();
   let completed = false;
+  let failed = false;
   try {
     while (!completed && !machine.limitReached) {
       const next = machine.remainder === undefined
         ? iter.next()
         : { done: false, value: machine.remainder };
-      completed = machine.consume(next);
-      for (let i = 0; i < batch.length; i++) {
-        yield batch[i];
+      // A failed cast doesn't invalidate rows already emitted in this batch.
+      try {
+        completed = machine.consume(next);
+      } finally {
+        for (let i = 0; i < batch.length; i++) {yield batch[i];}
+        batch.length = 0;
       }
-      batch.length = 0;
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    if (!completed && typeof iter.return === "function") {
-      iter.return();
-    }
+    if (!completed) {closeSync(iter, failed);}
   }
 }
 
@@ -998,9 +1016,8 @@ function runNodeReadableCallback(
     readable.destroy();
     return Promise.resolve();
   }
-  if (readable.readableEnded || readable.destroyed) {
-    return Promise.resolve();
-  }
+  if (readable.readableEnded) {return Promise.resolve();}
+  if (readable.destroyed) {return Promise.reject(new Error("Premature close"));}
   return new Promise<void>((resolve, reject) => {
     let settled = false;
 
@@ -1052,10 +1069,7 @@ function runNodeReadableCallback(
       reject(err);
     };
 
-    const onClose = () => {
-      if (settled) {return;}
-      onEnd();
-    };
+    const onClose = () => onError(new Error("Premature close"));
 
     readable.on("data", onData);
     readable.once("end", onEnd);
@@ -1066,7 +1080,7 @@ function runNodeReadableCallback(
 
 async function runAsyncCallback(
   source: {
-    iter?: AsyncIterator<Uint8Array | string>;
+    chunks?: AsyncIterable<Uint8Array | string>;
     stream?: ReadableStream<Uint8Array | string>;
     nodeReadable?: NodeReadableLike;
   },
@@ -1079,8 +1093,9 @@ async function runAsyncCallback(
   }
   const machine = new ChunkStreamMachine(options, deserialize, callback);
   const reader = source.stream ? source.stream.getReader() : null;
-  const iter = source.iter;
+  const iter = source.chunks?.[Symbol.asyncIterator]();
   let completed = false;
+  let failed = false;
   try {
     while (!completed && !machine.limitReached) {
       if (reader !== null) {
@@ -1092,20 +1107,23 @@ async function runAsyncCallback(
         completed = machine.consume(next);
       }
     }
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
     if (reader !== null) {
       if (!completed) {
         try {await reader.cancel();} catch { /* ignore cancel failures */ }
       }
       reader.releaseLock();
-    } else if (!completed && typeof iter!.return === "function") {
-      await iter!.return();
+    } else if (!completed) {
+      await closeAsync(iter!, failed);
     }
   }
 }
 
 function generateAsyncRows(
-  source: { iter?: AsyncIterator<Uint8Array | string>; stream?: ReadableStream<Uint8Array | string> },
+  source: { chunks?: AsyncIterable<Uint8Array | string>; stream?: ReadableStream<Uint8Array | string> },
   options: CSVOptions,
   deserialize: CSVDeserializeMap
 ): AsyncIterableIterator<unknown> {
@@ -1118,8 +1136,9 @@ function generateAsyncRows(
       batch.push(row);
     }, FIRST_ROW_BATCH_SIZE);
     const reader = source.stream ? source.stream.getReader() : null;
-    const iter = source.iter;
+    const iter = source.chunks?.[Symbol.asyncIterator]();
     let completed = false;
+    let failed = false;
     try {
       while (!completed && !machine.limitReached) {
         let next: IteratorResult<Uint8Array | string>;
@@ -1132,11 +1151,17 @@ function generateAsyncRows(
         } else {
           next = await iter!.next();
         }
-        completed = machine.consume(next);
-        while (position < batch.length) {yield batch[position++];}
-        position = 0;
-        batch.length = 0;
+        try {
+          completed = machine.consume(next);
+        } finally {
+          while (position < batch.length) {yield batch[position++];}
+          position = 0;
+          batch.length = 0;
+        }
       }
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
       batch.length = 0;
       if (reader !== null) {
@@ -1144,8 +1169,8 @@ function generateAsyncRows(
           try {await reader.cancel();} catch { /* ignore cancel failures */ }
         }
         reader.releaseLock();
-      } else if (!completed && typeof iter!.return === "function") {
-        await iter!.return();
+      } else if (!completed) {
+        await closeAsync(iter!, failed);
       }
     }
   }
@@ -1200,8 +1225,8 @@ export function streamCSV(
     (!options.newline || !options.delimiter)
   ) {
     // A complete input shorter than the detection sample would only parse at EOF.
-    const bytes = stripLeadingBOMBytes(source);
-    if (hasNonBlankByte(bytes)) {parseBytes(bytes, resolveOptionsFromBytes(bytes, options), deserialize, callback);}
+    const bytes = stripBOMBytes(source);
+    if (!isBlankBytes(bytes, options.delimiter || "\t")) {parseBytes(bytes, resolveOptionsFromBytes(bytes, options), deserialize, callback);}
     return;
   }
   const classified = classifySource(source, callback !== undefined, options);
@@ -1211,6 +1236,6 @@ export function streamCSV(
       : generateAsyncRows(classified, options, deserialize);
   }
   return callback
-    ? runSyncCallback(classified.iter, options, deserialize, callback)
-    : generateSyncRows(classified.iter, options, deserialize);
+    ? runSyncCallback(classified.chunks, options, deserialize, callback)
+    : generateSyncRows(classified.chunks, options, deserialize);
 }

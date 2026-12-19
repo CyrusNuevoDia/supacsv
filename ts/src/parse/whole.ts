@@ -7,7 +7,7 @@ import type {
   ResolvedParseOptions,
 } from "../types";
 import { emptyColumnarResult } from "./analytics";
-import { parseBytes, skipRowsBytes } from "./bytes";
+import { parseBytes, skipRowsBytes, stripBOMBytes } from "./bytes";
 import { DEFAULT_DESERIALIZE } from "./cast";
 import {
   detectCellDelimiter,
@@ -95,14 +95,14 @@ export function parseStringInput(
   skipRows: typeof skipRowsString
 ): unknown {
   const skip = Math.floor(options.skip ?? 0);
+  if (data.charCodeAt(0) === 0xfe_ff) {data = data.slice(1);}
   if (skip > 0) {
-    if (data.charCodeAt(0) === 0xfe_ff) {data = data.slice(1);}
-    const { offset, remaining } = skipRows(data, skip, false, false, options.newline);
+    const { offset, remaining } = skipRows(data, skip, false, false, options.newline, options.delimiter);
     if (remaining > 0 || offset === data.length) {return emptyResult(options);}
     data = data.slice(offset);
   }
-  const newline = options.newline || detectLineDelimiter(data);
-  const delimiter = options.delimiter || detectCellDelimiter(data, newline);
+  const newline = options.newline || detectLineDelimiter(data, options.delimiter, 0);
+  const delimiter = options.delimiter || detectCellDelimiter(data, newline, 0);
   const engine = options.limit !== undefined && options.layout !== "columns" ? parseStringRows : parseString;
   return parseWhole(data, options, newline, delimiter, engine);
 }
@@ -116,14 +116,14 @@ function readByteRows(
 
 export function parseByteInput(data: Uint8Array, options: CSVOptions = {}, callback?: CSVRowCallback): unknown {
   const skip = Math.floor(options.skip ?? 0);
+  data = stripBOMBytes(data);
   if (skip > 0) {
-    if (data[0] === 0xef && data[1] === 0xbb && data[2] === 0xbf) {data = data.subarray(3);}
-    const { offset, remaining } = skipRowsBytes(data, skip, false, false, options.newline);
+    const { offset, remaining } = skipRowsBytes(data, skip, false, false, options.newline, options.delimiter);
     if (remaining > 0 || offset === data.length) {return emptyResult(options);}
     data = data.subarray(offset);
   }
-  const newline = options.newline || detectLineDelimiterBytes(data);
-  const delimiter = options.delimiter || detectCellDelimiterBytes(data, newline);
+  const newline = options.newline || detectLineDelimiterBytes(data, options.delimiter, 0);
+  const delimiter = options.delimiter || detectCellDelimiterBytes(data, newline, 0);
   const readRows = callback || (options.limit !== undefined && options.layout !== "columns");
   return parseWhole(data, options, newline, delimiter, readRows ? readByteRows : parseBytes, callback);
 }
