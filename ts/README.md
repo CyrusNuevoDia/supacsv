@@ -1,6 +1,6 @@
 # supacsv
 
-**`supacsv` is the fastest CSV/TSV library for JavaScript — 2.5×–19.5× faster parsing, 1.2×–19.2× faster streaming, and 3.9×–13.3× faster UTF-8 byte encoding, crossing 1.3 GB/s on Bun and holding 60fps in Chrome with zero dependencies.**
+**`supacsv` is the fastest CSV/TSV library for JavaScript — 2.6×–21.4× faster parsing, 1.5×–19.2× faster streaming, and 3.9×–13.3× faster UTF-8 byte encoding, crossing 2.8 GB/s on Bun and holding 60fps in Chrome with zero dependencies.**
 
 Zero dependencies, RFC 4180 CSV/TSV parsing, sync and async streaming, stringifying and byte encoding, and inline WebAssembly SIMD128 acceleration for `Uint8Array` and `Buffer` inputs. Tree-shakeable functional exports (`"sideEffects": false`) across Node, Bun, Deno, browsers, and edge runtimes.
 
@@ -8,14 +8,14 @@ Zero dependencies, RFC 4180 CSV/TSV parsing, sync and async streaming, stringify
 
 ![](../assets/speed-vs-ram-bun.svg)
 
-| Operation | Bun `1.4.5` | Node `v26.14.0` | Chrome `158` | Workerd `2026-12` |
+| Operation | Bun `1.5.0` | Node `v26.14.0` | Chrome `158` | Workerd `2026-12` |
 | --- | ---: | ---: | ---: | ---: |
-| `parse` | **2.5×–19.5×** faster | **2.7×–16.8×** faster | **2.9×–16.8×** faster | **2.6×–8.5×** faster |
-| `stream.parse` | **1.2×–14.8×** faster | **2.1×–17.6×** faster | **4.1×–19.2×** faster | **1.9×–9.4×** faster |
-| `bytes` | **4.4×–11.2×** faster | **3.9×–10.7×** faster | **4.5×–12.6×** faster | **1.1×–3.7×** faster |
-| `stream.bytes` | **4.8×–12.8×** faster | **4.4×–10.7×** faster | **5.2×–13.3×** faster | **1.1×–11.6×** faster |
+| `parse` | **2.9×–21.4×** faster | **2.7×–16.8×** faster | **2.9×–16.8×** faster | **2.6×–8.5×** faster |
+| `stream.parse` | **1.5×–17.0×** faster | **2.1×–17.6×** faster | **4.1×–19.2×** faster | **1.9×–9.4×** faster |
+| `bytes` | **4.7×–12.1×** faster | **3.9×–10.7×** faster | **4.5×–12.6×** faster | **1.1×–3.7×** faster |
+| `stream.bytes` | **5.3×–12.0×** faster | **4.4×–10.7×** faster | **5.2×–13.3×** faster | **1.1×–11.6×** faster |
 
-See [benchmarks/README.md](benchmarks/README.md) for charts, methodology, and raw results across Bun `1.4.5`, Node `v26.14.0`, Headless Chrome `158`, and Cloudflare `workerd` ([bun.csv](benchmarks/bun.csv), [node.csv](benchmarks/node.csv), [chrome.csv](benchmarks/chrome.csv), [workerd.csv](benchmarks/workerd.csv)).
+See [benchmarks/README.md](benchmarks/README.md) for charts, methodology, and raw results across Bun `1.5.0`, Node `v26.14.0`, Headless Chrome `158`, and Cloudflare `workerd` ([bun.csv](benchmarks/bun.csv), [node.csv](benchmarks/node.csv), [chrome.csv](benchmarks/chrome.csv), [workerd.csv](benchmarks/workerd.csv)).
 
 ## Installation
 

@@ -159,7 +159,7 @@ def build_specs(speed: float) -> list[Spec]:
     specs: list[Spec] = []
 
     ts_runtimes = [
-        ("bun", "Bun", "Bun 1.4.5", REPO_ROOT / "ts/benchmarks/bun.csv", "p50"),
+        ("bun", "Bun", "Bun 1.5.0", REPO_ROOT / "ts/benchmarks/bun.csv", "p50"),
         ("node", "Node", "Node v26.14.0", REPO_ROOT / "ts/benchmarks/node.csv", "p50"),
         ("chrome", "Chrome", "Chrome 158", REPO_ROOT / "ts/benchmarks/chrome.csv", "median wall"),
         ("workerd", "workerd", "Cloudflare workerd 2026-12", REPO_ROOT / "ts/benchmarks/workerd.csv", "p50"),
